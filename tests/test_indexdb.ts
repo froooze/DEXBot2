@@ -53,6 +53,14 @@ async function main() {
       assetB: { symbol: 'ASSET.B', precision: 5 }
     };
     manager.accountTotals = { buy: 10, sell: 20, buyFree: 8, sellFree: 18 };
+    // Retired pivot-mid knobs must never be re-emitted into the debug config
+    // snapshot; the live TTL must survive.
+    manager.config.gridLimits = {
+        LAST_FILL_PIVOT_TTL_MS: 86400000,
+        LAST_FILL_PIVOT_WRONG_SIDE_TOLERANCE_STEPS: 99,
+        LAST_FILL_PIVOT_MAX_MID_DISTANCE_STEPS: 99,
+        LAST_FILL_PIVOT_MARKET_FRESH_MS: 99,
+    };
     manager._lastGridPricingContext = {
       gridPrice: 1.1,
       configuredMinPrice: '2x',
@@ -79,6 +87,36 @@ async function main() {
     assert.strictEqual(debugEntry.debugInputs.runtimeState, undefined);
     assert.strictEqual(debugEntry.debugInputs.config.privateKey, '[REDACTED]');
     assert.strictEqual(debugEntry.debugInputs.config.botHmacSecret, '[REDACTED]');
+    const persistedLimits = debugEntry.debugInputs.config.gridLimits;
+    assert.strictEqual(persistedLimits.LAST_FILL_PIVOT_TTL_MS, 86400000, 'the live TTL stays tunable');
+    for (const dead of [
+        'LAST_FILL_PIVOT_WRONG_SIDE_TOLERANCE_STEPS',
+        'LAST_FILL_PIVOT_MAX_MID_DISTANCE_STEPS',
+        'LAST_FILL_PIVOT_MARKET_FRESH_MS',
+    ]) {
+        assert.strictEqual(persistedLimits[dead], undefined, `${dead} is no longer persisted`);
+    }
+
+    // Legacy snapshots still on disk must also stop exposing the dead knobs.
+    const legacyPath = path.join(tempOrdersDir, 'legacy-limits.json');
+    fs.writeFileSync(legacyPath, JSON.stringify({
+        meta: { key: 'legacy-limits' }, grid: [],
+        debugInputs: { config: { gridLimits: {
+            LAST_FILL_PIVOT_TTL_MS: 1234,
+            LAST_FILL_PIVOT_WRONG_SIDE_TOLERANCE_STEPS: 7,
+            LAST_FILL_PIVOT_MAX_MID_DISTANCE_STEPS: 7,
+            LAST_FILL_PIVOT_MARKET_FRESH_MS: 7,
+        } } },
+    }));
+    const legacyDb = new AccountOrders({ botKey: 'legacy-limits', profilesPath: legacyPath });
+    const loaded = legacyDb.data.debugInputs.config.gridLimits;
+    assert.strictEqual(loaded.LAST_FILL_PIVOT_TTL_MS, 1234, 'loading keeps the live TTL');
+    assert.strictEqual(loaded.LAST_FILL_PIVOT_WRONG_SIDE_TOLERANCE_STEPS, undefined,
+        'loading drops the inert wrong-side tolerance knob');
+    assert.strictEqual(loaded.LAST_FILL_PIVOT_MAX_MID_DISTANCE_STEPS, undefined,
+        'loading drops the inert distance knob');
+    assert.strictEqual(loaded.LAST_FILL_PIVOT_MARKET_FRESH_MS, undefined,
+        'loading drops the inert market-freshness knob');
   } finally {
     fs.rmSync(tempOrdersDir, { recursive: true, force: true });
   }

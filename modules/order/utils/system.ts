@@ -97,7 +97,7 @@ const require = createRequire(import.meta.url);
 import { path } from '../../path_api.js';
 import { getStorage } from '../../storage/index.js';
 const storage = getStorage();
-import { API_LIMITS, ORDER_TYPES, ORDER_STATES, COW_ACTIONS, FEE_PARAMETERS, BTS_PRECISION, PIPELINE_TIMING, NATIVE_CLIENT, GRID_LIMITS, TIMING, FILL_PROCESSING } from '../../constants.js';
+import { API_LIMITS, ORDER_TYPES, ORDER_STATES, COW_ACTIONS, FEE_PARAMETERS, BTS_PRECISION, PIPELINE_TIMING, NATIVE_CLIENT, GRID_LIMITS, LEGACY_INERT_GRID_LIMIT_KEYS, TIMING, FILL_PROCESSING } from '../../constants.js';
 import { PATHS } from '../../paths.js';
 import { toFiniteNumber, isValidNumber, toKnownNumber } from '../format.js';
 import * as MathUtils from './math.js';
@@ -1045,9 +1045,30 @@ export async function initializeFeeCache(botsConfig: Array<{ assetA?: string; as
 // ================================================================================
 
 /**
+ * Remove the retired pivot-mid knobs from a persisted/loaded config snapshot.
+ * The fill-authoritative policy stopped reading them, but generated per-bot
+ * profiles carried them into `debugInputs.config.gridLimits`, where an operator
+ * could tune a knob that no longer has any effect. The live TTL stays untouched.
+ */
+export function stripInertGridLimitKeys<T>(config: T): T {
+    if (!config || typeof config !== 'object' || Array.isArray(config)) return config;
+    const limits = (config as { gridLimits?: unknown }).gridLimits;
+    if (!limits || typeof limits !== 'object' || Array.isArray(limits)) return config;
+    let stripped: Record<string, unknown> | null = null;
+    for (const key of LEGACY_INERT_GRID_LIMIT_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(limits, key)) {
+            if (!stripped) stripped = { ...(limits as Record<string, unknown>) };
+            delete stripped[key];
+        }
+    }
+    if (!stripped) return config;
+    return { ...(config as object), gridLimits: stripped } as T;
+}
+
+/**
  * Persist current grid state to storage.
  * Saves all orders, cache funds, fees, boundary index, and asset info.
- * 
+ *
  * @param {Object} manager - OrderManager instance
  * @param {Object} accountOrders - AccountOrders data accessor
  * @returns {Promise<boolean>} True if persistence succeeded, false on error
@@ -1076,6 +1097,8 @@ export async function persistGridSnapshot(manager: OrderManagerLike, accountOrde
                 ...restConfig
             };
         }
+        // Never re-emit retired pivot-mid knobs into the debug config snapshot.
+        debugConfig = stripInertGridLimitKeys(debugConfig);
         const btsBalance = (manager.config?.assetA !== 'BTS' && manager.config?.assetB !== 'BTS')
             ? (manager.btsBalance || { free: 0, total: 0, locked: 0 })
             : null;
@@ -1790,8 +1813,9 @@ function isEligibleAnchorFill(
 ): boolean {
     if (!f || f.type !== side) return false;
     // Every fill is market truth: no market-bound or gap-band eligibility
-    // filter. A residual that traded in the band still anchors the geometry
-    // and owes its counter. Only edge-pinned insurance is excluded below;
+    // filter. A residual that traded in the band still anchors the geometry,
+    // but does NOT owe its own counter (counter_debt excludes isPartial).
+    // Only edge-pinned insurance is excluded below;
     // the extremum itself is resolved from real execution prices by
     // resolveFillAnchorIndex. No id means it cannot be classified -> eligible.
     if (f.id != null && String(f.id)) {

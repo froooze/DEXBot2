@@ -2835,9 +2835,11 @@ class OrderManager implements OrderManagerLike {
         for (const f of fills) {
             if (!f || (f.type !== ORDER_TYPES.BUY && f.type !== ORDER_TYPES.SELL)) continue;
             if (f.id != null && edgeFillIds.has(String(f.id))) { skippedEdge++; continue; }
-            // A residual in the gap band is still a real fill. Under the
-            // fill-authoritative policy it arms the guard and owes its counter;
-            // gap-band geometry no longer suppresses it.
+            // A residual in the gap band is still a real fill: under the
+            // fill-authoritative policy it arms the guard, and gap-band
+            // geometry no longer suppresses it. It does NOT owe its own
+            // counter — counter_debt excludes isPartial === true (the slot is
+            // still live).
             let price: number | null = Number(f.price ?? f.order?.price);
             let priceSrc = 'direct';
             if (!Number.isFinite(price) || (price as number) <= 0) {

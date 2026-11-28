@@ -71,7 +71,7 @@ import AsyncLock from './order/async_lock.js';
 import { isPhantomOrder } from './order/utils/order.js';
 import { hasGenesisLadder } from './order/genesis_policy.js';
 import * as Format from './order/format.js';
-import { ensureDir, nowIso, normalizeLastFillPivot, normalizeLastMarketFill } from './order/utils/system.js';
+import { ensureDir, nowIso, normalizeLastFillPivot, normalizeLastMarketFill, stripInertGridLimitKeys } from './order/utils/system.js';
 import Logger from './order/logger.js';
 import { getErrorMessage, getErrorCode } from './utils/errors.js';
 import { sanitizeKey } from './utils/sanitize_key.js';
@@ -272,6 +272,16 @@ class AccountOrders {
    */
   _reload(): void {
     this.data = this._loadData() || emptyData();
+    // Legacy per-bot snapshots still carry retired pivot-mid knobs inside the
+    // debug config. Strip them on load so an operator cannot keep tuning dead
+    // settings; the next snapshot flush persists the cleaned shape.
+    const debugInputs = this.data.debugInputs;
+    if (debugInputs && typeof debugInputs === 'object') {
+      const config = debugInputs.config;
+      if (config && typeof config === 'object') {
+        debugInputs.config = stripInertGridLimitKeys(config);
+      }
+    }
   }
 
   /**
