@@ -689,6 +689,8 @@ export interface CounterDebtEntry {
   at: number;
   attempts: number;
   lastDeferReason?: string;
+  /** True while this debt is selected into the current plan; never evict it. */
+  selectedInCycle?: boolean;
 }
 
 /** An unmatched chain order surfaced by a sync pass. */

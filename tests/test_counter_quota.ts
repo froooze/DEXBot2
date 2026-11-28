@@ -11,6 +11,7 @@ const assert = require('assert');
 const { ORDER_TYPES, ORDER_STATES } = require('../modules/constants');
 const StrategyEngine = require('../modules/order/strategy').default;
 const { adoptPlacedBatchFromChain, filterPhantomCounterContexts } = require('../modules/dexbot_cow_runtime');
+const { recordCounterDebt, evictCounterDebtsBeyondCap } = require('../modules/order/utils/counter_debt');
 
 let passed = 0;
 let failed = 0;
@@ -216,6 +217,67 @@ async function main() {
         const kept = filterPhantomCounterContexts([real, phantom], phantoms);
         assert.deepStrictEqual(kept, [real], 'the phantom context is excluded from confirmation');
         assert.deepStrictEqual(filterPhantomCounterContexts(null, phantoms), [], 'null context set stays empty');
+    });
+
+    await run('CQ-6 the cap never evicts a debt selected into the current plan', () => {
+        const mgr: any = makeManager();
+        // Exactly at the cap. A plan selects the oldest gap+1 and defers the
+        // rest; resolveCounterQuota clears lastDeferReason on selection, so a
+        // cap reached immediately afterwards used to evict the OLDEST SELECTED
+        // debt instead of a deferred/unselected one.
+        for (let i = 0; i < 500; i++) {
+            const key = `key-${i}`;
+            mgr._counterDebt.set(key, {
+                fillKey: key, fillSide: ORDER_TYPES.SELL, fillSlotId: 'slot-10',
+                counterSide: ORDER_TYPES.BUY, counterSlotId: 'slot-8',
+                at: 1_000 + i, attempts: 0,
+            });
+        }
+        plan(mgr);
+        const entries = [...mgr._counterDebt.values()] as any[];
+        const selected = entries.filter((e) => e.selectedInCycle === true);
+        assert.strictEqual(selected.length, GAP + 1, 'the plan marks its selected debts');
+        assert.ok(entries.filter((e) => e.lastDeferReason).every((e) => e.selectedInCycle === false),
+            'deferred debts are explicitly marked unselected');
+        // Worst case: every entry has lost its defer reason (selection clears
+        // it), so reason-based eviction has nothing to go on.
+        for (const e of entries) e.lastDeferReason = undefined;
+        assert.strictEqual(selected[0].fillKey, 'key-0', 'the oldest selected debt is key-0');
+        assert.strictEqual(recordCounterDebt(mgr, {
+            id: 'slot-10', type: ORDER_TYPES.SELL, price: price(10),
+            orderId: '1.7.500', blockNum: 500, historyId: 'h-500',
+        }), true, 'the new fill mints one debt');
+        assert.strictEqual(mgr._counterDebt.size, 500, 'the cap still holds');
+        assert.ok(mgr._counterDebt.has('key-0'), 'the oldest SELECTED debt survives the cap');
+        assert.ok(mgr._counterDebt.has('key-1') && mgr._counterDebt.has('key-2'),
+            'all selected debts survive');
+        assert.strictEqual(mgr._counterDebt.has('key-3'), false,
+            'the oldest unselected debt is evicted instead');
+        assert.ok(mgr.logs.some((l: any) => /Dropped debt key-3/.test(l.msg)),
+            'eviction is logged');
+    });
+
+    await run('CQ-7 an all-selected ledger overshoots the cap rather than dropping a counter', () => {
+        const mgr: any = makeManager();
+        for (let i = 0; i < 500; i++) {
+            const key = `key-${i}`;
+            mgr._counterDebt.set(key, {
+                fillKey: key, fillSide: ORDER_TYPES.SELL, fillSlotId: 'slot-10',
+                counterSide: ORDER_TYPES.BUY, counterSlotId: 'slot-8',
+                at: 1_000 + i, attempts: 0, selectedInCycle: true,
+            });
+        }
+        // Over-cap by one with every entry selected: the cap must back off.
+        mgr._counterDebt.set('key-500', {
+            fillKey: 'key-500', fillSide: ORDER_TYPES.SELL, fillSlotId: 'slot-10',
+            counterSide: ORDER_TYPES.BUY, counterSlotId: 'slot-8',
+            at: 2_000, attempts: 0, selectedInCycle: true,
+        });
+        evictCounterDebtsBeyondCap(mgr);
+        assert.strictEqual(mgr._counterDebt.size, 501, 'no selected debt was evicted');
+        assert.ok(mgr._counterDebt.has('key-0'), 'even the oldest selected debt stays owed');
+        assert.ok(mgr.logs.some((l: any) => l.level === 'warn' && /every debt is selected/.test(l.msg)),
+            'the overshoot is reported');
     });
 
     console.log(`\nCOUNTER-QUOTA: ${passed} passed, ${failed} failed`);

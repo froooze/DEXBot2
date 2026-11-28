@@ -113,6 +113,7 @@ function resolveCounterQuota(
             // A counter beyond this side's active window would land VIRTUAL
             // and emit no op; leave it owed instead of consuming the cap.
             entry.lastDeferReason = 'batch-cap';
+            entry.selectedInCycle = false;
             entry.attempts++;
             continue;
         }
@@ -138,12 +139,17 @@ function resolveCounterQuota(
         const chosen = candidates[0];
         if (!chosen) {
             entry.lastDeferReason = 'no-slot';
+            entry.selectedInCycle = false;
             entry.attempts++;
             continue;
         }
         chosenByFill.set(entry.fillKey, chosen);
         entry.counterSlotId = chosen.id;
         if (entry.lastDeferReason) entry.lastDeferReason = undefined;
+        // Selected debts are in flight into this plan; the cap eviction must
+        // prefer deferred/unselected entries instead of dropping a debt whose
+        // stamped counter op may already be broadcasting.
+        entry.selectedInCycle = true;
         owed[side].push(entry);
         emitted++;
     }

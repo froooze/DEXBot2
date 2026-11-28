@@ -21,8 +21,8 @@ import type { OrderManagerLike, CounterDebtEntry } from '../../types.js';
 // Hard bound on unsatisfied obligations. Matches the pending-crawl ledger cap
 // in strategy.ts: an unsatisfiable debt (no rail slot, direction-rule block,
 // phantom CREATE) must not accumulate forever and turn every plan into an
-// O(debts x slots) scan. Deferred-first (then oldest) eviction keeps the
-// freshest fills owed without dropping an in-flight stamped counter.
+// O(debts x slots) scan. Eviction prefers deferred entries, then any
+// unselected entry; a debt selected into the current plan is never dropped.
 const MAX_COUNTER_DEBTS = 500;
 
 // Diagnostics must never abort fill attribution: this helper is called from
@@ -42,6 +42,35 @@ export interface CounterFillInput {
     blockNum?: number;
     block_num?: number;
     historyId?: string;
+}
+
+/**
+ * Enforce the ledger cap without ever evicting a debt selected into the
+ * current plan. Deferred entries go first, then any unselected entry (Map
+ * order = oldest first). A cycle cannot select hundreds of debts, so when
+ * every entry is selected we tolerate a small overshoot and warn instead of
+ * breaking a counter that may already be broadcasting.
+ */
+export function evictCounterDebtsBeyondCap(manager: OrderManagerLike): void {
+    const debt = manager._counterDebt;
+    if (!(debt instanceof Map)) return;
+    while (debt.size > MAX_COUNTER_DEBTS) {
+        let victim: string | undefined;
+        for (const [k, v] of debt) {
+            if (!v.selectedInCycle && v.lastDeferReason) { victim = k; break; }
+        }
+        if (victim == null) {
+            for (const [k, v] of debt) {
+                if (!v.selectedInCycle) { victim = k; break; }
+            }
+        }
+        if (victim == null) {
+            safeWarn(manager, `[COUNTER-DEBT] Ledger cap ${MAX_COUNTER_DEBTS} reached but every debt is selected in the current cycle; skipping eviction`);
+            break;
+        }
+        debt.delete(victim);
+        safeWarn(manager, `[COUNTER-DEBT] Dropped debt ${victim}: ledger cap ${MAX_COUNTER_DEBTS} reached`);
+    }
 }
 
 /**
@@ -79,25 +108,15 @@ export function recordCounterDebt(manager: OrderManagerLike, fill: CounterFillIn
             counterSlotId: `slot-${Math.max(0, counterIdx)}`,
             at: prior?.at ?? Date.now(),
             attempts: prior?.attempts ?? 0,
-            lastDeferReason: prior?.lastDeferReason
+            lastDeferReason: prior?.lastDeferReason,
+            selectedInCycle: prior?.selectedInCycle
         };
         debt.set(key, entry);
         if (!prior) {
-            // Prefer an UNSELECTED debt: resolveCounterQuota clears
-            // lastDeferReason when it selects a debt into the current plan, so
-            // evicting a deferred entry cannot invalidate an in-flight stamped
-            // op. Only when every entry is selected do we fall back to the
-            // oldest insertion (Map order is stable on re-delivery).
-            while (debt.size > MAX_COUNTER_DEBTS) {
-                let oldest: string | undefined;
-                for (const [k, v] of debt) {
-                    if (v.lastDeferReason) { oldest = k; break; }
-                }
-                if (oldest == null) oldest = debt.keys().next().value as string | undefined;
-                if (oldest == null) break;
-                debt.delete(oldest);
-                safeWarn(manager, `[COUNTER-DEBT] Dropped oldest debt ${oldest}: ledger cap ${MAX_COUNTER_DEBTS} reached`);
-            }
+            // lastDeferReason alone is not a safe eviction signal: selecting a
+            // debt clears it, so the old cap eviction could drop the OLDEST
+            // selected debt (and its in-flight stamped counter).
+            evictCounterDebtsBeyondCap(manager);
             if (manager._metrics) {
                 manager._metrics.counterOrdersOwedCount = (manager._metrics.counterOrdersOwedCount || 0) + 1;
                 manager._metrics.counterDebtSlotsCount = debt.size;
