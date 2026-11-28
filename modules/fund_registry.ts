@@ -76,13 +76,34 @@ function _parsePercentage(value: unknown): number {
 }
 
 /**
- * Reject NaN / negative / non-finite allocations before they are persisted.
- * A previous caller passed Number('80%') which produced NaN and was written
- * to JSON as null, silently disabling every shared-account guard.
+ * Strict validation-time parse. `toDecimal` (used by _parsePercentage when
+ * reading stored values) deliberately returns 0 for garbage, which would
+ * silently register 'abc%' as a valid 0% allocation. Accept numbers, plain
+ * numeric strings and 'NN%' forms only; explicit 0 stays valid.
+ */
+function _strictParsePercentage(value: unknown): number | null {
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    if (typeof value !== 'string') return null;
+    let text = value.trim();
+    if (!text) return null;
+    let scale = 1;
+    if (text.endsWith('%')) {
+        scale = 0.01;
+        text = text.slice(0, -1).trim();
+    }
+    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return null;
+    const parsed = Number(text) * scale;
+    return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Reject NaN / negative / non-finite / malformed allocations before they are
+ * persisted. A previous caller passed Number('80%') which produced NaN and was
+ * written to JSON as null, silently disabling every shared-account guard.
  */
 function _sanitizedPercentage(value: unknown, context: string): number | null {
-    const parsed = _parsePercentage(value);
-    if (!Number.isFinite(parsed) || parsed < 0) {
+    const parsed = _strictParsePercentage(value);
+    if (parsed === null || !Number.isFinite(parsed) || parsed < 0) {
         console.error(`[fund_registry] Invalid allocation (${JSON.stringify(value)}) for ${context}; registration skipped`);
         return null;
     }

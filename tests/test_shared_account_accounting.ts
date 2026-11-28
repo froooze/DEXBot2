@@ -66,6 +66,17 @@ async function run() {
         'registry must not contain NaN/null allocations');
     console.log('✓ SHARED-001 percentage strings preserved; NaN rejected');
 
+    // --- 1b. Unparseable percentage strings must not become 0% allocations --
+    fundRegistry.resetRegistry();
+    await fundRegistry.registerAllocation('malformed', 'bad-string', 'buy', 'abc%');
+    await fundRegistry.registerAllocation('malformed', 'bad-suffix', 'buy', '80%foo');
+    await fundRegistry.registerAllocation('malformed', 'valid-zero', 'buy', 0);
+    assert.deepStrictEqual(fundRegistry.getRegisteredBots('malformed'), ['valid-zero'],
+        'malformed percentage strings must be rejected while explicit 0 is registered');
+    assert.strictEqual(fundRegistry.getTotalAllocatedPct('malformed', 'buy'), 0,
+        'rejected allocations must not contribute a phantom 0% total');
+    console.log('✓ SHARED-001b malformed percentage strings rejected; explicit 0 kept');
+
     // --- 2. Asset-scoped allocations (two bots, different sell assets) ------
     fundRegistry.resetRegistry();
     await fundRegistry.registerAllocation('shared', 'botA', 'buy', '80%', 'BTS');

@@ -367,6 +367,41 @@ function assertApproxEqual(actual, expected, message = '') {
     }
     console.log('  PASS test 16: name vs botKey mismatch returns null');
 
+    // =========================================================
+    // Test 17: Malformed percentages rejected; explicit 0 stays valid
+    // toDecimal() returns 0 for garbage, so 'abc%' used to be registered as
+    // a valid 0% allocation and silently disabled the shared-account guard.
+    // =========================================================
+    fundRegistry.resetRegistry();
+    {
+        const btsAssetId = '1.3.0';
+        const malformed = ['abc%', '12abc%', '10%foo', '', '   ', 'NaN', 'Infinity', '0x10'];
+        for (const [index, value] of malformed.entries()) {
+            await fundRegistry.registerAllocation('acct-17-bad', `bad-${index}`, 'buy', value);
+        }
+        await fundRegistry.registerCollateralAllocation('acct-17-bad', 'bad-coll', btsAssetId, 'abc%');
+        await fundRegistry.registerCollateralAllocation('acct-17-bad', 'bad-coll-num', btsAssetId, Number('80%') as any);
+
+        assert.deepStrictEqual(fundRegistry.getRegisteredBots('acct-17-bad'), [], 'malformed percentages must not be registered');
+        assert.strictEqual(fundRegistry.getTotalAllocatedPct('acct-17-bad', 'buy'), 0, 'no phantom 0% grid allocation');
+        assert.strictEqual(
+            fundRegistry.getEffectiveCollateralAllocationSync('acct-17-bad', 'bad-coll', btsAssetId, 1000),
+            null,
+            'malformed collateral percentage must be rejected'
+        );
+
+        await fundRegistry.registerAllocation('acct-17-good', 'zero', 'buy', 0);
+        await fundRegistry.registerAllocation('acct-17-good', 'numstr', 'buy', '0.25');
+        await fundRegistry.registerAllocation('acct-17-good', 'pctstr', 'buy', '25%');
+        await fundRegistry.registerCollateralAllocation('acct-17-good', 'zero-coll', btsAssetId, 0);
+
+        assert.strictEqual(fundRegistry.getBotAllocationPct('acct-17-good', 'zero', 'buy'), 0, 'explicit 0 remains valid');
+        assert.strictEqual(fundRegistry.getBotAllocationPct('acct-17-good', 'numstr', 'buy'), 0.25, 'numeric strings accepted');
+        assert.strictEqual(fundRegistry.getBotAllocationPct('acct-17-good', 'pctstr', 'buy'), 0.25, 'NN% strings accepted');
+        assert.deepStrictEqual(fundRegistry.getRegisteredBots('acct-17-good'), ['zero', 'numstr', 'pctstr', 'zero-coll']);
+    }
+    console.log('  PASS test 17: malformed percentages rejected, explicit 0 valid');
+
     console.log('All fund registry tests passed');
     process.exit(0);
 })().catch((err) => {
