@@ -13,6 +13,8 @@ const {
     validateBotEntry,
     loadSettingsFile,
     collectValidationIssues,
+    findActiveAccountPairDuplicates,
+    findDuplicateAccountPairIssues,
 } = require('../modules/bot_settings');
 
 const raw = {
@@ -717,6 +719,48 @@ assert(
     assert.ok(
         !dryRunSibling.errors.some((e: string) => e.includes('both trade account')),
         'a dry-run copy places no orders and does not create a duplicate-market conflict'
+    );
+}
+
+// Shared launcher guard: cheap, symmetric, and reuses the config validator's
+// detector. Core asset id/symbol aliases must collide; arbitrary non-core
+// aliasing still needs chain resolution and is deliberately not attempted.
+{
+    const marketBot = (name: string, assetA: string, assetB: string) => ({
+        name, active: true, preferredAccount: 'account-one', assetA, assetB,
+        coreOrders: { sell: 5, buy: 5 }, botFunds: { sell: '100%', buy: '100%' },
+    });
+    const active = [
+        marketBot('GRID-A', 'BTS', 'USD'),
+        marketBot('GRID-B', 'usd', 'BTS'),
+    ];
+    const expected = findDuplicateAccountPairIssues(active);
+    assert.strictEqual(expected.length, 1, 'core symbol/symbol duplicate must be found');
+    assert.deepStrictEqual(
+        findActiveAccountPairDuplicates(active),
+        expected,
+        'the shared launcher helper must report the validator issue text verbatim'
+    );
+
+    const coreAlias = findActiveAccountPairDuplicates([
+        marketBot('GRID-A', 'BTS', 'USD'),
+        marketBot('GRID-B', '1.3.0', 'USD'),
+    ]);
+    assert.strictEqual(coreAlias.length, 1, 'BTS and 1.3.0 must normalize to one core ref');
+    assert.match(coreAlias[0], /BTS\/USD/, 'canonical core ref should stay human-readable in the error');
+
+    assert.deepStrictEqual(
+        findActiveAccountPairDuplicates([
+            marketBot('GRID-A', '1.3.529', 'USD'),
+            marketBot('GRID-B', 'MYTOKEN', 'USD'),
+        ]),
+        [],
+        'non-core id/symbol aliasing needs chain resolution and is not guessed here'
+    );
+    assert.deepStrictEqual(
+        findActiveAccountPairDuplicates([marketBot('GRID-A', 'BTS', 'USD'), { ...marketBot('GRID-B', 'BTS', 'USD'), active: false }]),
+        [],
+        'inactive entries must not create a duplicate for the launcher guard'
     );
 }
 

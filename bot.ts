@@ -63,7 +63,7 @@ const { runtime } = require('./modules/runtime');
 const { createPm2AwareLogger } = require('./modules/order/logger');
 const DEXBot = require('./modules/dexbot_class').default;
 const { normalizeBotEntry } = require('./modules/dexbot_class').default;
-const { loadSettingsFile, resolveRawBotEntries, selectBotEntry, collectValidationIssues } = require('./modules/bot_settings');
+const { loadSettingsFile, resolveRawBotEntries, selectBotEntry, collectValidationIssues, findActiveAccountPairDuplicates } = require('./modules/bot_settings');
 const fundRegistry = require('./modules/fund_registry');
 const { setupGracefulShutdown, registerCleanup, unregisterCleanup } = require('./modules/graceful_shutdown');
 const chainKeys = require('./modules/chain_keys');
@@ -185,6 +185,22 @@ async function getSigningSecretForAccount(accountName: string) {
          try {
              normalizedAll = allBotsConfig.map((entry: BotEntry, idx: number) => normalizeBotEntry(entry, idx));
          } catch { /* fall back to raw keys below */ }
+
+         // A duplicate active account+market pair is the double-controller
+         // incident, not just a warning: collectValidationIssues reports it as
+         // an error, but this worker used to drop every error. Refuse to start
+         // on the full active set (the condition is symmetric); other bots'
+         // unrelated validation errors stay warnings only.
+         if (typeof findActiveAccountPairDuplicates === 'function') {
+             const duplicatePairs = findActiveAccountPairDuplicates(normalizedAll.filter((b: BotEntry) => b.active !== false));
+             if (duplicatePairs.length) {
+                 throw new Error(
+                     `Invalid configuration for one or more **active** bots (duplicate account+market pair):\n` +
+                     duplicatePairs.map((issue: string) => `  - ${issue}`).join('\n') +
+                     `\nFix the configuration in ${PROFILES_BOTS_FILE} and restart. Aborting.`
+                 );
+             }
+         }
 
          // Surface shared-account allocation warnings that the monolithic
          // launcher prints but the PM2 path used to drop silently. The check

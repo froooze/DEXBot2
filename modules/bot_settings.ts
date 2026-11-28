@@ -9,6 +9,7 @@ import { isPositiveNumber, isPositiveNumberOrPercent, toDecimal } from './order/
 import { resolveMinCollateralIncreaseThreshold } from './cr_planner.js';
 import { getErrorMessage } from './utils/errors.js';
 import { canonicalizeBotAssetSymbols, normalizeAssetRef } from './utils/asset_symbols.js';
+import { NATIVE_CLIENT } from './constants.js';
 import type { UnknownRecord } from './types.js';
 import { isUnknownRecord } from './types.js';
 const storage = getStorage();
@@ -424,6 +425,20 @@ function findDuplicateBotKeyIssues(entries: BotEntry[]): string[] {
 }
 
 /**
+ * Collapse the known core-asset alias (BTS <-> 1.3.0) to a single canonical
+ * ref so a pair written with the symbol collides with one written by id.
+ * Arbitrary non-core asset id<->symbol aliasing still needs chain resolution
+ * (get_assets / lookup_asset_symbols); this cheap synchronous config check
+ * intentionally does not attempt it.
+ */
+function canonicalPairAssetRef(ref: unknown): string {
+    const normalized = normalizeAssetRef(ref);
+    return normalized === NATIVE_CLIENT.CHAIN.CORE_ASSET_ID
+        ? NATIVE_CLIENT.CHAIN.CORE_ASSET_SYMBOL
+        : normalized;
+}
+
+/**
  * Two active bots sharing an account and the same market pair (order-insensitive)
  * would double-trade that account. Report an error so the unsafe combination is
  * rejected at config time, rather than relying on the runtime lock to bound the
@@ -437,8 +452,8 @@ function findDuplicateAccountPairIssues(entries: BotEntry[]): string[] {
         if (entry.active === false || entry.dryRun === true) return;
         const account = entry.preferredAccount;
         if (!account || !entry.assetA || !entry.assetB) return;
-        const a = normalizeAssetRef(entry.assetA);
-        const b = normalizeAssetRef(entry.assetB);
+        const a = canonicalPairAssetRef(entry.assetA);
+        const b = canonicalPairAssetRef(entry.assetB);
         if (!a || !b || a === b) return;
         const [first, second] = a < b ? [a, b] : [b, a];
         const key = `${account}\0${first}/${second}`;
@@ -464,5 +479,16 @@ function assertNoDuplicateBotKeys(entries: BotEntry[], sourceName: string): void
     }
 }
 
-export { assertNoDuplicateBotKeys, collectValidationIssues, loadSettingsFile, normalizeBotEntry, normalizeBotEntries, resolveRawBotEntries, saveSettingsFile, selectActiveBotEntries, selectBotEntry, validateBotEntry }
+/**
+ * Shared launcher guard: the duplicate account+pair condition is symmetric, so
+ * a single-bot worker checking the whole active set cannot be tripped by an
+ * unrelated validation error — it only refuses to double-trade a market that
+ * another active grid already controls. Cheap and synchronous, so the PM2 and
+ * per-bot launchers can call it before generating/starting anything.
+ */
+function findActiveAccountPairDuplicates(activeEntries: BotEntry[]): string[] {
+    return findDuplicateAccountPairIssues(activeEntries);
+}
+
+export { assertNoDuplicateBotKeys, collectValidationIssues, findActiveAccountPairDuplicates, findDuplicateAccountPairIssues, loadSettingsFile, normalizeBotEntry, normalizeBotEntries, resolveRawBotEntries, saveSettingsFile, selectActiveBotEntries, selectBotEntry, validateBotEntry }
 

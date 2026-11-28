@@ -2112,6 +2112,9 @@ let NATIVE_CLIENT = {
         // Core (fee) asset object ID. Always BTS on mainnet (1.3.0).
         // Used as default fee payment asset for transaction preparation.
         CORE_ASSET_ID: '1.3.0',
+        // Canonical symbol of the core asset, used to collapse the id/symbol
+        // alias when comparing market pairs (BTS and 1.3.0 are one asset).
+        CORE_ASSET_SYMBOL: 'BTS',
     },
 
     // -------------------------------------------------------------------------

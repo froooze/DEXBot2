@@ -86,7 +86,7 @@ import { spawn, execSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { parseJsonWithComments } from './modules/order/utils/system.js';
 import { readBotsFileWithLock } from './modules/bots_file_lock.js';
-import { loadSettingsFile, selectActiveBotEntries, type BotEntry } from './modules/bot_settings.js';
+import { loadSettingsFile, selectActiveBotEntries, findActiveAccountPairDuplicates, type BotEntry } from './modules/bot_settings.js';
 import { getProcessDiscovery } from './modules/process_discovery.js';
 import * as chainKeys from './modules/chain_keys.js';
 import * as credentialPolicy from './modules/credential_policy.js';
@@ -308,6 +308,9 @@ function buildCredentialDaemonApp({ credentialEnv = {} }: { credentialEnv?: Reco
  * @param {boolean} [options.exitOnError=true] - If true, calls process.exit(1) instead of throwing
  * @returns {Array<Object>} The generated app configurations.
  */
+/** Config was read successfully but is unsafe to launch (duplicate account+market pair). */
+class DuplicateAccountPairError extends Error {}
+
 function generateEcosystemConfig({ botNameFilter = null, clawOnly = false, exitOnError = true }: { botNameFilter?: string | null; clawOnly?: boolean; exitOnError?: boolean } = {}) {
     function fail(message: unknown): never {
         if (exitOnError) {
@@ -341,6 +344,21 @@ module.exports = { apps: ${JSON.stringify(appsClaw, null, 2)} }
         const { config } = loadSettingsFile(BOTS_JSON, { exitOnError });
         const bots = selectActiveBotEntries(config);
 
+        // PM2 never validated the active set, so an ecosystem could be
+        // generated and started even though dexbot.ts aborts on the same
+        // duplicate account+market pair. Check the full active set (the
+        // condition is symmetric) before writing/starting anything.
+        const duplicatePairs = findActiveAccountPairDuplicates(bots as BotEntry[]);
+        if (duplicatePairs.length) {
+            // Dedicated error: the surrounding catch must not relabel this as
+            // an unreadable bots.json — the file was read fine, it is unsafe.
+            throw new DuplicateAccountPairError(
+                `Invalid configuration for one or more **active** bots (duplicate account+market pair):\n` +
+                duplicatePairs.map((issue) => `  - ${issue}`).join('\n') +
+                `\nFix the configuration in ${BOTS_JSON} and restart. Aborting.`
+            );
+        }
+
         if (botNameFilter) {
             const filtered = bots.filter((b) => isSameBotName(b.name, botNameFilter));
             if (filtered.length === 0) {
@@ -370,6 +388,7 @@ module.exports = { apps: ${JSON.stringify(apps, null, 2)} };
         storage.writeFile(ECOSYSTEM_FILE, ecosystemContent);
         return apps;
     } catch (err) {
+        if (err instanceof DuplicateAccountPairError) fail(err.message);
         fail(`Error reading bots.json: ${getErrorMessage(err)}`);
     }
 }

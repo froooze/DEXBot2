@@ -1,4 +1,11 @@
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+// PATHS/Config snapshot profile locations at module load: isolate this launcher
+// test in a temp root BEFORE requiring pm2.ts.
+const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'dexbot-pm2-dupe-'));
+process.env.DEXBOT_PROFILE_ROOT = TEMP_ROOT;
 
 console.log('Running PM2 logic tests');
 
@@ -7,11 +14,13 @@ const {
     buildEcosystemApps,
     buildScopedChildEnv,
     countManagedBots,
+    generateEcosystemConfig,
     isServiceApp,
     needsMarketAdapter,
     usesAmaGridPrice,
 } = require('../pm2');
 const { selectActiveBotEntries } = require('../modules/bot_settings');
+const { PATHS } = require('../modules/paths');
 
 assert.strictEqual(isServiceApp({ name: 'dexbot-cred' }), true, 'credential daemon should be treated as a service app');
 assert.strictEqual(isServiceApp({ name: 'dexbot-update' }), true, 'updater should be treated as a service app');
@@ -79,6 +88,33 @@ assert.strictEqual(
     undefined,
     'bot apps should not receive credential bootstrap env'
 );
+
+// The PM2 path used to skip validation entirely: a duplicate account+market
+// pair must abort before the ecosystem is generated/started, with the same
+// issue text the monolithic launcher uses.
+{
+    const duplicateBots = [
+        { name: 'GRID-A', active: true, preferredAccount: 'account-one', assetA: 'BTS', assetB: 'USD' },
+        { name: 'GRID-B', active: true, preferredAccount: 'account-one', assetA: 'usd', assetB: 'bts' },
+    ];
+    fs.mkdirSync(path.dirname(PATHS.PROFILES.BOTS_JSON), { recursive: true });
+    fs.writeFileSync(PATHS.PROFILES.BOTS_JSON, JSON.stringify({ bots: duplicateBots }, null, 2));
+    assert.throws(
+        () => generateEcosystemConfig({ exitOnError: false }),
+        (err: Error) => /both trade account/.test(err.message) && !/Error reading bots\.json/.test(err.message),
+        'PM2 must report the duplicate pair, not mislabel valid-but-unsafe config as unreadable'
+    );
+    assert.strictEqual(
+        fs.existsSync(PATHS.PROFILES.ECOSYSTEM_CONFIG_JS),
+        false,
+        'no ecosystem config should be written for an unsafe active set'
+    );
+
+    fs.writeFileSync(PATHS.PROFILES.BOTS_JSON, JSON.stringify({ bots: [duplicateBots[0]] }, null, 2));
+    const apps = generateEcosystemConfig({ exitOnError: false });
+    assert.ok(apps.some((app) => app.name === 'GRID-A'), 'a safe active set must still generate normally');
+    fs.rmSync(TEMP_ROOT, { recursive: true, force: true });
+}
 
 console.log('PM2 logic tests passed');
 process.exit(0);

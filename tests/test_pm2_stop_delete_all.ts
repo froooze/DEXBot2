@@ -177,11 +177,14 @@ async function runWarnStage() {
         defineEsmMockAbs(require.resolve('../modules/bot_settings'), [
             'loadSettingsFile',
             'selectActiveBotEntries',
+            // pm2.ts now imports the shared duplicate-pair guard statically.
+            'findActiveAccountPairDuplicates',
         ], {
             loadSettingsFile: () => {
                 throw new Error('malformed bots.json');
             },
             selectActiveBotEntries: (config) => (config && Array.isArray(config.bots) ? config.bots.filter((bot) => bot.active !== false) : []),
+            findActiveAccountPairDuplicates: () => [],
         });
 
         // modules/paths first (one-time relocation notices go to the real
