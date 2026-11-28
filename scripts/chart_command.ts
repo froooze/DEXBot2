@@ -443,23 +443,31 @@ async function run(cmd: ChartCmd): Promise<void> {
                 timeRange,
                 chunkMonths: CHUNK_MONTHS,
             });
-            // Pairs with no direct fills (or no direct pool) can still be
-            // charted when both legs swap against a common bridge asset.
-            // Keep the direct market authoritative: the cross is only tried
-            // when --book was not requested and the direct fetch came back empty.
-            if (candles.length === 0 && source !== 'book') {
-                const cross = await fetchCrossPoolCandlesForPair(assetA, assetB, {
-                    intervalSeconds: INTERVAL_SECONDS,
-                    timeRange,
-                    chunkMonths: CHUNK_MONTHS,
-                }, bitsharesClient);
-                if (cross) {
-                    const quoteLabel = cross.route.quote.symbol || String(cross.route.quote.id);
-                    const poolLabels = cross.route.legs.map((leg) => String(leg.pool.id ?? '?').replace(/^1\.19\./, '')).join(' + ');
-                    console.log(`[${cmd}] No direct candles; synthesizing ${assetA.symbol}/${assetB.symbol} from pool cross via ${quoteLabel} (${poolLabels})`);
-                    crossCtx = cross.route;
-                    candles = cross.candles;
-                }
+        }
+        // Pairs with no direct pool AND no direct fills can still be charted
+        // when both legs swap against a common bridge asset. The fallback is
+        // shared by the direct-pool and order-book branches: a pool that exists
+        // but returned no candles in this range is no more authoritative than
+        // an empty fill series. Explicit --feed/--pool/--book stay authoritative
+        // (auto mode only), so an operator-requested source never silently
+        // becomes a synthetic cross.
+        if (candles.length === 0 && source === 'auto') {
+            const cross = await fetchCrossPoolCandlesForPair(assetA, assetB, {
+                intervalSeconds: INTERVAL_SECONDS,
+                timeRange,
+                chunkMonths: CHUNK_MONTHS,
+            }, bitsharesClient);
+            if (cross) {
+                const quoteLabel = cross.route.quote.symbol || String(cross.route.quote.id);
+                const poolLabels = cross.route.legs.map((leg) => String(leg.pool.id ?? '?').replace(/^1\.19\./, '')).join(' + ');
+                console.log(`[${cmd}] No direct candles; synthesizing ${assetA.symbol}/${assetB.symbol} from pool cross via ${quoteLabel} (${poolLabels})`);
+                crossCtx = cross.route;
+                candles = cross.candles;
+                // The direct pool produced no candles: it must not remain the
+                // recorded source. Renderers key labels and storage off
+                // `meta.pool` (and do not read `meta.cross`), so clearing it
+                // keeps the cross chart from colliding with a real pool chart.
+                poolId = null;
             }
         }
         if (!Array.isArray(candles) || candles.length === 0) throw new Error('No candles returned for the requested range');
@@ -507,8 +515,12 @@ async function run(cmd: ChartCmd): Promise<void> {
             : null;
         const label = feedCtx
             ? `Feed ${feedName(feedCtx)} (${assetA.symbol}/${assetB.symbol})`
-            : poolId ? `Pool ${String(poolId).replace(/^1\.19\./, '')}`
-                : crossLabel ? crossLabel : `${assetA.symbol}/${assetB.symbol}`;
+            // A cross can replace an EMPTY direct pool fetch; in that case the
+            // pool id is still set but the chart is a synthetic cross, so the
+            // cross label must win or the title would mislabel the data.
+            : crossLabel ? crossLabel
+                : poolId ? `Pool ${String(poolId).replace(/^1\.19\./, '')}`
+                    : `${assetA.symbol}/${assetB.symbol}`;
         const title = botKey && botMeta?.name ? `${botMeta.name} · ${label} · 1h · ${renderer.titleLabel}` : `${label} · 1h · ${renderer.titleLabel}`;
         const analyzerArgs = ['--file', tmpFile, '--chart', chartFile, '--title', title];
         // Both renderers resolve bot-scoped config themselves from the SAME

@@ -217,8 +217,40 @@ async function testFetchReturnsNullWhenNoRouteHasData() {
     assert.strictEqual(result, null);
 }
 
+function testChartCommandFallbackIsSharedAndAutoOnly() {
+    const fs = require('fs');
+    const path = require('path');
+    // Compiled tests live in dist/tests; two levels up is the source checkout.
+    const src = fs.readFileSync(path.join(__dirname, '../../scripts/chart_command.ts'), 'utf8');
+    // The cross fallback must be attempted once, after BOTH direct sources
+    // (pool and order book) have had their chance, and only in auto mode.
+    assert.strictEqual((src.match(/fetchCrossPoolCandlesForPair\(/g) || []).length, 1,
+        'chart_command must have a single shared cross fallback call site');
+    const fallbackAt = src.indexOf('if (candles.length === 0 && source === \'auto\')');
+    assert.ok(fallbackAt > 0, 'cross fallback must be guarded by auto source only');
+    const bookFetchAt = src.indexOf('fetchMarketCandlesSequentially(');
+    assert.ok(bookFetchAt > 0 && bookFetchAt < fallbackAt,
+        'the order-book fetch must run before the shared cross fallback');
+    const poolFetchAt = src.indexOf('fetchCandlesSequentially(poolId');
+    assert.ok(poolFetchAt > 0 && poolFetchAt < fallbackAt,
+        'a direct pool that returns no candles must also fall through to a cross');
+    // A cross that replaces an empty direct pool still has poolId set; the
+    // label must prefer the cross description over the (now misleading) pool id.
+    const crossLabelAt = src.indexOf(': crossLabel ? crossLabel');
+    const poolLabelAt = src.indexOf(': poolId ? `Pool ');
+    assert.ok(crossLabelAt > 0 && poolLabelAt > crossLabelAt,
+        'cross label must take precedence over a direct-pool label');
+    const crossCtxSetAt = src.indexOf('crossCtx = cross.route;');
+    // Search onwards from the cross assignment: poolId is also cleared in the
+    // earlier "no direct pool found" catch blocks.
+    const poolClearedAt = src.indexOf('poolId = null;', crossCtxSetAt + 1);
+    assert.ok(crossCtxSetAt > 0 && poolClearedAt > crossCtxSetAt,
+        'an empty direct pool must be cleared as the recorded source when a cross is used');
+}
+
 (async () => {
     testSyntheticCrossMath();
+    testChartCommandFallbackIsSharedAndAutoOnly();
     testPoolHelpers();
     await testFindRoutesByOneAssetApi();
     await testPreferredBridgeWinsOverRawIntegerReserve();
