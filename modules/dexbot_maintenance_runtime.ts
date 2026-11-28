@@ -1721,14 +1721,31 @@ function performGridResync(bot: BotLike, options: {
                 // Only now, after the rebuild is known good, clear the whole
                 // watchdog family through the shared helper (no half-armed stall).
                 clearSpreadWatchdogMemory(self);
-                rollbackGuard = null;
                 self._log('[FULL-RESET] Cleared persisted guard rows and spread watchdog memory.', 'info');
             }
 
             await self.manager._fundLock.acquire(async () => {
                 self.manager.funds.btsFeesOwed = 0;
             });
-            await self.manager.persistGrid();
+            try {
+                await self.manager.persistGrid();
+            } catch (err) {
+                // The guard rows are already erased but the new grid has NOT
+                // been durably written. Keep the rollback alive until this
+                // point, restore the guards and retain the trigger for retry:
+                // committing half a reset would leave a cold guard on the old
+                // grid with no way to recover it.
+                self._warn(`[FULL-RESET] Failed to persist grid after clearing guards: ${getErrorMessage(err)}; retaining trigger file for retry.`);
+                if (rollbackGuard) {
+                    try { await rollbackGuard(); } catch (rollbackErr) {
+                        self._warn(`[FULL-RESET] Failed to roll back guard state: ${getErrorMessage(rollbackErr)}`);
+                    }
+                    rollbackGuard = null;
+                }
+                return false;
+            }
+            // Grid persisted: the rollback evidence is no longer needed.
+            rollbackGuard = null;
             success = true;
             if (updateBotGridResetMetadata(self.config?.botKey, {
                 resetAt: nowIso(),
@@ -1737,8 +1754,16 @@ function performGridResync(bot: BotLike, options: {
                 self._log('Recorded grid reset metadata for dynamic grid state.', 'info');
             }
 
-            safeUnlink(self.triggerFile);
-            self._log('Removed trigger file.');
+            // A failed unlink is benign: the reset is idempotent, so a leftover
+            // trigger simply re-runs it next boot. Both the grid and the guard
+            // clear are already committed here — do NOT roll those back over a
+            // cleanup-only failure.
+            try {
+                safeUnlink(self.triggerFile);
+                self._log('Removed trigger file.');
+            } catch (err) {
+                self._warn(`[FULL-RESET] Failed to remove trigger file; it will be retried next boot: ${getErrorMessage(err)}`);
+            }
 
             // Re-detect and cancel dust immediately after full resync.
             if (!self._shuttingDown) {

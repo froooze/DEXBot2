@@ -1222,9 +1222,11 @@ function createDexbotProfileAdapter(profileRoot: string | null, options: Partial
         // rebuild: default to the same clean-slate source as `dexbot reset` so
         // the runtime drops the last-fill guards instead of anchoring the new
         // grid to the previous fill. Explicit caller intent wins: a custom
-        // payload that already carries a `source` keeps it (any source other
-        // than the clean-slate one is the normal-reset opt out), and
-        // `triggerPayload: null` writes the legacy empty trigger.
+        // payload whose `source` is present — including `null` or `''`, the
+        // legacy normal-reset opt-out — keeps that source verbatim, while an
+        // absent/undefined `source` gets the clean-slate default. Non-object
+        // payloads and `triggerPayload: null` are written as given (the empty
+        // trigger is the legacy normal reset).
         const customPayload = options.triggerPayload;
         if (customPayload === null) {
           triggerPayload = null;
@@ -1237,10 +1239,10 @@ function createDexbotProfileAdapter(profileRoot: string | null, options: Partial
             updatedAt: new Date().toISOString()
           };
         } else if (isPlainObject(customPayload)) {
-          triggerPayload = {
-            ...customPayload,
-            source: customPayload.source ?? MANUAL_GRID_FULL_RESET_SOURCE,
-          };
+          const source = customPayload.source;
+          triggerPayload = source === undefined
+            ? { ...customPayload, source: MANUAL_GRID_FULL_RESET_SOURCE }
+            : { ...customPayload };
         } else {
           triggerPayload = customPayload;
         }

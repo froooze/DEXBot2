@@ -620,6 +620,7 @@ async function runFullResetScenario({
     ambiguous = false,
     ambiguousConfirm = false,
     eraseFails = false,
+    persistFails = false,
     noApi = false,
     genesisMismatch = false,
 } = {}) {
@@ -707,7 +708,9 @@ async function runFullResetScenario({
         _fundLock: { acquire: async (fn: () => Promise<void>) => fn() },
         startBootstrap: () => {},
         finishBootstrap: () => {},
-        persistGrid: async () => {},
+        persistGrid: async () => {
+            if (persistFails) throw new Error('simulated persistGrid failure');
+        },
         _spreadRailOversubscribed: { side: 'sell', virtual: 1, free: 2, at: 3 },
         _lastFilledPrice: 123.45,
         _lastFilledType: 'sell',
@@ -767,9 +770,13 @@ async function runFullResetScenario({
         assert.strictEqual(recalcOptions.length, 1, 'recalculateGrid should receive the resync options');
         assert.strictEqual(recalcOptions[0]?.clearLastFillGuards, true, 'rebuild must be told to skip re-arm/fill anchor');
 
-        if (ambiguous || ambiguousConfirm || eraseFails || genesisMismatch) {
+        if (ambiguous || ambiguousConfirm || eraseFails || genesisMismatch || persistFails) {
             assert.strictEqual(ok, false, 'a failed rebuild must not commit the reset');
-            assert.deepStrictEqual(persistedClears, [], 'disk rows must survive a failed rebuild');
+            if (persistFails) {
+                assert.deepStrictEqual(persistedClears, ['both'], 'guard rows were erased before the persist failure');
+            } else {
+                assert.deepStrictEqual(persistedClears, [], 'disk rows must survive a failed rebuild');
+            }
             assert.strictEqual(restoredRows.length, 2, 'both row slots must be passed to the restore helper');
             assert.deepStrictEqual(
                 restoredRows[0],
@@ -780,8 +787,15 @@ async function runFullResetScenario({
             assert.strictEqual(manager._lastFilledPrice, 123.45, 'live pivot must be restored');
             assert.strictEqual(manager._lastMarketFillPrice, 123.45, 'live market row must be restored');
             assert.strictEqual(manager.lastFillPivotSource, 'fill');
-            assert.strictEqual(self._lastGeometryResyncPivotKey, 'old-pivot', 'watchdog state must not be cleared on failure');
-            assert.strictEqual(self._spreadCorrectionStall, 'last-fill-blocked');
+            if (persistFails) {
+                // Watchdog memory is cleared just before persistGrid; that half
+                // is not restored, but the guards and trigger must be.
+                assert.strictEqual(self._lastGeometryResyncPivotKey, '');
+                assert.strictEqual(self._spreadCorrectionStall, null);
+            } else {
+                assert.strictEqual(self._lastGeometryResyncPivotKey, 'old-pivot', 'watchdog state must not be cleared on failure');
+                assert.strictEqual(self._spreadCorrectionStall, 'last-fill-blocked');
+            }
             assert.ok(fs.existsSync(triggerFile), 'trigger must be retained for retry');
             assert.strictEqual(readJSON(snapshotFile).lastGridResetSource, undefined, 'no reset metadata on failure');
             assert.ok(
@@ -802,6 +816,12 @@ async function runFullResetScenario({
                 assert.ok(
                     logs.some((msg) => String(msg).includes('Failed to clear persisted guard rows')),
                     'erase failure must be warned loudly'
+                );
+            }
+            if (persistFails) {
+                assert.ok(
+                    logs.some((msg) => String(msg).includes('Failed to persist grid after clearing guards')),
+                    'persist failure must be warned loudly'
                 );
             }
         } else {
@@ -851,6 +871,13 @@ async function testManualFullResetAbortsOnTruncatedConfirm() {
 
 async function testManualFullResetRollsBackOnEraseFailure() {
     await runFullResetScenario({ eraseFails: true });
+}
+
+// The guard rows are erased BEFORE persistGrid(). If persistGrid throws, the
+// rollback closure must still be live: guards get restored and the trigger is
+// retained. Regression for the window where rollbackGuard was nulled early.
+async function testManualFullResetRollsBackOnPersistFailure() {
+    await runFullResetScenario({ persistFails: true });
 }
 
 async function testManualFullResetDropsDeadPivotOnRollback() {
@@ -1439,6 +1466,7 @@ const STAGES = {
     manual_full_reset_rolls_back_on_failed_rebuild: testManualFullResetRollsBackOnFailedRebuild,
     manual_full_reset_aborts_on_truncated_confirm: testManualFullResetAbortsOnTruncatedConfirm,
     manual_full_reset_rolls_back_on_erase_failure: testManualFullResetRollsBackOnEraseFailure,
+    manual_full_reset_rolls_back_on_persist_failure: testManualFullResetRollsBackOnPersistFailure,
     manual_full_reset_drops_dead_pivot_on_rollback: testManualFullResetDropsDeadPivotOnRollback,
     manual_full_reset_rejects_missing_persistence_api: testManualFullResetRejectsMissingPersistenceApi,
     foreign_sourced_trigger_stays_manual: testForeignSourcedTriggerStaysManual,
@@ -1477,6 +1505,7 @@ const STAGE_UNITS = [
     'manual_full_reset_rolls_back_on_failed_rebuild',
     'manual_full_reset_aborts_on_truncated_confirm',
     'manual_full_reset_rolls_back_on_erase_failure',
+    'manual_full_reset_rolls_back_on_persist_failure',
     'manual_full_reset_drops_dead_pivot_on_rollback',
     'manual_full_reset_rejects_missing_persistence_api',
     'foreign_sourced_trigger_stays_manual',

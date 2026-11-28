@@ -635,6 +635,34 @@ async function testSettingsPatchTriggerPayloadEdgeCases() {
     assert.strictEqual(nullResult.triggerPayload, null);
     assert.strictEqual(await readTrigger(nullResult.triggerPath), '', 'null payload must write a legacy empty trigger');
 
+    // Explicit `source: null` is the legacy normal-reset opt-out: keep the
+    // null in the payload instead of escalating it to a clean-slate reset.
+    const nullSourceResult = await adapter.applyBotSettingsPatch('edges', { incrementPercent: 0.8 }, {
+      trigger: true,
+      triggerPayload: { source: null, reason: 'normal-reset' }
+    });
+    const nullSource = JSON.parse(await readTrigger(nullSourceResult.triggerPath));
+    assert.strictEqual(nullSource.source, null, 'explicit source:null must be preserved as a normal-reset opt-out');
+    assert.strictEqual(nullSourceResult.triggerPayload.source, null);
+    assert.strictEqual(nullSource.reason, 'normal-reset');
+
+    // Explicit empty string is the other normal-reset opt-out spelling.
+    const emptySourceResult = await adapter.applyBotSettingsPatch('edges', { incrementPercent: 0.9 }, {
+      trigger: true,
+      triggerPayload: { source: '', reason: 'normal-reset-empty' }
+    });
+    const emptySource = JSON.parse(await readTrigger(emptySourceResult.triggerPath));
+    assert.strictEqual(emptySource.source, '', 'explicit source:"" must be preserved as a normal-reset opt-out');
+    assert.strictEqual(emptySourceResult.triggerPayload.source, '');
+
+    // An explicitly undefined source is still absent: it keeps the default.
+    const undefinedSourceResult = await adapter.applyBotSettingsPatch('edges', { incrementPercent: 0.91 }, {
+      trigger: true,
+      triggerPayload: { source: undefined, reason: 'no-source' }
+    });
+    const undefinedSource = JSON.parse(await readTrigger(undefinedSourceResult.triggerPath));
+    assert.strictEqual(undefinedSource.source, 'manual_grid_full_reset', 'undefined source must keep the clean-slate default');
+
     // An explicitly supplied source is caller intent and must not be escalated.
     const foreignResult = await adapter.applyBotSettingsPatch('edges', { incrementPercent: 0.6 }, {
       trigger: true,
