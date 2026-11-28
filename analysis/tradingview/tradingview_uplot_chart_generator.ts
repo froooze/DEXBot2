@@ -1630,6 +1630,9 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         // Injected under the same name grid_reset_sim.ts reads at module scope,
         // so the embedded replay clamps alpha to the live service's range.
         const GRID_SIM_EMA_ALPHA_BOUNDS = ${serializeJsonForScript({ MIN: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN, MAX: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MAX })};
+        // Same centralized range the bot editor and the DW research chart use,
+        // so an unnormalized payload cannot silently widen the slope window.
+        const GRID_SIM_LOOKBACK_BARS_BOUNDS = ${serializeJsonForScript({ MIN: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN, MAX: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX })};
         ${embedFunctionSources([computeAverageAmaSlopePct, computeAmaSlopeClipThreshold, resolveBaseBounds, computeAsymmetricBoundsMetrics, applyAsymmetricBounds, applyNarrowingSideGuard, parseRelativeMultiplier, percentileFromSorted, createAmaSlopeClipTracker, gridSimPositiveNumber, gridSimNonNegativeInt, gridSimSlopeSignal, gridSimResolveSlopeEstimator, computeHuberWindowSlopePct, computeAmaSlopeEmaSeries, simulateGridResetSeries])}
         // One slope window for every consumer on this page. The band must not
         // stay pinned to the shared constant while the replay honours a
@@ -1641,9 +1644,11 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             const fromGridSim = Number(gridSimCfg && gridSimCfg.lookbackBars);
             const fromConstants = Number(payload.rangeSlope && payload.rangeSlope.lookbackBars);
             const value = Number.isFinite(fromGridSim) && fromGridSim > 0 ? fromGridSim : fromConstants;
-            return Number.isFinite(value) && value > 0
-                ? Math.max(1, Math.round(value))
+            const bars = Number.isFinite(value) && value > 0
+                ? Math.round(value)
                 : ${MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS};
+            return Math.max(GRID_SIM_LOOKBACK_BARS_BOUNDS.MIN,
+                Math.min(GRID_SIM_LOOKBACK_BARS_BOUNDS.MAX, bars));
         }
         // Same alpha the live adapter resolves after normalization. The replay
         // config wins; the range-slope payload and the centralized constant are

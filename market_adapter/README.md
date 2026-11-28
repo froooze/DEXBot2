@@ -857,7 +857,7 @@ Main override knobs live in `profiles/market_adapter_settings.json`:
 **Global UI:** the bot editor's General Settings → `7) AMA-Slope` edits
 `DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS` (8–100 bars, same range as the DW research
 chart), `DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` (`2/101`–`1`, `1` = off),
-`DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT` (minimum `0.06`, no upper cap) and
+`DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT` (minimum `0.05`, no upper cap) and
 `ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR` (default `0.33`, ceiling `0.65`;
 values above the ceiling are capped with a warning). The runtime reads those
 four keys back from general settings. A bot's own entry in `profiles/bots.json`

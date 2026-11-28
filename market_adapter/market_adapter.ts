@@ -249,35 +249,51 @@ function applyAmaSlopeOverrides(target: AdapterTargetCfg, overrides: AdapterOver
     if (explicitMode) target.amaSlopePercentMode = explicitMode;
     const mode = explicitMode || target.amaSlopePercentMode || AMA_SLOPE_PERCENT_MODE_PER_BAR;
 
+    const rawAmaSlope = overrides.amaSlope && typeof overrides.amaSlope === 'object'
+        ? overrides.amaSlope
+        : null;
+    // Validate the override window once, before ANY percent conversion uses it.
+    // Invalid values are ignored so a higher layer's value survives instead of
+    // turning into a zero/NaN window (same rule as the general/bot entry layers).
+    const overrideLookbackBars = rawAmaSlope ? normalizeAmaSlopeLookbackValue(rawAmaSlope.lookbackBars) : null;
+    const lookbackBars = overrideLookbackBars ?? previousLookbackBars;
+
     if (overrides.amaSlopeDeltaThresholdPercent != null) {
-        target.amaSlopeDeltaThresholdPercent = convertSlopePercentToPerBar(
-            overrides.amaSlopeDeltaThresholdPercent,
-            overrides.amaSlope?.lookbackBars ?? previousLookbackBars,
-            mode
-        );
+        const converted = convertSlopePercentToPerBar(overrides.amaSlopeDeltaThresholdPercent, lookbackBars, mode);
+        if (converted != null) target.amaSlopeDeltaThresholdPercent = converted;
     }
 
-    if (overrides.amaSlope && typeof overrides.amaSlope === 'object') {
+    if (rawAmaSlope) {
         const {
             percentMode: _percentMode,
             units: _units,
+            lookbackBars: _lookbackBars,
             maxSlopePct,
             neutralZonePct,
+            emaAlpha,
             ...amaSlopeRest
-        } = overrides.amaSlope;
+        } = rawAmaSlope;
         target.amaSlope = { ...target.amaSlope, ...amaSlopeRest };
-        const lookbackBars = target.amaSlope.lookbackBars ?? previousLookbackBars;
+        if (overrideLookbackBars != null) target.amaSlope.lookbackBars = overrideLookbackBars;
         if (maxSlopePct != null) {
-            target.amaSlope.maxSlopePct = convertSlopePercentToPerBar(maxSlopePct, lookbackBars, mode);
+            // Advanced settings.json per-bar maxima may be tuned below the
+            // editor's minimum floor, so require only a finite positive value here
+            // (no upper cap — the editor policy is minimum-only).
+            const validMaxSlopePct = normalizeAmaMaxSlopePctValue(maxSlopePct, Number.MIN_VALUE);
+            const converted = validMaxSlopePct != null
+                ? convertSlopePercentToPerBar(validMaxSlopePct, lookbackBars, mode)
+                : null;
+            if (converted != null) target.amaSlope.maxSlopePct = converted;
         }
         if (neutralZonePct != null) {
-            target.amaSlope.neutralZonePct = convertSlopePercentToPerBar(neutralZonePct, lookbackBars, mode);
+            const converted = convertSlopePercentToPerBar(neutralZonePct, lookbackBars, mode);
+            if (converted != null && converted >= 0) target.amaSlope.neutralZonePct = converted;
         }
         // Alpha is unitless — do NOT apply percent-to-per-bar conversion.
         // Clamp at merge time so effective config, applied value and payload
-        // agree; the service repeats the same normalization when reading it.
-        if (target.amaSlope.emaAlpha != null) {
-            target.amaSlope.emaAlpha = normalizeAmaSlopeEmaAlpha(target.amaSlope.emaAlpha);
+        // agree; invalid overrides fall through to the higher layer's value.
+        if (emaAlpha != null && emaAlpha !== '' && Number.isFinite(Number(emaAlpha)) && Number(emaAlpha) > 0) {
+            target.amaSlope.emaAlpha = normalizeAmaSlopeEmaAlpha(emaAlpha);
         }
     }
     return target;
@@ -329,8 +345,16 @@ function applyMarketAdapterOverrides(target: AdapterTargetCfg, overrides: Adapte
     // Per-field merge for asymmetricBounds so a bot-level override (e.g. only
     // minScaleSlots) does not wipe a market-level maxAsymmetryFactor. Mirrors how
     // amaSlope/kalmanSlope are merged across the globals/pair/bot layers.
+    // The factor itself shares the general-settings/bots.json ceiling; invalid
+    // values are ignored so the higher layer's value survives.
     if (overrides.asymmetricBounds && typeof overrides.asymmetricBounds === 'object') {
-        target.asymmetricBounds = { ...(target.asymmetricBounds || {}), ...overrides.asymmetricBounds };
+        const { maxAsymmetryFactor, ...boundsRest } = overrides.asymmetricBounds as Record<string, unknown>;
+        const mergedBounds: CfgObj = { ...(target.asymmetricBounds as CfgObj | undefined || {}), ...boundsRest };
+        if (maxAsymmetryFactor != null) {
+            const factor = normalizeMaxAsymmetryFactorValue(maxAsymmetryFactor);
+            if (factor != null) mergedBounds.maxAsymmetryFactor = factor;
+        }
+        target.asymmetricBounds = mergedBounds;
     }
     if (overrides.atrPeriod != null) target.atrPeriod = normalizeAtrPeriod(overrides.atrPeriod);
     if (overrides.volatilityThreshold != null) {
@@ -830,10 +854,18 @@ function normalizeAmaSlopeLookbackValue(raw: unknown): number | null {
     );
 }
 
-/** Minimum-only check, no upper cap (DW research chart slider minimum). */
-function normalizeAmaMaxSlopePctValue(raw: unknown): number | null {
+/**
+ * Minimum-only check, no upper cap (DW research chart slider minimum).
+ * `minimum` lets the advanced settings.json layer validate its already
+ * per-bar-capable values as strictly positive while general settings and
+ * bots.json keep the editor's minimum.
+ */
+function normalizeAmaMaxSlopePctValue(
+    raw: unknown,
+    minimum = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN
+): number | null {
     const n = Number(raw);
-    if (!Number.isFinite(n) || n < MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN) return null;
+    if (!Number.isFinite(n) || n < minimum) return null;
     return n;
 }
 

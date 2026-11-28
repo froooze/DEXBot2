@@ -51,6 +51,7 @@ import {
     computeHuberWindowSlopePct,
     computeAmaSlopeEmaSeries,
 } from '../../market_adapter/core/strategies/dynamic_weight_series.js';
+import { normalizeAmaSlopeEmaAlpha } from '../../market_adapter/core/config_normalizers.js';
 import { createHuberEstimator } from './huber_scale_variants.js';
 import { simulateGridResetSeries, GRID_RESET_BOOTSTRAP } from '../tradingview/grid_reset_sim.js';
 
@@ -135,7 +136,11 @@ function loadChart(file: string, lookbackOverride: number | null): ChartData {
         ? Math.round(lookbackOverride)
         : Number(p.lookbackBars ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS);
     const er = Number(p.amaErPeriod ?? MARKET_ADAPTER.AMAS.AMA3.erPeriod);
-    const emaAlpha = Number(p.amaSlopeEmaAlpha ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA);
+    // Same central normalizer the live config chain uses: out-of-range payload
+    // alphas are replaced with the applied value reported in labels/results.
+    const emaAlpha = normalizeAmaSlopeEmaAlpha(
+        p.amaSlopeEmaAlpha ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA
+    );
     // Production computeAmaSlopeEmaSeries starts at er + lookback; keep the same
     // readiness boundary so every candidate sees the same finite bars.
     const readyBar = Math.ceil(er) + bars;
@@ -523,6 +528,8 @@ function synthMetrics(fn: (x: number[]) => Num[]): SynthMetrics {
 
 interface ResetResult {
     label: string;
+    /** The applied alpha (normalized), not the raw chart-payload value. */
+    emaAlpha: number;
     resets: number;
     priceResets: number;
     slopeResets: number;
@@ -578,6 +585,7 @@ function resetComparison(d: ChartData): ResetResult[] {
         gaps.sort((a, b) => a - b);
         return {
             label: s.label,
+            emaAlpha: s.alpha,
             resets: sim.stats.resets,
             priceResets: sim.stats.priceResets,
             slopeResets: sim.stats.slopeResets,

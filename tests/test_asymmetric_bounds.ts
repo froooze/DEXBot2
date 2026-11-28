@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('assert');
+const { MARKET_ADAPTER } = require('../modules/constants');
 
 const {
     resolveMaxAsymmetryFactor,
@@ -14,6 +15,16 @@ function testResolveMaxAsymmetryFactorPrefersConfiguredOrder() {
     assert.strictEqual(resolveMaxAsymmetryFactor(0.2, 0.3, 0.4), 0.2);
     assert.strictEqual(resolveMaxAsymmetryFactor(null, 0.3, 0.4), 0.3);
     assert.strictEqual(resolveMaxAsymmetryFactor(null, null, 0.4), 0.4);
+}
+
+function testResolveMaxAsymmetryFactorSharesTheConfigCeiling() {
+    const ceiling = MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR_MAX;
+    assert.strictEqual(resolveMaxAsymmetryFactor(5, 0.3, 0.4), ceiling,
+        'an unnormalized primary value must not bypass the shared ceiling');
+    assert.strictEqual(resolveMaxAsymmetryFactor(null, 5, 0.4), ceiling,
+        'an unnormalized secondary value must not bypass the shared ceiling');
+    assert.strictEqual(resolveMaxAsymmetryFactor(null, null, 5), ceiling,
+        'an unnormalized default value must not bypass the shared ceiling');
 }
 
 function testComputeAsymmetricBoundsMetricsClampToSafeBounds() {
@@ -51,6 +62,7 @@ function testApplyAsymmetricBoundsUsesAppliedClamp() {
 }
 
 testResolveMaxAsymmetryFactorPrefersConfiguredOrder();
+testResolveMaxAsymmetryFactorSharesTheConfigCeiling();
 testComputeAsymmetricBoundsMetricsClampToSafeBounds();
 testApplyAsymmetricBoundsUsesAppliedClamp();
 

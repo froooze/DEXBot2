@@ -335,6 +335,41 @@ check('slope model: chart alpha resolver clamps to the centralized bounds', () =
         'browser-embedded replay must clamp alpha like the Node module');
 });
 
+check('slope window: the chart resolver clamps to the centralized lookback bounds', () => {
+    const html = generateHTML({
+        candles: [
+            [1710000000000, 1, 1.1, 0.9, 1.02, 10],
+            [1710003600000, 1.02, 1.2, 0.98, 1.08, 12],
+            [1710007200000, 1.08, 1.22, 1.01, 1.15, 9],
+        ],
+        meta: { assetA: { symbol: 'A' }, assetB: { symbol: 'B' } },
+    });
+    const expectedBounds = JSON.stringify({
+        MIN: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN,
+        MAX: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX,
+    });
+    assert.ok(
+        html.includes(`const GRID_SIM_LOOKBACK_BARS_BOUNDS = ${expectedBounds};`),
+        'the page must inject the same lookback bounds the bot editor uses'
+    );
+    const boundsMatch = /const GRID_SIM_LOOKBACK_BARS_BOUNDS = (\{[^;]*\});/.exec(html);
+    const resolverMatch = /function resolveSlopeLookbackBars\(\) \{[\s\S]*?\n        \}/.exec(html);
+    assert.ok(boundsMatch && resolverMatch, 'bounds const and lookback resolver must be embedded');
+    const resolve = new Function('gridSimCfg', 'payload',
+        `const GRID_SIM_LOOKBACK_BARS_BOUNDS = ${boundsMatch![1]}; ${resolverMatch![0]}; return resolveSlopeLookbackBars();`);
+    const min = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN;
+    const max = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX;
+    assert.strictEqual(resolve({ lookbackBars: 500 }, {}), max,
+        'an out-of-range high window must clamp to the centralized maximum');
+    assert.strictEqual(resolve({ lookbackBars: 2 }, {}), min,
+        'an out-of-range low window must clamp to the centralized minimum');
+    assert.strictEqual(resolve({ lookbackBars: 32 }, {}), 32, 'a valid window must pass through unchanged');
+    assert.strictEqual(resolve(null, { rangeSlope: { lookbackBars: 2 } }), min,
+        'the payload fallback must respect the same bounds');
+    assert.strictEqual(resolve(null, {}), MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS,
+        'a missing window must fall back to the centralized default');
+});
+
 check('slope model: the sim default is the canonical estimator, and the hook still overrides', () => {
     // The seam exists only so the chart can render the reference two-point
     // definition for comparison; with no hook the replay must match the runtime.

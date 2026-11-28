@@ -267,7 +267,7 @@ Optional per-bot overrides stored in this bot's `bots.json` entry. Leaving a fie
 | :--- | :--- | :--- |
 | **`amaSlope.lookbackBars`** | number | `lb` — Huber slope window, `8`–`100` bars (default `16`) |
 | **`amaSlope.emaAlpha`** | number | `ema` — recursive EMA on the slope, `2/101`–`1`; `1` = off (default `0.2`) |
-| **`amaSlope.maxSlopePct`** | number | `maxS%` — per-bar slope that saturates the offset; minimum `0.06`, no upper cap (default `0.1`) |
+| **`amaSlope.maxSlopePct`** | number | `maxS%` — per-bar slope that saturates the offset; minimum `0.05`, no upper cap (default `0.1`) |
 | **`asymmetricBounds.maxAsymmetryFactor`** | number | `maxAsym` — grid range tilt, `0`–`0.65`; values above the ceiling are capped with a warning (default `0.33`) |
 
 </details>
@@ -323,7 +323,7 @@ Grouped exactly as `dexbot bot` → `6) General settings` shows them:
 | :--- | :--- | :--- |
 | AMA-Slope Lookback Bars | `16` | `lb` — slope window, `8`–`100` bars (same range as the dynamic-weight research chart) |
 | AMA-Slope EMA alpha | `0.2` | `ema` — `2/101`–`1`; `1` disables smoothing |
-| AMA Max Slope %/bar | `0.1` | `maxS%` — minimum `0.06`, no upper cap |
+| AMA Max Slope %/bar | `0.1` | `maxS%` — minimum `0.05`, no upper cap |
 | Max Asymmetry Factor | `0.33` | `maxAsym` — grid range tilt; hard ceiling `0.65`, above which input is capped with a warning |
 
 </details>

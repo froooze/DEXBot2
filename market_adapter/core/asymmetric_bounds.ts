@@ -1,5 +1,7 @@
 'use strict';
 
+import { MARKET_ADAPTER } from '../../modules/constants.js';
+
 interface AsymmetricMetricsInput {
     centerPrice?: unknown;
     minPrice?: unknown;
@@ -10,10 +12,16 @@ interface AsymmetricMetricsInput {
     maxAsymmetryFactor?: unknown;
 }
 
+/**
+ * Resolve the grid tilt cap from config layers. This is a public helper used
+ * by the live grid (not browser-embedded), so it applies the same ceiling as
+ * the config normalizers: an unnormalized caller cannot bypass the bound.
+ */
 function resolveMaxAsymmetryFactor(primaryValue: unknown, secondaryValue: unknown, defaultValue: unknown) {
-    if (Number.isFinite(primaryValue)) return Number(primaryValue);
-    if (Number.isFinite(secondaryValue)) return Number(secondaryValue);
-    return Number.isFinite(defaultValue) ? Number(defaultValue) : null;
+    const ceiling = MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR_MAX;
+    if (Number.isFinite(primaryValue)) return Math.min(ceiling, Number(primaryValue));
+    if (Number.isFinite(secondaryValue)) return Math.min(ceiling, Number(secondaryValue));
+    return Number.isFinite(defaultValue) ? Math.min(ceiling, Number(defaultValue)) : null;
 }
 
 /**

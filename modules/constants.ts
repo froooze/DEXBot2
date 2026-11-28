@@ -1493,7 +1493,7 @@ let MARKET_ADAPTER = {
     DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT: 0.1,
     // Lower bound of the DW research chart's amaMaxSlopePct slider. The bot
     // editor checks only this minimum (no upper cap) for the global setting.
-    DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN: 0.06,
+    DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN: 0.05,
 
     // DYNAMIC_WEIGHT_KALMAN_MAX_SLOPE_PCT: Trend size that counts as "full strength" for
     // the Kalman composite branch. Kept separate from the AMA slope knob so the two

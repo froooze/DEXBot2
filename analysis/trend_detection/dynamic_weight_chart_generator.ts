@@ -105,12 +105,25 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
     const results = data.allResults || [];
     if (results.length === 0) throw new Error('No analysis results in input');
 
+    const ma = data.marketAdapter || {};
+    const amaWeightConfig = data.amaWeightConfig || {};
     // Slider ranges — single source of truth for HTML attrs, tooltips,
     // payload transport, and client paste-clamp bounds.
     const LB_MIN = CHART_LOOKBACK_BARS_BOUNDS.MIN;
     const LB_MAX = CHART_LOOKBACK_BARS_BOUNDS.MAX;
     const GAIN_MIN = 0.5,     GAIN_MAX = 2.0;
-    const AMA_MS_MIN = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN, AMA_MS_MAX = 0.12;
+    const AMA_MS_MIN = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN;
+    // The editor checks only a minimum for amaS% (no upper cap), so the
+    // research slider's 0.12 bound is a floor, not a clamp: widen the axis to
+    // any configured value instead of silently replaying a smaller slope.
+    const AMA_MS_MAX_FLOOR = 0.12;
+    const configuredAmaMs = Number(
+        data.amaMaxSlopePct ?? amaWeightConfig.amaMaxSlopePct ?? ma.amaMaxSlopePct
+        ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT
+    );
+    const AMA_MS_MAX = Number.isFinite(configuredAmaMs)
+        ? Math.max(AMA_MS_MAX_FLOOR, configuredAmaMs)
+        : AMA_MS_MAX_FLOOR;
     const KAL_MS_MIN = 0.75,  KAL_MS_MAX = 1.5;
     const CLIP_PCT_MAX = 20;
     const TH_MIN = 0,         TH_MAX = 0.5;
@@ -146,8 +159,6 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         amaSlopeEmaAlpha:       [EMA_MIN, EMA_MAX],
     };
 
-    const ma = data.marketAdapter || {};
-    const amaWeightConfig = data.amaWeightConfig || {};
     const defaultAlpha        = data.alpha            ?? ma.alpha ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_ALPHA;
     const defaultGain         = data.gain             ?? ma.gain ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN;
     const defaultNeutralZone  = amaWeightConfig.neutralZonePct ?? ma.amaNeutralZonePct ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_NEUTRAL_ZONE_PCT;

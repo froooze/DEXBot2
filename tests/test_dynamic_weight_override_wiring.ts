@@ -477,8 +477,87 @@ function testResolveBotCfgMergesPartialKalmanOverride() {
     );
 }
 
+function testResolveBotCfgNormalizesSettingsJsonSignalOverrides() {
+    const settingsJson = {
+        globals: {
+            amaSlopePercentMode: 'window',
+            amaSlope: {
+                lookbackBars: 500,
+                maxSlopePct: 50,
+                emaAlpha: 5,
+            },
+            amaSlopeDeltaThresholdPercent: 10,
+            asymmetricBounds: { maxAsymmetryFactor: 9, minScaleSlots: 7 },
+        },
+    };
+
+    installSettingsFixture(settingsJson);
+    const { DEFAULTS, resolveBotCfg } = require('../market_adapter/market_adapter');
+    const { MARKET_ADAPTER } = require('../modules/constants');
+    const merged = resolveBotCfg({
+        name: 'AAA-BBB',
+        assetA: 'IOB.XRP',
+        assetB: 'BTS',
+        assetAId: '1.3.1',
+        assetBId: '1.3.0',
+    }, { ...DEFAULTS });
+
+    const maxLookback = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX;
+    assert.strictEqual(merged.amaSlope.lookbackBars, maxLookback,
+        'settings.json lookback must clamp to the centralized range');
+    assert.strictEqual(merged.amaSlope.maxSlopePct, 50 / maxLookback,
+        'window-mode max slope must convert with the normalized lookback');
+    assert.strictEqual(merged.amaSlopeDeltaThresholdPercent, 10 / maxLookback,
+        'window-mode delta threshold must convert with the normalized lookback');
+    assert.strictEqual(merged.amaSlope.emaAlpha, MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MAX,
+        'settings.json EMA alpha must clamp to the centralized range');
+    assert.strictEqual(merged.asymmetricBounds.maxAsymmetryFactor,
+        MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR_MAX,
+        'settings.json max asymmetry must clamp to the centralized ceiling');
+    assert.strictEqual(merged.asymmetricBounds.minScaleSlots, 7,
+        'sibling asymmetricBounds keys must survive normalization');
+}
+
+function testResolveBotCfgIgnoresInvalidSettingsJsonSignalOverrides() {
+    const settingsJson = {
+        globals: {
+            amaSlope: { lookbackBars: 'nope', maxSlopePct: 'bad', emaAlpha: 0 },
+            amaSlopeDeltaThresholdPercent: 'bad',
+            asymmetricBounds: { maxAsymmetryFactor: 'bad', minScaleSlots: 4 },
+        },
+    };
+
+    installSettingsFixture(settingsJson);
+    const { DEFAULTS, resolveBotCfg } = require('../market_adapter/market_adapter');
+    const globalCfg = {
+        ...DEFAULTS,
+        amaSlope: { ...DEFAULTS.amaSlope, lookbackBars: 24, emaAlpha: 0.3, maxSlopePct: 0.2 },
+        asymmetricBounds: { maxAsymmetryFactor: 0.3 },
+        amaSlopeDeltaThresholdPercent: 0.07,
+    };
+    const merged = resolveBotCfg({
+        name: 'AAA-BBB',
+        assetA: 'IOB.XRP',
+        assetB: 'BTS',
+        assetAId: '1.3.1',
+        assetBId: '1.3.0',
+    }, globalCfg);
+
+    assert.strictEqual(merged.amaSlope.lookbackBars, 24, 'invalid lookback must fall through to the higher layer');
+    assert.strictEqual(merged.amaSlope.emaAlpha, 0.3, 'invalid EMA alpha must fall through to the higher layer');
+    assert.strictEqual(merged.amaSlope.maxSlopePct, 0.2, 'invalid max slope must fall through to the higher layer');
+    assert.strictEqual(merged.amaSlopeDeltaThresholdPercent, 0.07,
+        'invalid delta threshold must fall through, not become null/NaN');
+    assert.strictEqual(merged.asymmetricBounds.maxAsymmetryFactor, 0.3,
+        'invalid max asymmetry must fall through to the higher layer');
+    assert.strictEqual(merged.asymmetricBounds.minScaleSlots, 4,
+        'valid sibling asymmetricBounds keys must still apply');
+}
+
 const STAGES = {
     wires_missing_pair_and_bot_overrides: testResolveBotCfgWiresMissingPairAndBotOverrides,
+    normalizes_settings_json_signal_overrides: testResolveBotCfgNormalizesSettingsJsonSignalOverrides,
+    ignores_invalid_settings_json_signal_overrides: testResolveBotCfgIgnoresInvalidSettingsJsonSignalOverrides,
     merges_partial_kalman_override: testResolveBotCfgMergesPartialKalmanOverride,
     wires_missing_pair_overrides_without_bot_override: testResolveBotCfgWiresMissingPairOverridesWithoutBotOverride,
     passes_through_unmarked_ama_slope_percents: testResolveBotCfgPassesThroughUnmarkedAmaSlopePercents,

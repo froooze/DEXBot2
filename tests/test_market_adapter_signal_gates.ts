@@ -415,6 +415,19 @@ function testDynamicWeightChartWiresEmaThroughCopyPasteReset() {
     );
 }
 
+function testDynamicWeightChartAmaMaxSlopeSliderFollowsConfiguredValue() {
+    const html = generateHTML({
+        allResults: [
+            { timestamp: '2026-01-01T00:00:00Z', price: 100, ama3Price: 100, isReady: false, signal: 'NEUTRAL' },
+        ],
+        amaWeightConfig: { amaMaxSlopePct: 0.5 },
+    }, 'Dynamic Weight Test');
+    const payload = JSON.parse(/<script id="payload"[^>]*>([\s\S]*?)<\/script>/.exec(html)![1]);
+    assert.strictEqual(payload.amaMaxSlopePct, 0.5, 'a valid no-upper-cap setting must reach the payload unchanged');
+    assert.ok(payload.sliderRanges.amaMaxSlopePct[1] >= 0.5,
+        'the research slider must widen past 0.12 instead of clamping a valid configured slope');
+}
+
 function testDynamicWeightChartShowsOutputClampGuide() {
     const html = generateHTML({
         allResults: [
@@ -624,6 +637,7 @@ function main() {
     testDynamicWeightChartRegimeParityWithLiveGate();
     testDynamicWeightChartKeepsGainLinearAtEnd();
     testDynamicWeightChartWiresEmaThroughCopyPasteReset();
+    testDynamicWeightChartAmaMaxSlopeSliderFollowsConfiguredValue();
     testDynamicWeightChartShowsOutputClampGuide();
     testVolatilityChartEmbedsCanonicalFunctions();
     testLiveServiceMatchesChartGainStructure();
