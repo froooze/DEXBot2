@@ -727,6 +727,66 @@ async function runTests() {
         assert.strictEqual(bot.manager.accountTotals.sell, sellBefore, 'Missing-key fill should not apply unguarded accounting');
     }
 
+    console.log(' - Testing post-reset handoff carries chain identity and fill economics...');
+    {
+        const { bot } = await createBotFixture('test_fill_replay_postreset_economics');
+        await bot.manager._updateOrder({
+            id: 'slot-4',
+            orderId: '1.7.424242',
+            state: ORDER_STATES.ACTIVE,
+            type: ORDER_TYPES.BUY,
+            size: 10,
+            price: 1,
+            baseAmount: 10,
+            quoteAmount: 10
+        });
+
+        // buildFill pays 1 BTS (quote) for 2.5 TEST (base): a BUY at 0.4
+        // quote per base, deliberately different from the resting slot price of 1.
+        const fill = buildFill('1.11.901');
+        bot._incomingFillQueue.push(fill);
+        let handedOff: any[] = [];
+        bot._processFillsWithBatching = async (orders: any[]) => {
+            handedOff = orders;
+            return { aborted: false };
+        };
+
+        bot.accountId = '1.2.345';
+        bot.account = { id: '1.2.345' };
+        bot.privateKey = 'test-key';
+        bot._handlePendingTriggerReset = async () => true;
+        bot._setupTriggerFileDetection = async () => {};
+        bot._setupCreditRuntime = async () => {};
+        bot._refreshAndSyncCreditRuntime = async () => {};
+        bot._setupBlockchainFetchInterval = () => {};
+        bot._setupCreditWatchdogInterval = () => {};
+        bot._setupCredentialDaemonWatchdogInterval = () => {};
+        bot._isOpenOrdersSyncLoopEnabled = () => false;
+        bot._startOpenOrdersSyncLoop = () => {};
+        bot._refreshDynamicWeightDistribution = () => null;
+        bot._syncOpenOrdersAndProcessFills = async () => ({ aborted: false, hasUnmatched: false });
+        bot._cancelDustOrders = async () => {};
+        bot.manager.checkSpreadCondition = async () => ({ ordersPlaced: 0 });
+        bot.manager.checkGridHealth = async () => ({ buyDustOrders: [], sellDustOrders: [] });
+        bot.manager.synchronizeWithChain = async () => ({ filledOrders: [], unmatchedChainOrders: [] });
+
+        await bot._finishStartupSequence({
+            persistedGrid: [],
+            persistedBtsFeesOwed: 0,
+            persistedBoundaryIdx: 0,
+            persistedBtsBalance: null,
+        });
+
+        assert.strictEqual(handedOff.length, 1, 'the post-reset fill reaches the standard pipeline');
+        assert.strictEqual(handedOff[0].id, 'slot-4', 'the slot identity survives for accounting');
+        assert.strictEqual(handedOff[0].orderId, '1.7.424242', 'the chain order id survives');
+        assert.strictEqual(handedOff[0].blockNum, 777, 'the block number is threaded');
+        assert.strictEqual(handedOff[0].historyId, '1.11.901', 'the history id is threaded');
+        assert.strictEqual(handedOff[0].type, ORDER_TYPES.BUY, 'the side comes from the paid asset');
+        assert.ok(Math.abs(handedOff[0].price - 0.4) < 1e-9,
+            'the pivot/grid re-anchor uses the fill price, not the slot price');
+    }
+
     console.log(' - Testing post-reset spread check is skipped when pre-spread sync finds unmatched chain orders...');
     {
         const { bot } = await createBotFixture('test_fill_replay_postreset_spread_guard');

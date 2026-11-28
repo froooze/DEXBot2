@@ -31,6 +31,7 @@ const buildFillKey = lazyShim('./order/utils/order', 'buildFillKey');
 const correctAllPriceMismatches = lazyShim('./order/utils/order', 'correctAllPriceMismatches');
 const parseChainOrder = lazyShim('./order/utils/order', 'parseChainOrder');
 const restoreGapEvacStreaks = lazyShim('./order/utils/system', 'restoreGapEvacStreaks');
+const fillEvidenceFromEconomics = lazyShim('./order/utils/system', 'fillEvidenceFromEconomics');
 const applyPersistedPendingCrawls = lazyShim('./order/utils/system', 'applyPersistedPendingCrawls');
 const startupSleep = lazyShim('./order/utils/system', 'sleep');
 const storage = getStorage();
@@ -406,7 +407,28 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
                             if (accountingResult.status !== 'applied') {
                                 continue;
                             }
-                            const result = await bot._processFillsWithBatching([gridOrder], new Set(), `[POST-RESET] fill ${gridOrder.id}`, { isReplay: true });
+                            // Hand off the fill's own identity AND economics, not
+                            // the bare slot: the batch re-anchors the pivot/grid at
+                            // `price`/`type` and mints the counter debt from
+                            // `orderId`+`blockNum`+`historyId`. A bare slot would
+                            // re-anchor at the resting slot price and let the
+                            // orphan writer mint a second, chain-keyed debt for
+                            // the same trade. Slot type/price remain documented
+                            // fallbacks when the raw economics are unusable.
+                            const evidence = fillEvidenceFromEconomics(bot.manager, {
+                                paysAssetId: fillOp?.pays?.asset_id,
+                                paysAmountRaw: fillOp?.pays?.amount,
+                                receivesAssetId: fillOp?.receives?.asset_id,
+                                receivesAmountRaw: fillOp?.receives?.amount,
+                            }, gridOrder.type);
+                            const handoffFill = {
+                                ...(gridOrder as Record<string, unknown>),
+                                blockNum: fill.block_num ?? (fill as { blockNum?: number }).blockNum,
+                                historyId: fill.id,
+                                type: evidence?.type ?? gridOrder.type,
+                                price: evidence?.price ?? gridOrder.price,
+                            };
+                            const result = await bot._processFillsWithBatching([handoffFill], new Set(), `[POST-RESET] fill ${gridOrder.id}`, { isReplay: true });
                             if (result.aborted) {
                                 bot._warn('[POST-RESET] Aborted batch due to illegal state; skipping grid persistence this cycle');
                                 continue;

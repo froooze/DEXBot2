@@ -6,9 +6,10 @@
  * rail; the obligation is an in-memory Map keyed by the chain fill key, never
  * reserved proceeds and never persisted. At most `gapSlots + 1` owed counters
  * are forced into a cycle's target grid (oldest first); the remainder stays
- * owed with reason `batch-cap`. Re-delivery replaces, not stacks. A debt is
- * cleared only when its counter slot holds a placed order on the right rail
- * at plan time. Partial residuals and dust-cancel synthetic fills owe nothing.
+ * owed with reason `batch-cap`. Re-delivery replaces, not stacks. A sitting
+ * order in the counter slot does NOT clear a debt at plan time: settlement is
+ * confirmation-gated, and only a stamped op's own on-chain confirmation clears
+ * it. Partial residuals and dust-cancel synthetic fills owe nothing.
  */
 
 const assert = require('assert');
@@ -411,6 +412,8 @@ async function main() {
         await processFillsWithBootstrapMode(bot, {} as any);
 
         assert.strictEqual(handedOff.length, 1, 'the matched bootstrap fill reaches the standard pipeline');
+        assert.strictEqual(handedOff[0].price, price(30), 'without economics the slot price is the documented fallback');
+        assert.strictEqual(handedOff[0].type, ORDER_TYPES.SELL, 'without economics the slot type is the fallback');
         recordCounterDebt(mgr, handedOff[0]);
         const attributed = attributeUnmatchedFillToGrid(mgr, {
             orderId: '1.7.777', blockNum: 2000, historyId: 'h-shared',
@@ -419,6 +422,64 @@ async function main() {
         assert.strictEqual(mgr._counterDebt.size, 1, 'both writers mint one debt from the same chain fill');
         assert.ok([...mgr._counterDebt.keys()][0].startsWith('1.7.777:2000:'),
             'the ledger key is the chain fill key, not a slot key');
+    });
+
+    await run('Q-13 bootstrap handoff carries pays/receives economics, not just the slot', async () => {
+        const mgr = makeManager();
+        const slot: any = mgr.orders.get('slot-30');
+        slot.orderId = '1.7.778';
+        // The slot rests at price(30) and is typed SELL; the raw fill pays the
+        // QUOTE asset (1.3.1) and receives base (1.3.0), i.e. a BUY at 2.0.
+        const fill = {
+            op: [FILL_PROCESSING.OPERATION_TYPE, {
+                order_id: '1.7.778', is_maker: true,
+                pays: { asset_id: '1.3.1', amount: 200000 },
+                receives: { asset_id: '1.3.0', amount: 100000 },
+            }],
+            id: 'h-econ',
+            block_num: 2100,
+        };
+        let handedOff: any[] = [];
+        const bot: any = {
+            _shuttingDown: false,
+            _incomingFillQueue: [fill],
+            accountId: '1.2.345',
+            manager: {
+                orders: mgr.orders,
+                assets: mgr.assets,
+                _counterDebt: mgr._counterDebt,
+                _metrics: mgr._metrics,
+                logger: mgr.logger,
+                lockOrders: () => {},
+                unlockOrders: () => {},
+            },
+            _isNewFillKey: () => true,
+            _applyReplaySafeTrackedFillAccounting: async () => ({ status: 'applied' }),
+            _flushProcessedFillPersistence: async () => {},
+            _log: () => {},
+            _warn: () => {},
+            _metrics: { fillsProcessed: 0, fillProcessingTimeMs: 0 },
+            _processFillsWithBatching: async (orders: any[]) => {
+                handedOff = orders;
+                return { aborted: false };
+            },
+        };
+        await processFillsWithBootstrapMode(bot, {} as any);
+
+        assert.strictEqual(handedOff.length, 1, 'the fill reaches the standard pipeline');
+        assert.strictEqual(handedOff[0].id, 'slot-30', 'the slot identity is preserved for accounting');
+        assert.strictEqual(handedOff[0].orderId, '1.7.778', 'the chain order id is preserved');
+        assert.strictEqual(handedOff[0].blockNum, 2100, 'the block number is threaded');
+        assert.strictEqual(handedOff[0].historyId, 'h-econ', 'the history id is threaded');
+        assert.strictEqual(handedOff[0].type, ORDER_TYPES.BUY, 'the side comes from the paid asset, not the slot');
+        assert.strictEqual(handedOff[0].price, 2, 'the price is the execution price, not the resting slot price');
+        // Same handoff into the counter writer: one chain-keyed debt, at the
+        // traded side/price, with no slot-keyed duplicate from the orphan path.
+        await new StrategyEngine(mgr).processFillsOnly(handedOff);
+        const entry: any = [...mgr._counterDebt.values()][0];
+        assert.strictEqual(mgr._counterDebt.size, 1, 'one debt for the fill');
+        assert.ok(entry.fillKey.startsWith('1.7.778:2100:'), 'the debt uses chain fill identity');
+        assert.strictEqual(entry.fillSide, ORDER_TYPES.BUY, 'the debt records the traded side');
     });
 
     await run('Q-11 a missing poll id keeps its context slot so later ids do not shift', async () => {

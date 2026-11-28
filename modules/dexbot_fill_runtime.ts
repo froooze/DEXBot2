@@ -19,6 +19,7 @@ const parseChainOrder = lazyShim('./order/utils/order', 'parseChainOrder');
 const retryPersistenceIfNeeded = lazyShim('./order/utils/system', 'retryPersistenceIfNeeded');
 const getPipelineInFlightAgeMs = lazyShim('./order/utils/system', 'getPipelineInFlightAgeMs');
 const readBotInFlightFlags = lazyShim('./order/utils/system', 'readBotInFlightFlags');
+const fillEvidenceFromEconomics = lazyShim('./order/utils/system', 'fillEvidenceFromEconomics');
 const { readOpenOrdersGuarded } = chainOrders;
 
 type ChainOrdersLike = typeof chainOrders;
@@ -933,14 +934,33 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
         bot._log(`[BOOTSTRAP] Processing ${validFills.length} fill(s) through standard pipeline`, 'info');
 
         // The bootstrap path resolves the slot from the queued fill, but
-        // handing off only that slot drops the chain identity. Thread the
-        // block/history ids alongside it so processFillsOnly mints the SAME
-        // debt key as the orphan writer when a fill is seen by both paths.
-        const filledOrders = validFills.map((f) => ({
-            ...f.gridOrder,
-            blockNum: f.block_num ?? f.blockNum,
-            historyId: f.id,
-        }));
+        // handing off only that slot drops the chain identity AND the fill's
+        // own economics. Thread the block/history ids so processFillsOnly
+        // mints the SAME debt key as the orphan writer when a fill is seen by
+        // both paths, and the pays/receives-derived side+price so the pivot
+        // and target grid re-anchor at the price that actually traded. The
+        // slot's stored type/price are the documented fallback for fills
+        // whose raw op is unavailable (e.g. the open-orders sync path).
+        const filledOrders = validFills.map((f) => {
+            const rawFillOp = (f.op?.[1] ?? {}) as {
+                pays?: { asset_id?: unknown; amount?: unknown };
+                receives?: { asset_id?: unknown; amount?: unknown };
+            };
+            const gridOrder = f.gridOrder as ManagedOrder | { orderId?: string };
+            const evidence = fillEvidenceFromEconomics(bot.manager, {
+                paysAssetId: rawFillOp.pays?.asset_id,
+                paysAmountRaw: rawFillOp.pays?.amount,
+                receivesAssetId: rawFillOp.receives?.asset_id,
+                receivesAmountRaw: rawFillOp.receives?.amount,
+            }, (gridOrder as ManagedOrder)?.type);
+            return {
+                ...gridOrder,
+                blockNum: f.block_num ?? f.blockNum,
+                historyId: f.id,
+                type: evidence?.type ?? (gridOrder as ManagedOrder)?.type,
+                price: evidence?.price ?? (gridOrder as ManagedOrder)?.price,
+            };
+        });
         const result = await bot._processFillsWithBatching(
             filledOrders,
             new Set(),
