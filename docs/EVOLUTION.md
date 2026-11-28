@@ -2,14 +2,14 @@
 
 ## Executive Summary
 
-DEXBot2 is a sophisticated decentralized exchange trading bot for the BitShares blockchain. This report documents the complete evolution of the project from its inception in December 2025 through the current 1.7.5 stable release.
+DEXBot2 is a sophisticated decentralized exchange trading bot for the BitShares blockchain. This report documents the complete evolution of the project from its inception in December 2025 through the current 1.8.0 stable release.
 
 ### Key Milestones
 - **Project Inception**: December 2, 2025
-- **Growth Phase**: 2,555 commits over ~11 active months
+- **Growth Phase**: 2,558 commits over ~11 active months
 - **Code Maturity**: Evolution from basic utilities to a ~100,000+ LoC intelligent TypeScript system
 - **Stability**: Progression from manual testing to a suite of 366 automated test files (live tests included in `test:live`)
-- **Releases**: 156 changelog entries (v0.1.0 to v1.7.5)
+- **Releases**: 156 changelog entries (v0.1.0 to v1.8.0)
 
 > **Post-1.0.0 "why":** the thematic story behind the hardening releases — root cause, recurring
 > bug families, and lessons — lives in
@@ -181,12 +181,12 @@ Compact, era-level view; commit counts are `git rev-list --count <tag>..<tag>` o
 | v1.7.1 → v1.7.2 | 14 | One fill contract + fill-pipeline ratchet, fail-closed grid-update blockers with bounded escalation, single fill identity (`fill_ledger`), credit-time fill-key claim with all-or-nothing balance credits, single-winner concurrent claim, removal of the duplicate applied-amount channel and the second grace-stamp writer, COW broadcast-region leak repair, chain-observed wrong-side cancel exemptions, fill side derived from the paid asset + rail-geometry repair check, fill-anchored rebuild/load boundary, spread rotation into orphaned rail slots, consecutive grid-blocked escalation counter, live-suite env fix |
 | v1.7.2 → v1.7.3 | 10 | Plan-region serialization (`plan → broadcast → commit`), per-account single-controller lock & cross-runtime start guards, market-bounded last-fill pivot + stale pivot expiry, refused-fill same-level refill guard & policy-aware audit mirror, in-place missing UPDATE target repair, settled-pipeline structural resync gate, snapshot reload absence-grace preservation, clamped PARTIAL-growth update skip |
 | v1.7.3 → v1.7.4 | 20 | Live-log audit closures: fill-eligible boundary crawl & re-anchor, refused-sweep level blocking, recovery/cancel verification, in-place size-drift repair, fail-closed liveness & gate ownership, quiet B2/reconcile visibility, dead-code purge, test-speedup |
-| v1.7.4 → v1.7.5 | 15 | Shared-account operation (in-process instance-lock sharing, duplicate account/pair guard, end-to-end fund accounting, clean-slate operator resets, 3% size gate against update churn), fill-market verification subsequently reversed into fill-authoritative counters (one chain-keyed counter debt per full fill, gap+1 per-cycle cap, confirmation-gated settlement, inert verification surface removed), whole-side ladder resizing including virtual rungs, interactive fill-to-counter walkthrough, centralized AMA-slope EMA with TradingView/backtest parity, and a ratcheted `any` budget |
+| v1.7.4 → v1.8.0 | 18 | Shared-account operation (in-process instance-lock sharing, duplicate account/pair guard, end-to-end fund accounting, clean-slate operator resets, 3% size gate against update churn), fill-market verification subsequently reversed into fill-authoritative counters (one chain-keyed counter debt per full fill, gap+1 per-cycle cap, confirmation-gated settlement, inert verification surface removed), whole-side ladder resizing including virtual rungs, interactive fill-to-counter walkthrough, centralized AMA-slope EMA with TradingView/backtest parity and config-level smoothing knobs, cross-pool synthetic chart candles plus a CEX/DEX cross overlay, and a ratcheted `any` budget |
 
 ---
 
 **Report Originally Generated**: February 19, 2026
 **Last Updated**: November 28, 2026
-**Total Commits**: 2,555
+**Total Commits**: 2,558
 **Date Range**: December 2, 2025 – November 28, 2026
 **Repository**: DEXBot2 (BitShares DEX Trading Bot)
