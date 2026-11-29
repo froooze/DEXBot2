@@ -93,6 +93,7 @@ Rails, not conventions: `tests/test_fill_pipeline_contract.ts` fails on a new wr
 | which band may gate a mutation | live geometry (`geometryTypeForSlotIndex` + the `_spreadCountKnown` measurement) | batch rails, analyzer buckets, or a collapsed count (D11) |
 | which fill reference is authoritative | `setLastFillPivot` + read-time TTL (`resolveLastFillGuardReference`) | a second pivot clock or an event log (D10) |
 | which counter a fill owes | order manager's in-memory quota ledger, keyed by `fillKeyOf` (one counter per fill, not per refilled slot; at most `gapSlots + 1` stacked per cycle, rest owed) | reserved proceeds / pair ledger, a persisted debt row, or a second writer of a fill fact |
+| whether a fill is residual (owes no counter) | live sync: chain-backed `isEffectivelyFull`; deferred handoffs: drained-batch order (`partialFillIndexes`), with paid-amount vs resting size for a sole occurrence | dropping the verdict at a handoff (block split, parked retry, unmatched-fill writer) and letting a residual mint a counter |
 | already booked | `processed_fill_store.tracker` (claimed at credit time) | a second time-window dedupe — the lease is not the horizon |
 | may the grid mutate | `resolveGridUpdateBlockers` | per-site predicate composition |
 | plan validity | *(open — P4 `gridEpoch`)* | the four-signal staleness judgement |

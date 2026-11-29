@@ -1422,8 +1422,12 @@ async function testDexbotClassPerformGridResyncForwardsOptions() {
         ProcessedFillStore: class {},
         PROCESSED_FILL_PERSISTENCE_MODES: {},
     });
-    defineEsmMockAbs(require.resolve('../modules/dexbot_fill_runtime'), ['processSweepOrphanFill', 'partialFillIndexes'], {
+    defineEsmMockAbs(require.resolve('../modules/dexbot_fill_runtime'), [
+        'processSweepOrphanFill', 'partialFillIndexes', 'fillOrderCounts', 'isResidualByFillSize',
+    ], {
         partialFillIndexes: () => new Set(),
+        fillOrderCounts: () => new Map(),
+        isResidualByFillSize: () => null,
     });
     defineEsmMockAbs(require.resolve('../modules/credit_runtime'), [], class {});
     defineEsmMockAbs(require.resolve('../modules/order/grid_reconcile'), NAMES.startupReconcile, {

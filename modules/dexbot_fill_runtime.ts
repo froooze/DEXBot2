@@ -2,12 +2,13 @@
 import { lazyShim } from './lazy_shim.js';
 
 import * as chainOrders from './chain_orders.js';
+import { resolveTradedSide } from './order/fill_ledger.js';
 import { PROCESSED_FILL_PERSISTENCE_MODES } from './order/processed_fill_store.js';
 import { NATIVE_CLIENT, FILL_PROCESSING, TIMING, MAINTENANCE, ORDER_TYPES } from './constants.js';
 import { getErrorMessage, resolveSeamMsOrNull, getErrorField } from './utils/errors.js';
 import type { BotLike, ManagerLogger, IncomingFill, ManagedOrder } from './types.js';
 import { isOrderDoesNotExistError, checkPipelineInFlightWatchdogs } from './dexbot_maintenance_runtime.js';
-import { slotIndexForPrice, isChainPriceOutOfGrid, isSlotInRail, resolveGapSlots } from './order/utils/math.js';
+import { slotIndexForPrice, isChainPriceOutOfGrid, isSlotInRail, resolveGapSlots, floatToBlockchainInt } from './order/utils/math.js';
 import { attributeUnmatchedFillToGrid } from './order/utils/order.js';
 
 /** A queued incoming fill annotated with its resolved grid order. */
@@ -22,23 +23,73 @@ import { ORDER_STATES } from './constants.js';
  * bootstrap / post-reset / orphan handoffs have no such read and use the
  * batch order instead (account history is oldest-first).
  */
+export function fillOrderId(value: unknown): string | null {
+    const op = (value as { op?: unknown[] } | null)?.op?.[1] as { order_id?: unknown } | undefined;
+    const id = op?.order_id ?? (value as { orderId?: unknown } | null)?.orderId;
+    return id != null ? String(id) : null;
+}
+
+/** Occurrences per chain order in a drained fill batch. */
+export function fillOrderCounts(fills: readonly unknown[]): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const fill of fills) {
+        const id = fillOrderId(fill);
+        if (id != null) counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    return counts;
+}
+
 export function partialFillIndexes(fills: readonly unknown[]): Set<number> {
-    const orderIdOf = (value: unknown): string | null => {
-        const op = (value as { op?: unknown[] } | null)?.op?.[1] as { order_id?: unknown } | undefined;
-        const id = op?.order_id ?? (value as { orderId?: unknown } | null)?.orderId;
-        return id != null ? String(id) : null;
-    };
     const lastByOrder = new Map<string, number>();
     for (let i = 0; i < fills.length; i++) {
-        const id = orderIdOf(fills[i]);
+        const id = fillOrderId(fills[i]);
         if (id != null) lastByOrder.set(id, i);
     }
     const partial = new Set<number>();
     for (let i = 0; i < fills.length; i++) {
-        const id = orderIdOf(fills[i]);
+        const id = fillOrderId(fills[i]);
         if (id != null && lastByOrder.get(id) !== i) partial.add(i);
     }
     return partial;
+}
+
+/**
+ * Residual verdict for a handoff whose order appears only once in its batch.
+ *
+ * Batch order alone cannot prove fullness when the other fills for the chain
+ * order were consumed in an earlier drain. The fill's own `pays` amount and
+ * the slot's pre-fill size are in the SAME units (quote for a BUY, base for a
+ * SELL), so a fill smaller than the resting size by more than one precision
+ * quantum left a tradeable remainder and owes no counter. Returns `null` when
+ * either amount is unavailable — callers keep their batch-order verdict.
+ */
+export function isResidualByFillSize(
+    fill: unknown,
+    gridOrder: { id?: string; type?: string; size?: number } | null | undefined,
+    assets: { assetA?: { id?: string; precision?: number }; assetB?: { id?: string; precision?: number } } | null | undefined
+): boolean | null {
+    const fillOp = (fill as { op?: unknown[] } | null)?.op?.[1] as {
+        pays?: { asset_id?: unknown; amount?: unknown };
+    } | undefined;
+    const paysRaw = fillOp?.pays?.amount;
+    if (paysRaw == null || !Number.isFinite(Number(paysRaw))) return null;
+    if (!gridOrder || !assets?.assetA || !assets?.assetB) return null;
+    const type = resolveTradedSide(
+        fillOp?.pays?.asset_id,
+        assets as unknown as Parameters<typeof resolveTradedSide>[1],
+        gridOrder.type
+    );
+    if (type !== ORDER_TYPES.BUY && type !== ORDER_TYPES.SELL) return null;
+    const precision = type === ORDER_TYPES.SELL ? assets.assetA.precision : assets.assetB.precision;
+    if (!Number.isFinite(Number(precision))) return null;
+    let restingInt: number;
+    try { restingInt = floatToBlockchainInt(Number(gridOrder.size || 0), Number(precision)); }
+    catch { return null; }
+    const paidInt = Math.round(Number(paysRaw));
+    if (!Number.isFinite(restingInt) || !Number.isFinite(paidInt)) return null;
+    // One quantum of slack keeps a dust-culled fill (which the live path treats
+    // as full and explicitly cancels) out of the residual branch.
+    return restingInt - paidInt > 1;
 }
 const buildFillKey = lazyShim('./order/utils/order', 'buildFillKey');
 const correctAllPriceMismatches = lazyShim('./order/utils/order', 'correctAllPriceMismatches');
@@ -884,6 +935,7 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
     const startTime = Date.now();
     const fills = bot._incomingFillQueue.splice(0);
     const partialIdx = partialFillIndexes(fills);
+    const orderCounts = fillOrderCounts(fills);
     const validFills: QueuedFill[] = [];
     const processedFillKeys = new Set<string>();
     let requiresOpenOrdersSync = false;
@@ -923,7 +975,16 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
                 continue;
             }
 
-            validFills.push({ ...fill, gridOrder, isPartial: partialIdx.has(i) });
+            // A sole occurrence cannot lean on batch order; the paid amount vs
+            // the resting slot size still proves a remainder without an extra
+            // chain read (the sizes share the traded side's units).
+            const sole = orderCounts.get(String(fillOp.order_id)) === 1;
+            validFills.push({
+                ...fill,
+                gridOrder,
+                isPartial: partialIdx.has(i)
+                    || (sole && isResidualByFillSize(fill, gridOrder, bot.manager.assets) === true),
+            });
 
             const fillType = gridOrder.type === ORDER_TYPES.BUY ? 'BUY' : 'SELL';
             bot._log(`[BOOTSTRAP] Fill detected: ${fillType} order (${fillOp.is_maker !== false ? 'maker' : 'taker'})`);
@@ -1367,7 +1428,10 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
                                 context: 'ORPHAN-FILL',
                                 label: 'ORPHAN-FILL',
                                 replayMessage: (op: FillOpLike) => `[ORPHAN-FILL] Replay detected for ${op.order_id}; skipping duplicate credit`,
-                                isPartial: partialIdx.has(i)
+                                // Preserve a residual verdict stamped by an
+                                // earlier drain (e.g. a totals-parked retry):
+                                // the current batch may hold this fill alone.
+                                isPartial: partialIdx.has(i) || fill.isPartial === true
                             })) {
                                 requiresOpenOrdersSync = true;
                             }
@@ -1390,7 +1454,14 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
                         if (!bot._isNewFillKey(fillKey, processedFillKeys, '[FILL]', fillOp.order_id)) {
                             continue;
                         }
-                        validFills.push({ ...fill, gridOrder });
+                        // Stamp the batch-order residual verdict on the fill so
+                        // it survives the per-block split below, a totals-parked
+                        // retry, and the sync engine's unmatched-fill writer.
+                        validFills.push({
+                            ...fill,
+                            gridOrder,
+                            isPartial: partialIdx.has(i) || fill.isPartial === true,
+                        });
 
                         const paysAmount = fillOp.pays ? fillOp.pays.amount : '?';
                         const receivesAmount = fillOp.receives ? fillOp.receives.amount : '?';

@@ -563,6 +563,46 @@ async function main() {
         assert.ok(!key.includes('slot-30'), `degraded key must not contain the slot id: ${key}`);
     });
 
+    await run('Q-16 sole residual fill uses fill-size evidence, not batch order', async () => {
+        const mgr = makeManager();
+        const slot: any = mgr.orders.get('slot-30');
+        slot.orderId = '1.7.903';
+        slot.size = 100000;
+        // A lone fill cannot be recognised by batch order. It pays only part
+        // of the resting size, so it left a tradeable remainder on chain.
+        const fill = {
+            op: [FILL_PROCESSING.OPERATION_TYPE, {
+                order_id: '1.7.903', is_maker: true,
+                pays: { asset_id: '1.3.0', amount: 40000000 },
+                receives: { asset_id: '1.3.1', amount: 40000000 },
+            }],
+            id: 'h-residual', block_num: 2200,
+        };
+        let handedOff: any[] = [];
+        const bot: any = {
+            _shuttingDown: false,
+            _incomingFillQueue: [fill],
+            accountId: '1.2.345',
+            manager: {
+                orders: mgr.orders, assets: mgr.assets,
+                _counterDebt: mgr._counterDebt, _metrics: mgr._metrics,
+                logger: mgr.logger, lockOrders: () => {}, unlockOrders: () => {},
+            },
+            _isNewFillKey: () => true,
+            _applyReplaySafeTrackedFillAccounting: async () => ({ status: 'applied' }),
+            _flushProcessedFillPersistence: async () => {},
+            _log: () => {}, _warn: () => {},
+            _metrics: { fillsProcessed: 0, fillProcessingTimeMs: 0 },
+            _processFillsWithBatching: async (orders: any[]) => { handedOff = orders; return { aborted: false }; },
+        };
+        await processFillsWithBootstrapMode(bot, {} as any);
+
+        assert.strictEqual(handedOff.length, 1, 'the fill reaches the standard pipeline');
+        assert.strictEqual(handedOff[0].isPartial, true, 'fill-size evidence marks a sole residual');
+        await new StrategyEngine(mgr).processFillsOnly(handedOff);
+        assert.strictEqual(mgr._counterDebt.size, 0, 'a residual fill owes no counter');
+    });
+
     console.log(`\nONE-FILL-ONE-COUNTER: ${passed} passed, ${failed} failed`);
     if (failed > 0) process.exit(1);
 }

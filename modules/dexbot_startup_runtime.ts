@@ -16,7 +16,7 @@ import { BitShares, onReconnect as registerReconnectHook } from './bitshares_cli
 import orderModule from './order/index.js';
 import { getErrorMessage } from './utils/errors.js';
 import type { BotLike, ManagedOrder } from './types.js';
-import { processSweepOrphanFill, partialFillIndexes } from './dexbot_fill_runtime.js';
+import { processSweepOrphanFill, partialFillIndexes, fillOrderCounts, isResidualByFillSize } from './dexbot_fill_runtime.js';
 import { restoreLastMarketFill } from './order/utils/system.js';
 import {
     ON_MISSING_GENESIS,
@@ -365,6 +365,7 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
 
                     const fills = bot._incomingFillQueue.splice(0);
                     const partialIdx = partialFillIndexes(fills);
+                    const orderCounts = fillOrderCounts(fills);
                     const processedFillKeys = new Set<string>();
                     let requiresOpenOrdersSync = false;
 
@@ -430,11 +431,14 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
                                 historyId: fill.id,
                                 type: evidence?.type ?? gridOrder.type,
                                 price: evidence?.price ?? gridOrder.price,
-                                // Residual fills (earlier fills for an order
-                                // with more fills in this batch) owe no counter
-                                // and must not virtualize a slot that may still
-                                // hold a tradeable on-chain remainder.
-                                isPartial: partialIdx.has(i),
+                                // Residual fills owe no counter and must not
+                                // virtualize a slot that may still hold a
+                                // tradeable remainder. Batch order covers
+                                // multi-fill occurrences; a sole occurrence
+                                // falls back to fill-size evidence.
+                                isPartial: partialIdx.has(i)
+                                    || (orderCounts.get(String(fillOp.order_id)) === 1
+                                        && isResidualByFillSize(fill, gridOrder, bot.manager.assets) === true),
                             };
                             const result = await bot._processFillsWithBatching([handoffFill], new Set(), `[POST-RESET] fill ${gridOrder.id}`, { isReplay: true });
                             if (result.aborted) {

@@ -199,6 +199,24 @@ async function testTOTALS004_ZeroRetryDelayIsHonored() {
     console.log('✓ TOTALS-004 passed');
 }
 
+async function testTOTALS005_ResidualVerdictSurvivesTheDrain() {
+    console.log('\n[TOTALS-005] a stamped residual verdict survives a later, solo drain...');
+    const bot: any = stubTotalsDeferBot();
+    // A totals-parked retry re-queues ONE fill of an order whose siblings were
+    // consumed in an earlier drain: batch order alone would call it full.
+    bot._incomingFillQueue = [{ ...makeFill('1.7.100', 1000, '4.10'), isPartial: true }];
+    let captured: any[] = [];
+    // A solo fill takes the single-fill sync path, not the batch path.
+    bot.manager.syncFromFillHistory = async (fill: any) => {
+        captured = [fill];
+        return {};
+    };
+    await consumeFillQueue(bot, {});
+    assert.strictEqual(captured.length, 1, 'the fill reaches the sync engine');
+    assert.strictEqual(captured[0].isPartial, true, 'the residual stamp is not lost by the solo drain');
+    console.log('✓ TOTALS-005 passed');
+}
+
 function stubSpreadBot(outOfSpread: number) {
     const logs: any[] = [];
     return {
@@ -452,6 +470,7 @@ async function runAllTests() {
     await testTOTALS002_ParkedFillsRetryOnTimer();
     await testTOTALS003_SecondParkJoinsPendingTimer();
     await testTOTALS004_ZeroRetryDelayIsHonored();
+    await testTOTALS005_ResidualVerdictSurvivesTheDrain();
     await testSPREAD001_HealthyOrPlacedResets();
     await testSPREAD002_WarnOnceThenEscalateWithCooldown();
     await testSPREAD003_UncheckedTickDoesNotAccumulate();

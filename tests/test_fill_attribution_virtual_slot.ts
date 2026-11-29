@@ -335,6 +335,54 @@ async function testUnsettledFillsSignal() {
     console.log('  ✓ every deferral state is recognised');
 }
 
+async function testUnmatchedResidualOwesNoCounter() {
+    console.log('\n[FA-11] an unmatched residual fill owes no counter debt');
+    const slot = virtualisedBuySlot({ id: 'slot-138', orderId: '1.7.900777' });
+    const make = () => {
+        const mgr: any = makeMgr({ slots: [slot], genesis: { priceLevels: [1200, 1250, 1300, 1350, 1400], gapSlots: 4 } });
+        mgr._gapSlots = 4;
+        mgr._counterDebt = new Map();
+        mgr._metrics = { counterOrdersOwedCount: 0, counterOrdersPlacedCount: 0, counterDebtSlotsCount: 0 };
+        return mgr;
+    };
+    const fill = { ...buyFill(1282.770882, 3.4913), blockNum: 3000, historyId: 'h-fa11' };
+    const full = make();
+    assert.strictEqual(ENGINE._absorbUnmatchedFill(full, { orderId: slot.orderId, ...fill }), true);
+    assert.strictEqual(full._counterDebt.size, 1, 'an unmatched full fill still owes one counter');
+
+    const residual = make();
+    assert.strictEqual(ENGINE._absorbUnmatchedFill(residual, { orderId: slot.orderId, ...fill, isPartial: true }), true);
+    assert.strictEqual(residual._counterDebt.size, 0, 'a residual unmatched fill owes no counter');
+    console.log('  ✓ residual verdict reaches the counter writer');
+}
+
+async function testSyncHistoryForwardsResidualVerdict() {
+    console.log('\n[FA-12] syncFromFillHistory forwards the stamped residual verdict');
+    const captured: any[] = [];
+    const mgr: any = {
+        orders: new Map(),
+        assets: { assetA: { id: BASE, precision: 4 }, assetB: { id: BTS, precision: 5 } },
+        logger: { log: () => {} },
+        accountant: { processFillAccounting: async () => true },
+        refreshAccountTotalsIfStale: async () => ({ ok: true }),
+        lockOrders: () => {}, unlockOrders: () => {},
+        pauseFundRecalc: () => {}, resumeFundRecalc: async () => {},
+    };
+    const engine = new SyncEngine(mgr);
+    engine._absorbUnmatchedFill = (_mgr: any, params: any) => { captured.push(params); return true; };
+    const fill = {
+        op: [4, {
+            order_id: '1.7.900888', is_maker: true,
+            pays: { asset_id: BTS, amount: 1000 }, receives: { asset_id: BASE, amount: 1 },
+        }],
+        block_num: 3000, id: 'h-fa12', isPartial: true,
+    };
+    await engine.syncFromFillHistory(fill, {});
+    assert.strictEqual(captured.length, 1, 'the unmatched writer was called');
+    assert.strictEqual(captured[0].isPartial, true, 'the verdict reaches the counter writer');
+    console.log('  ✓ residual stamp is threaded through the history sync path');
+}
+
 async function main() {
     console.log('=== Fill attribution to a virtualised slot ===');
     await testAttributionRecordsPivotAndCrawl();
@@ -347,6 +395,8 @@ async function main() {
     await testLadderIdentityWhenOrderIdIsCleared();
     await testLadderIdentityRefusesAnOccupiedLevel();
     await testLadderIdentityRefusesOutOfGridPrices();
+    await testUnmatchedResidualOwesNoCounter();
+    await testSyncHistoryForwardsResidualVerdict();
     await testUnsettledFillsSignal();
     console.log('\nAll fill-attribution tests passed ✔');
 }

@@ -209,10 +209,13 @@ async function main() {
         assert.ok(evidence, 'the evidence helper survives the removal of the veto');
         assert.strictEqual(evidence?.type, ORDER_TYPES.BUY);
         assert.ok(evidence && Math.abs(evidence.price - 1692.60256) < 1e-4, `unexpected price ${evidence?.price}`);
-        assert.strictEqual(fillEvidenceFromEconomics(mgr, {
+        const foreign = fillEvidenceFromEconomics(mgr, {
             paysAssetId: '1.3.102', paysAmountRaw: 169260256,
             receivesAssetId: '1.3.999', receivesAmountRaw: 100000
-        }), null, 'a foreign asset still fails soft');
+        });
+        assert.ok(foreign, 'a foreign receives id still yields chain-derived side evidence');
+        assert.strictEqual(foreign?.type, ORDER_TYPES.BUY, 'side comes from pays alone');
+        assert.strictEqual(foreign?.price, null, 'the foreign amount cannot be priced in this pair');
     });
 
     await run('MID-8b degraded price keeps the chain-derived side', () => {

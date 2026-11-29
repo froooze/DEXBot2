@@ -2055,6 +2055,7 @@ class SyncEngine {
                         // _absorbUnmatchedFill). Only a truly unknown order is ignored.
                         const absorbed = this._absorbUnmatchedFill(mgr, {
                             orderId, paysAssetId, paysAmountRaw, receivesAssetId, receivesAmountRaw,
+                            isPartial: fill.isPartial === true,
                             blockNum, historyId,
                         });
                         if (!absorbed) {
@@ -2290,6 +2291,7 @@ class SyncEngine {
                             const absorbed = this._absorbUnmatchedFill(mgr, {
                                 orderId, paysAssetId, paysAmountRaw,
                                 receivesAssetId: entry.receivesAssetId, receivesAmountRaw: entry.receivesAmountRaw,
+                                isPartial: entry.fill.isPartial === true,
                                 blockNum: entry.blockNum, historyId: entry.historyId,
                             });
                             if (!absorbed) {

@@ -2724,10 +2724,10 @@ export function normalizeLastMarketFill(row: unknown): { price: number; type: st
  * @param {string} [fallbackType] - Slot type when the pays asset is missing
  * Side and price are resolved INDEPENDENTLY: a degraded fill can carry a
  * usable `pays` asset (so the traded side is chain truth) but a missing/zero
- * `receives` amount (so no execution price exists). Discarding the whole
- * evidence in that case would fall back to a possibly-retyped slot label and
- * arm the pivot/counter on the wrong rail. Callers therefore get `price: null`
- * and keep the side.
+ * `receives` amount, or a foreign `receives` id (so no execution price exists
+ * in this pair's units). Discarding the whole evidence in those cases would
+ * fall back to a possibly-retyped slot label and arm the pivot/counter on the
+ * wrong rail. Callers therefore get `price: null` and keep the side.
  *
  * @returns {{type: string, price: number|null}|null} Fill evidence, or null
  *   only when no side can be resolved at all
@@ -2749,13 +2749,15 @@ export function fillEvidenceFromEconomics(
         // A chain fill always carries both asset ids, but a degraded/deferred
         // event may miss the receives id. Infer the opposite pair asset only
         // when the id is missing. A PRESENT id that is not one of the pair is
-        // untrustworthy (a malformed or foreign-asset event): fail soft here
-        // rather than reinterpret its amount in the opposite asset's units.
+        // untrustworthy for PRICE (a malformed or foreign-asset event): do not
+        // reinterpret its amount in the opposite asset's units. The side still
+        // comes from `pays` and stays authoritative — discarding it here would
+        // re-arm the pivot/counter from a possibly-retyped slot label.
         const expectedReceives = paysId === assets.assetA.id ? assets.assetB.id
             : (paysId === assets.assetB.id ? assets.assetA.id : null);
         const suppliedReceivesId = params?.receivesAssetId as string | null | undefined;
         const pairIds: Array<string | null | undefined> = [assets.assetA.id, assets.assetB.id];
-        if (suppliedReceivesId != null && !pairIds.includes(suppliedReceivesId)) return null;
+        if (suppliedReceivesId != null && !pairIds.includes(suppliedReceivesId)) return { type, price: null };
         const receivesId = suppliedReceivesId ?? expectedReceives;
         const price = OrderUtils.resolveExecutionPrice(
             assets, paysId, Number(params?.paysAmountRaw), receivesId, Number(params?.receivesAmountRaw)
