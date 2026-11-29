@@ -215,6 +215,26 @@ async function main() {
         }), null, 'a foreign asset still fails soft');
     });
 
+    await run('MID-8b degraded price keeps the chain-derived side', () => {
+        const mgr: any = makeManager({
+            assets: {
+                assetA: { id: '1.3.101', symbol: 'BASE', precision: 5 },
+                assetB: { id: '1.3.102', symbol: 'QUOTE', precision: 5 }
+            }
+        });
+        // Pays identifies a BUY; receives carries no usable amount, so no
+        // execution price can be derived. The side must still be returned —
+        // otherwise the caller falls back to a possibly-retyped slot label and
+        // arms the pivot/counter on the wrong rail.
+        const evidence = fillEvidenceFromEconomics(mgr, {
+            paysAssetId: '1.3.102', paysAmountRaw: 169260256,
+            receivesAssetId: '1.3.101', receivesAmountRaw: 0
+        });
+        assert.ok(evidence, 'partial evidence is returned instead of null');
+        assert.strictEqual(evidence?.type, ORDER_TYPES.BUY, 'side comes from pays alone');
+        assert.strictEqual(evidence?.price, null, 'price is explicitly unavailable');
+    });
+
     await run('MID-9 the shared price owner keeps its own pacing (not a fill gate)', async () => {
         const calls = { n: 0 };
         const mgr: any = makeManager({

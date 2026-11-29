@@ -16,7 +16,7 @@ import { BitShares, onReconnect as registerReconnectHook } from './bitshares_cli
 import orderModule from './order/index.js';
 import { getErrorMessage } from './utils/errors.js';
 import type { BotLike, ManagedOrder } from './types.js';
-import { processSweepOrphanFill } from './dexbot_fill_runtime.js';
+import { processSweepOrphanFill, partialFillIndexes } from './dexbot_fill_runtime.js';
 import { restoreLastMarketFill } from './order/utils/system.js';
 import {
     ON_MISSING_GENESIS,
@@ -364,10 +364,12 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
                     bot._log(`[POST-RESET] ${bot._incomingFillQueue.length} fill(s) detected during trigger reset. Processing...`);
 
                     const fills = bot._incomingFillQueue.splice(0);
+                    const partialIdx = partialFillIndexes(fills);
                     const processedFillKeys = new Set<string>();
                     let requiresOpenOrdersSync = false;
 
-                    for (const fill of fills) {
+                    for (let i = 0; i < fills.length; i++) {
+                        const fill = fills[i];
                         if (!fill || fill.op?.[0] !== 4) continue;
 
                         const fillOp = fill.op[1];
@@ -379,7 +381,8 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
                                 context: 'POST-RESET',
                                 label: 'POST-RESET',
                                 logger: { log: bot._log.bind(bot) },
-                                replayMessage: (op: { order_id?: string }) => `[POST-RESET] Replay detected for orphan fill ${op.order_id}; skipping duplicate credit`
+                                replayMessage: (op: { order_id?: string }) => `[POST-RESET] Replay detected for orphan fill ${op.order_id}; skipping duplicate credit`,
+                                isPartial: partialIdx.has(i)
                             })) {
                                 requiresOpenOrdersSync = true;
                             }
@@ -427,6 +430,11 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
                                 historyId: fill.id,
                                 type: evidence?.type ?? gridOrder.type,
                                 price: evidence?.price ?? gridOrder.price,
+                                // Residual fills (earlier fills for an order
+                                // with more fills in this batch) owe no counter
+                                // and must not virtualize a slot that may still
+                                // hold a tradeable on-chain remainder.
+                                isPartial: partialIdx.has(i),
                             };
                             const result = await bot._processFillsWithBatching([handoffFill], new Set(), `[POST-RESET] fill ${gridOrder.id}`, { isReplay: true });
                             if (result.aborted) {

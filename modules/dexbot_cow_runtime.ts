@@ -2446,15 +2446,22 @@ function latestQueuedFillEvidence(bot: BotLike): { price: number; type: string }
                     receivesAssetId: receives.asset_id,
                     receivesAmountRaw: receives.amount,
                 });
-                if (evidence) { type = evidence.type; price = evidence.price; }
+                // Keep a chain-derived side even when price is unavailable;
+                // only the price may fall back to the resting slot level.
+                if (evidence) {
+                    type = evidence.type;
+                    if (evidence.price != null) price = evidence.price;
+                }
             } catch { /* best-effort: the slot-price fallback still applies */ }
         }
         if (type == null || price == null) {
             const slot = findSlotByOrderId(orderId);
             if (slot && (slot.type === ORDER_TYPES.BUY || slot.type === ORDER_TYPES.SELL)) {
-                type = slot.type;
-                const slotPrice = Number(slot.price);
-                if (Number.isFinite(slotPrice) && slotPrice > 0) price = slotPrice;
+                if (type == null) type = slot.type;
+                if (price == null) {
+                    const slotPrice = Number(slot.price);
+                    if (Number.isFinite(slotPrice) && slotPrice > 0) price = slotPrice;
+                }
             }
         }
         if ((type === ORDER_TYPES.BUY || type === ORDER_TYPES.SELL)
@@ -6587,6 +6594,10 @@ function filterConfirmedCounterContexts(
     const opResults = extractBatchOperationResults(placedResults);
     if (opResults) {
         for (let i = 0; i < contexts.length; i++) {
+            // A poll-confirmed list is the authority: a context the poll did
+            // NOT confirm must not settle a debt just because an operation
+            // result happens to carry a chain id for that index.
+            if (polledContexts && !polledContexts.includes(contexts[i])) continue;
             if (idByContext.has(contexts[i])) continue;
             const raw = chainId(opResults[i]?.[1]);
             if (raw) idByContext.set(contexts[i], raw);

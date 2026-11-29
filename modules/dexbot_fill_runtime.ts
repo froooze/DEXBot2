@@ -11,8 +11,35 @@ import { slotIndexForPrice, isChainPriceOutOfGrid, isSlotInRail, resolveGapSlots
 import { attributeUnmatchedFillToGrid } from './order/utils/order.js';
 
 /** A queued incoming fill annotated with its resolved grid order. */
-type QueuedFill = IncomingFill & { gridOrder: ManagedOrder | { orderId?: string } };
+type QueuedFill = IncomingFill & { gridOrder: ManagedOrder | { orderId?: string }; isPartial?: boolean };
 import { ORDER_STATES } from './constants.js';
+
+/**
+ * Fills for one chain order are drained oldest-first. Every occurrence except
+ * the last is a residual: the order still had size when it traded, so it owes
+ * no counter and its slot must not be virtualized as a full fill. The live
+ * sync path proves fullness from the chain (`isEffectivelyFull`); the
+ * bootstrap / post-reset / orphan handoffs have no such read and use the
+ * batch order instead (account history is oldest-first).
+ */
+export function partialFillIndexes(fills: readonly unknown[]): Set<number> {
+    const orderIdOf = (value: unknown): string | null => {
+        const op = (value as { op?: unknown[] } | null)?.op?.[1] as { order_id?: unknown } | undefined;
+        const id = op?.order_id ?? (value as { orderId?: unknown } | null)?.orderId;
+        return id != null ? String(id) : null;
+    };
+    const lastByOrder = new Map<string, number>();
+    for (let i = 0; i < fills.length; i++) {
+        const id = orderIdOf(fills[i]);
+        if (id != null) lastByOrder.set(id, i);
+    }
+    const partial = new Set<number>();
+    for (let i = 0; i < fills.length; i++) {
+        const id = orderIdOf(fills[i]);
+        if (id != null && lastByOrder.get(id) !== i) partial.add(i);
+    }
+    return partial;
+}
 const buildFillKey = lazyShim('./order/utils/order', 'buildFillKey');
 const correctAllPriceMismatches = lazyShim('./order/utils/order', 'correctAllPriceMismatches');
 const parseChainOrder = lazyShim('./order/utils/order', 'parseChainOrder');
@@ -39,6 +66,8 @@ interface SweepOrphanFillOptions {
     label: string;
     logger?: Partial<ManagerLogger>;
     replayMessage?: ReplayMessageFn;
+    /** Residual fills owe no counter; derived from the drained batch order. */
+    isPartial?: boolean;
 }
 
 /**
@@ -204,6 +233,7 @@ async function processSweepOrphanFill(bot: BotLike, fill: unknown, fillOp: FillO
             // writers must mint ONE counter debt, not a slot-keyed second one.
             blockNum: chainFill?.block_num ?? chainFill?.blockNum,
             historyId: chainFill?.id,
+            isPartial: opts.isPartial,
         });
     } catch { /* attribution is best-effort: never block the credit */ }
     return accountingResult.status === 'missing_key';
@@ -853,18 +883,22 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
 
     const startTime = Date.now();
     const fills = bot._incomingFillQueue.splice(0);
+    const partialIdx = partialFillIndexes(fills);
     const validFills: QueuedFill[] = [];
     const processedFillKeys = new Set<string>();
     let requiresOpenOrdersSync = false;
 
-    for (const fill of fills) {
+    for (let i = 0; i < fills.length; i++) {
+        const fill = fills[i];
         if (!fill || fill.op?.[0] !== FILL_PROCESSING.OPERATION_TYPE) continue;
 
         const fillOp = fill.op[1];
         const gridOrder = bot.manager.orders.get(fillOp.order_id) ||
             (Array.from(bot.manager.orders.values())).find((o) => o.orderId === fillOp.order_id);
         if (!gridOrder) {
-            if (await processSweepOrphanFill(bot, fill, fillOp, processedFillKeys, { context: 'BOOTSTRAP', label: 'BOOTSTRAP' })) {
+            if (await processSweepOrphanFill(bot, fill, fillOp, processedFillKeys, {
+                context: 'BOOTSTRAP', label: 'BOOTSTRAP', isPartial: partialIdx.has(i)
+            })) {
                 requiresOpenOrdersSync = true;
             }
             continue;
@@ -889,7 +923,7 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
                 continue;
             }
 
-            validFills.push({ ...fill, gridOrder });
+            validFills.push({ ...fill, gridOrder, isPartial: partialIdx.has(i) });
 
             const fillType = gridOrder.type === ORDER_TYPES.BUY ? 'BUY' : 'SELL';
             bot._log(`[BOOTSTRAP] Fill detected: ${fillType} order (${fillOp.is_maker !== false ? 'maker' : 'taker'})`);
@@ -912,9 +946,17 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
             const syncResult = await bot.manager.syncFromOpenOrders(bootstrapChainOpenOrders);
             if (syncResult.filledOrders?.length > 0) {
                 const queuedOrderIds = new Set(validFills.map((fill) => fill?.gridOrder?.orderId).filter(Boolean));
-                for (const filledOrder of (syncResult.filledOrders as Array<{ orderId?: string }>)) {
+                for (const filledOrder of (syncResult.filledOrders as Array<{ orderId?: string; isPartial?: boolean }>)) {
                     if (!filledOrder?.orderId || queuedOrderIds.has(filledOrder.orderId)) continue;
-                    validFills.push({ gridOrder: filledOrder });
+                    // Carry the sync engine's own partial verdict: a residual
+                    // it discovered still owes no counter and must not
+                    // virtualize a slot with a live remainder. Do NOT spread
+                    // filledOrder — its `id` is the GRID slot id, which the
+                    // handoff below would misread as a chain history id.
+                    validFills.push({
+                        gridOrder: filledOrder,
+                        isPartial: filledOrder.isPartial === true,
+                    });
                     queuedOrderIds.add(filledOrder.orderId);
                 }
             }
@@ -959,6 +1001,10 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
                 historyId: f.id,
                 type: evidence?.type ?? (gridOrder as ManagedOrder)?.type,
                 price: evidence?.price ?? (gridOrder as ManagedOrder)?.price,
+                // A residual fill (earlier fill for an order with more fills in
+                // this batch) owes no counter and must not virtualize a slot
+                // whose chain order may still hold a tradeable remainder.
+                isPartial: f.isPartial === true,
             };
         });
         const result = await bot._processFillsWithBatching(
@@ -1275,13 +1321,15 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
                 bot._metrics.maxQueueDepth = Math.max(bot._metrics.maxQueueDepth, bot._incomingFillQueue.length);
 
                 const allFills = bot._incomingFillQueue.splice(0);
+                const partialIdx = partialFillIndexes(allFills);
 
                 const validFills: QueuedFill[] = [];
                 const processedFillKeys = new Set<string>();
                 pendingFillKeysForCurrentCycle = new Set();
                 let requiresOpenOrdersSync = false;
 
-                for (const fill of allFills) {
+                for (let i = 0; i < allFills.length; i++) {
+                    const fill = allFills[i];
                     if (fill && fill.op && fill.op[0] === FILL_PROCESSING.OPERATION_TYPE) {
                         const fillOp = fill.op[1];
 
@@ -1318,7 +1366,8 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
                             if (await processSweepOrphanFill(bot, fill, fillOp, processedFillKeys, {
                                 context: 'ORPHAN-FILL',
                                 label: 'ORPHAN-FILL',
-                                replayMessage: (op: FillOpLike) => `[ORPHAN-FILL] Replay detected for ${op.order_id}; skipping duplicate credit`
+                                replayMessage: (op: FillOpLike) => `[ORPHAN-FILL] Replay detected for ${op.order_id}; skipping duplicate credit`,
+                                isPartial: partialIdx.has(i)
                             })) {
                                 requiresOpenOrdersSync = true;
                             }

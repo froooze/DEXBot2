@@ -2722,7 +2722,15 @@ export function normalizeLastMarketFill(row: unknown): { price: number; type: st
  * @param {Object} manager - OrderManager instance
  * @param {Object} params - Raw fill economics (integer amounts, asset ids)
  * @param {string} [fallbackType] - Slot type when the pays asset is missing
- * @returns {{type: string, price: number}|null} Fill evidence, or null when unresolvable
+ * Side and price are resolved INDEPENDENTLY: a degraded fill can carry a
+ * usable `pays` asset (so the traded side is chain truth) but a missing/zero
+ * `receives` amount (so no execution price exists). Discarding the whole
+ * evidence in that case would fall back to a possibly-retyped slot label and
+ * arm the pivot/counter on the wrong rail. Callers therefore get `price: null`
+ * and keep the side.
+ *
+ * @returns {{type: string, price: number|null}|null} Fill evidence, or null
+ *   only when no side can be resolved at all
  */
 export function fillEvidenceFromEconomics(
     manager: OrderManagerLike | null | undefined,
@@ -2731,7 +2739,7 @@ export function fillEvidenceFromEconomics(
         receivesAssetId?: unknown; receivesAmountRaw?: unknown;
     },
     fallbackType?: string
-): { type: string; price: number } | null {
+): { type: string; price: number | null } | null {
     try {
         const assets = manager?.assets;
         if (!assets?.assetA || !assets?.assetB) return null;
@@ -2752,7 +2760,10 @@ export function fillEvidenceFromEconomics(
         const price = OrderUtils.resolveExecutionPrice(
             assets, paysId, Number(params?.paysAmountRaw), receivesId, Number(params?.receivesAmountRaw)
         );
-        if (price == null || !Number.isFinite(price) || !(price > 0)) return null;
+        // Keep the side even when the price cannot be derived: the side comes
+        // from `pays` and is independent of `receives`. The caller falls back
+        // to the slot level for price only, never for side.
+        if (price == null || !Number.isFinite(price) || !(price > 0)) return { type, price: null };
         return { type, price: Number(price) };
     } catch { return null; /* malformed economics: caller falls back to slot identity */ }
 }

@@ -517,6 +517,52 @@ async function main() {
         assert.strictEqual(mgr._metrics.counterOrdersPlacedCount, 1);
     });
 
+    await run('Q-14 bootstrap handoff marks earlier same-order fills as partial', async () => {
+        const mgr = makeManager();
+        const slot: any = mgr.orders.get('slot-30');
+        slot.orderId = '1.7.900';
+        const mkFill = (id: string, blockNum: number) => ({
+            op: [FILL_PROCESSING.OPERATION_TYPE, { order_id: '1.7.900', is_maker: true }],
+            id, block_num: blockNum,
+        });
+        let handedOff: any[] = [];
+        const bot: any = {
+            _shuttingDown: false,
+            _incomingFillQueue: [mkFill('h-901', 3000), mkFill('h-902', 3001)],
+            accountId: '1.2.345',
+            manager: {
+                orders: mgr.orders, _counterDebt: mgr._counterDebt, _metrics: mgr._metrics,
+                logger: mgr.logger, lockOrders: () => {}, unlockOrders: () => {},
+            },
+            _isNewFillKey: () => true,
+            _applyReplaySafeTrackedFillAccounting: async () => ({ status: 'applied' }),
+            _flushProcessedFillPersistence: async () => {},
+            _log: () => {}, _warn: () => {},
+            _metrics: { fillsProcessed: 0, fillProcessingTimeMs: 0 },
+            _processFillsWithBatching: async (orders: any[]) => { handedOff = orders; return { aborted: false }; },
+        };
+        await processFillsWithBootstrapMode(bot, {} as any);
+
+        assert.strictEqual(handedOff.length, 2, 'both fills reach the standard pipeline');
+        assert.strictEqual(handedOff[0].isPartial, true, 'the earlier same-order fill is a residual');
+        assert.strictEqual(handedOff[1].isPartial, false, 'the last same-order fill can be full');
+        await new StrategyEngine(mgr).processFillsOnly(handedOff);
+        assert.strictEqual(mgr._counterDebt.size, 1, 'only the full fill owes a counter');
+    });
+
+    await run('Q-15 degraded debt key never uses the grid slot id', () => {
+        const mgr = makeManager();
+        recordCounterDebt(mgr, {
+            id: 'slot-30', type: ORDER_TYPES.SELL, price: 123.45,
+            // No chain triple: the fallback must stay chain-derived, never
+            // slot-derived (a regeneration reuses slot ids).
+        });
+        assert.strictEqual(mgr._counterDebt.size, 1);
+        const key = [...mgr._counterDebt.keys()][0] as string;
+        assert.ok(key.startsWith('degraded|'), 'degraded key is flagged, not slot-keyed');
+        assert.ok(!key.includes('slot-30'), `degraded key must not contain the slot id: ${key}`);
+    });
+
     console.log(`\nONE-FILL-ONE-COUNTER: ${passed} passed, ${failed} failed`);
     if (failed > 0) process.exit(1);
 }

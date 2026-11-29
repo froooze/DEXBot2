@@ -94,7 +94,11 @@ export function recordCounterDebt(manager: OrderManagerLike, fill: CounterFillIn
             blockNum: fill.blockNum ?? fill.block_num,
             historyId: fill.historyId
         });
-        const key = chainKey ?? `${fill.id ?? 'unknown'}|${String(fill.orderId ?? '')}|${String(fill.price ?? '')}`;
+        // A degraded fill without the full chain triple gets a chain-derived
+        // fallback only. The GRID SLOT id must never enter a debt key: a
+        // regeneration reuses slot ids, which would mint a second obligation
+        // for the same trade (or collide with an unrelated fill at that slot).
+        const key = chainKey ?? `degraded|${String(fill.orderId ?? '')}|${String(fill.blockNum ?? fill.block_num ?? '')}|${String(fill.price ?? '')}`;
         // With a zero-width gap the fill and counter slots share a price,
         // which the direction rule blocks; step one rung across the pivot.
         const offset = gap > 0 ? gap : 1;
