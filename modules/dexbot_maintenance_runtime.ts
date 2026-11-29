@@ -3162,7 +3162,13 @@ async function executeMaintenanceLogic(bot: BotLike, context: string) {
                             updateGridFromBlockchainSnapshot
                         );
                         if (await bot._abortFlowIfIllegalState(`${context} divergence correction`)) return;
-                        bot._log(`Grid divergence corrections applied during ${context}`);
+                        // A local-only resize can be refused at commit (empty
+                        // precision-aware delta). Only claim corrections were
+                        // applied when the commit actually succeeded; the
+                        // failed case is warned below with its reason.
+                        if (dcResult?.committed) {
+                            bot._log(`Grid divergence corrections applied during ${context}`);
+                        }
                     } catch (err) {
                         bot._warn(`Error applying divergence corrections during ${context}: ${getErrorMessage(err)}`);
                     }

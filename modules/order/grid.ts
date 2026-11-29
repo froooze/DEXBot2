@@ -567,6 +567,7 @@ import {
     liveWindowIdSet,
     getOrderTypeFromUpdatedFlags,
     resolveSizeUpdateMinChangePercent,
+    resolveSizeTolerancePercent,
     isSignificantSizeChange
 } from './utils/order.js';
 import { parseSlotIndex } from './utils/slot.js';
@@ -2635,6 +2636,10 @@ function _computeCommittedSizeDriftSync(manager: OrderManagerLike): { buyUpdated
             ? Number(rawThreshold)
             : GRID_LIMITS.GRID_REGENERATION_PERCENTAGE;
         const minChangePct = resolveSizeUpdateMinChangePercent(manager.config);
+        // The resize re-ladders VIRTUAL rungs at the commit equality gate, not
+        // the on-chain emission gate. Mirror it here so a sub-tolerance virtual
+        // delta cannot trigger a divergence pass whose resize writes nothing.
+        const commitTolerancePct = resolveSizeTolerancePercent(manager.config);
         // A ladder with this many gated slots, a badly off rung AND sub-gate
         // committed residuals cannot be repaired by one gated pass. Keep the
         // deviation floor well above SIZE_UPDATE_MIN_CHANGE_PERCENT so a
@@ -2714,9 +2719,10 @@ function _computeCommittedSizeDriftSync(manager: OrderManagerLike): { buyUpdated
                 if (deviationPct > maxDeviationPct) maxDeviationPct = deviationPct;
 
                 const committed = isOrderOnChain(slot);
-                // Only a badly-off COMMITTED rung justifies a rebuild. Virtual
-                // rungs are re-laddered exactly in memory by the cheap resize,
-                // so a tall virtual rung must not drive cancel/recreate churn.
+                // Only a badly-off COMMITTED rung justifies a rebuild. Every
+                // commit-visible virtual rung is re-laddered exactly in memory
+                // by the cheap resize (commit-invisible ones are skipped), so a
+                // tall virtual rung must not drive cancel/recreate churn.
                 if (committed && deviationPct > committedMaxDeviationPct) {
                     committedMaxDeviationPct = deviationPct;
                 }
@@ -2725,41 +2731,44 @@ function _computeCommittedSizeDriftSync(manager: OrderManagerLike): { buyUpdated
                 // VIRTUAL included — they are all part of the ladder.
                 if (idealSignificant) significantCount += 1;
                 // A sub-gate residual only justifies a full rebuild when it is
-                // committed: the resize now writes the exact ideal into every
-                // VIRTUAL rung for free, so a virtual residual is repaired in
-                // memory and must not trigger cancel/recreate churn. Mirror the
-                // resize's integer write gate so sub-quantum noise is not a
-                // "left-behind rung" either.
+                // committed: the resize writes the exact ideal into every
+                // commit-visible VIRTUAL rung for free, so a virtual residual
+                // is repaired in memory and must not trigger cancel/recreate
+                // churn. Mirror the resize's integer write gate so sub-quantum
+                // noise is not a "left-behind rung" either.
                 else if (committed
                     && floatToBlockchainInt(current, ctx.precision) !== floatToBlockchainInt(ideal, ctx.precision)) {
                     residualCount += 1;
                 }
 
-                // Replay BOTH resize emission gates so grow/shrink equal the
-                // delta the resize can actually apply. A gated slot consumes
-                // no free balance in the resize either.
+                // Replay BOTH resize gates so grow/shrink equal the delta the
+                // resize can actually apply. A gated slot consumes no free
+                // balance in the resize either.
                 let applied = delta;
                 let nextFree = sideFreeAvailable;
-                if (committed) {
-                    if (!idealSignificant) continue;
-                    if (delta > 0) {
-                        applied = Math.min(delta, Math.max(0, sideFreeAvailable));
-                        nextFree = Math.max(0, sideFreeAvailable - applied);
-                    } else if (delta < 0) {
-                        nextFree = sideFreeAvailable + Math.abs(delta);
-                    }
-                    // The post-cap gate controls the emitted size; when it
-                    // skips, the free budget stays untouched. Do NOT count a
-                    // cap-clipped no-op as a residual: with no free balance to
-                    // grow into, flagging it would churn every tick (pinned by
-                    // SIZE-UPDATE-003). Only sub-gate residuals signal a
-                    // structurally stepped ladder.
-                    if (!isSignificantSizeChange(current, current + applied, minChangePct, ctx.precision)) continue;
+                if (committed && !idealSignificant) continue;
+                if (!committed && !isSignificantSizeChange(current, ideal, commitTolerancePct, ctx.precision)) {
+                    // A commit-invisible virtual delta is not written by the
+                    // resize; counting it here would re-trigger a no-op pass.
+                    continue;
                 }
+                if (delta > 0) {
+                    applied = Math.min(delta, Math.max(0, sideFreeAvailable));
+                    nextFree = Math.max(0, sideFreeAvailable - applied);
+                } else if (delta < 0) {
+                    nextFree = sideFreeAvailable + Math.abs(delta);
+                }
+                // The post-cap gate controls the emitted size; when it skips,
+                // the free budget stays untouched. Do NOT count a cap-clipped
+                // no-op as a residual: with no free balance to grow into,
+                // flagging it would churn every tick (pinned by SIZE-UPDATE-003).
+                // Only committed slots are capped; virtual ones use the
+                // commit-visibility gate above.
+                if (committed && !isSignificantSizeChange(current, current + applied, minChangePct, ctx.precision)) continue;
                 sideFreeAvailable = nextFree;
-                // Mirror the resize's integer-space write gate: a VIRTUAL rung
-                // whose delta rounds to the same blockchain integer is never
-                // written, so it must not count toward grow/shrink.
+                // Mirror the resize's integer-space write gate (and, for
+                // VIRTUAL rungs, the commit-visibility gate above): a rung the
+                // resize cannot write must not count toward grow/shrink.
                 if (floatToBlockchainInt(current, ctx.precision)
                     === floatToBlockchainInt(current + applied, ctx.precision)) continue;
                 if (applied > 0) grow += applied;
@@ -2884,6 +2893,13 @@ export async function _recalculateGridOrderSizesFromBlockchain(manager: OrderMan
         const workingGrid = options?.workingGrid || null;
         const collectActions = !!workingGrid;
         const minChangePct = resolveSizeUpdateMinChangePercent(manager.config);
+        // Commit compares working vs master with this tolerance (plus the
+        // precision quantum). A working-only change inside that band is
+        // invisible to buildDelta, so it can never be persisted: claiming it as
+        // a working change builds a local-only COW result that evaluateCommit
+        // refuses as "Delta empty at commit" on every cycle. Use the SAME gate
+        // for VIRTUAL rungs that commit uses, not the on-chain emission gate.
+        const commitTolerancePct = resolveSizeTolerancePercent(manager.config);
 
         const isBuy = orderType === ORDER_TYPES.BUY;
         const sideName = isBuy ? 'buy' : 'sell';
@@ -2964,13 +2980,18 @@ export async function _recalculateGridOrderSizesFromBlockchain(manager: OrderMan
                 // one-satoshi difference, and on a shared account a ~0.04% drift
                 // produced a full batch that the commit equality gate refused
                 // after the ops had landed (fee bleed). VIRTUAL slots never go
-                // on chain, so the gate does not apply to them — holding a
-                // sub-threshold virtual delta only freezes a stepped ladder:
-                // later batches re-derive ideals from that stale rung and the
-                // rail never converges to one geometric curve. Re-ladder the
-                // plan exactly; only the on-chain UPDATE emission stays gated.
+                // on chain, so the on-chain gate does not apply to them — a
+                // sub-gate virtual delta would freeze a stepped ladder because
+                // later batches re-derive ideals from that stale rung. But a
+                // VIRTUAL delta that commit itself treats as equal (<= commit
+                // tolerance or one quantum) is NOT a real re-ladder: writing it
+                // sets changed=true with no UPDATE, and the precision-aware
+                // commit delta is then empty, so the whole working grid is
+                // discarded on every pass ("Delta empty at commit" livelock).
+                // Keep exact ideals for every commit-visible virtual delta.
                 const isCommitted = isOrderOnChain(slot);
-                if (isCommitted && !isSignificantSizeChange(slot.size, newSizes[i], minChangePct, ctx.precision)) continue;
+                const changeGatePct = isCommitted ? minChangePct : commitTolerancePct;
+                if (!isSignificantSizeChange(slot.size, newSizes[i], changeGatePct, ctx.precision)) continue;
 
                 let newSize = newSizes[i] || 0;
 
@@ -3006,9 +3027,10 @@ export async function _recalculateGridOrderSizesFromBlockchain(manager: OrderMan
                 // goes on chain: the commit equality gate compares this one, so
                 // a capped no-op would be refused after broadcast (fee bleed).
                 // Skipping here also leaves the side's free budget untouched.
-                // VIRTUAL slots are exempt for the same reason as the first
-                // gate — they are not broadcast and must be re-laddered exactly.
-                if (isCommitted && !isSignificantSizeChange(slot.size, newSize, minChangePct, ctx.precision)) continue;
+                // VIRTUAL slots use the commit-visible gate from above: they are
+                // not broadcast, but a commit-equal delta still must not be
+                // recorded as a working change (empty delta at commit).
+                if (!isSignificantSizeChange(slot.size, newSize, changeGatePct, ctx.precision)) continue;
                 sideFreeAvailable = Math.max(0, sideFreeAvailable - growthCap + shrinkRelease);
 
                 // Use integer comparison to avoid redundant updates from float noise
@@ -3113,9 +3135,21 @@ export async function updateGridFromBlockchainSnapshot(manager: OrderManagerLike
                 .sort((a, b) => a.price - b.price);
             const updatedSlots = assignGridRoles(allSlots, overrideBoundaryIdx, gapSlots, ORDER_TYPES, ORDER_STATES, { assignOnChain: true });
             for (const slot of updatedSlots) {
+                const before = manager.orders.get(slot.id);
+                // assignGridRoles only ever rewrites `type`. A boundary shift
+                // inside an empty gap can leave every role unchanged; claiming
+                // a working change then produces a local-only COW result whose
+                // precision-aware commit delta is empty (the same "Delta empty
+                // at commit" livelock as an ungated virtual re-ladder). The
+                // working grid already holds unchanged slots from its master
+                // clone, so only set the ones commit can actually see.
+                if (before && before.type === slot.type && before.state === slot.state
+                    && before.orderId === slot.orderId) {
+                    continue;
+                }
                 workingGrid.set(slot.id, slot);
+                hasWorkingChanges = true;
             }
-            hasWorkingChanges = true;
         }
 
         // Calculate size updates for each side (via existing sizing function in COW mode).

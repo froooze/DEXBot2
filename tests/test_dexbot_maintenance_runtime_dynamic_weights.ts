@@ -83,7 +83,7 @@ const NAMES = {
         'isOrderPlaced', 'isOrderVirtual', 'isPhantomOrder', 'isShiftEligibleFill',
         'isNonBlockingUnmatchedOrder',
         'isSlotAvailable', 'parseChainOrder', 'edgeOrderIdSet', 'liveWindowIdSet', 'collectEdgePinnedFillIds',
-        'isSignificantSizeChange', 'resolveSizeUpdateMinChangePercent',
+        'isSignificantSizeChange', 'resolveSizeUpdateMinChangePercent', 'resolveSizeTolerancePercent',
         'resolveConfiguredPriceBound', 'resolveLiveEdgeAnchorPrice',
         'resolveOnChainRetypeType', 'resolveEdgeCount',
         'resolveSpreadOrderSide', 'selectEdgeSlots', 'shouldFlagOutOfSpread', 'virtualizeOrder',

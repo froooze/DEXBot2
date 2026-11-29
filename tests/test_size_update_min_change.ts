@@ -10,15 +10,22 @@
  * a 0.04% drift emits nothing; a 4% drift emits exactly one UPDATE. The
  * emission gate is clamped to the commit-time tolerance so a config override
  * can never re-create the refused-commit fee bleed.
+ *
+ * SIZE-UPDATE-006/007 pin the sibling invariant: a working-grid change that
+ * commit cannot see (a sub-tolerance virtual re-ladder, or a boundary override
+ * that changes no role) must NOT be claimed as a working change. Otherwise the
+ * local-only COW result is refused as "Delta empty at commit" on every pass
+ * and the ladder never converges.
  */
 
 const assert = require('assert');
 const { OrderManager } = require('../modules/order/manager');
-const { _recalculateGridOrderSizesFromBlockchain, checkAndUpdateGridIfNeeded } = require('../modules/order/grid');
+const { _recalculateGridOrderSizesFromBlockchain, checkAndUpdateGridIfNeeded, updateGridFromBlockchainSnapshot } = require('../modules/order/grid');
 const { WorkingGrid } = require('../modules/order/working_grid');
 const {
     isSignificantSizeChange,
-    resolveSizeUpdateMinChangePercent
+    resolveSizeUpdateMinChangePercent,
+    ordersEqual
 } = require('../modules/order/utils/order');
 const { ORDER_TYPES, ORDER_STATES } = require('../modules/constants');
 
@@ -332,12 +339,157 @@ async function testVirtualSlotsReladderWithoutGate() {
     console.log('✓ SIZE-UPDATE-005 passed');
 }
 
+async function testCommitInvisibleVirtualDeltaIsNotAWorkingChange() {
+    console.log('\n[SIZE-UPDATE-006] commit-invisible virtual delta is not a working change...');
+
+    const manager = new OrderManager({
+        assetA: 'TESTA',
+        assetB: 'TESTB',
+        startPrice: 100,
+        incrementPercent: 1,
+        targetSpreadPercent: 2,
+        coreOrders: { buy: 4, sell: 4 },
+        botFunds: { buy: 1000, sell: 1000 },
+        gridLimits: { SIZE_UPDATE_MIN_CHANGE_PERCENT: 3 }
+    });
+    manager.assets = {
+        assetA: { id: '1.3.1', symbol: 'TESTA', precision: 5 },
+        assetB: { id: '1.3.2', symbol: 'TESTB', precision: 5 }
+    };
+    manager.boundaryIdx = 4; // all four slots are BUY
+    manager._gapSlots = 4;
+    manager.outOfSpread = 0;
+    manager._gridVersion = 1;
+
+    for (let i = 0; i < 4; i++) {
+        await manager._updateOrder({
+            id: `slot-${i}`,
+            price: 100 + i,
+            type: ORDER_TYPES.BUY,
+            state: i < 2 ? ORDER_STATES.ACTIVE : ORDER_STATES.VIRTUAL,
+            size: 100,
+            orderId: i < 2 ? `chain-${i}` : null,
+        });
+    }
+    const resetChainView = async () => {
+        await manager.setAccountTotals({ buy: 1000, sell: 1000, buyFree: 1000, sellFree: 1000 });
+        await manager.recalculateFunds();
+    };
+    await resetChainView();
+
+    // Freeze the sizing budget: a VIRTUAL rung's stored size would otherwise
+    // shift the ideal it is compared against, hiding the delta under test.
+    const frozen = manager.getChainFundsSnapshot();
+    manager.getChainFundsSnapshot = () => ({ ...frozen });
+
+    // Exact geometric ideals (emission gate lowered to its clamped floor).
+    manager.config.gridLimits = { ...manager.config.gridLimits, SIZE_UPDATE_MIN_CHANGE_PERCENT: 0 };
+    const baselineGrid = new WorkingGrid(manager.orders, { baseVersion: manager._gridVersion });
+    await _recalculateGridOrderSizesFromBlockchain(manager, ORDER_TYPES.BUY, { workingGrid: baselineGrid });
+    const ideal = new Map<string, number>();
+    for (const slot of baselineGrid.values()) ideal.set(String(slot.id), Number(slot.size));
+    assert.strictEqual(ideal.size, 4, 'baseline covers all four slots');
+    manager.config.gridLimits = { ...manager.config.gridLimits, SIZE_UPDATE_MIN_CHANGE_PERCENT: 3 };
+
+    const commitPrecisions = manager._getCowComparePrecisions();
+    // Put the committed rungs exactly at their ideals so only the virtual
+    // rungs can produce a delta in this fixture.
+    for (const id of ['slot-0', 'slot-1']) {
+        await manager._updateOrder({ ...manager.orders.get(id)!, size: ideal.get(id)! });
+    }
+    const setVirtualSizes = (factor: number) => {
+        for (const id of ['slot-2', 'slot-3']) {
+            // _updateOrder books a virtual size only as a reservation; replace
+            // the frozen master value to model a stale persisted rung.
+            manager.orders.set(id, { ...manager.orders.get(id)!, size: ideal.get(id)! * factor });
+        }
+    };
+
+    // 0.05% off ideal: above one quantum, but commit's 0.1% relative tolerance
+    // treats it as EQUAL. A working change here would be discarded at commit.
+    setVirtualSizes(1.0005);
+    let workingGrid = new WorkingGrid(manager.orders, { baseVersion: manager._gridVersion });
+    let result = await _recalculateGridOrderSizesFromBlockchain(manager, ORDER_TYPES.BUY, { workingGrid });
+    assert(result, 'resize result exists');
+    assert.strictEqual(result!.actions.length, 0, 'no on-chain UPDATE for a sub-tolerance drift');
+    assert.strictEqual(result!.changed, false, 'commit-equal virtual drift is not a working change');
+    for (const id of ['slot-2', 'slot-3']) {
+        assert(ordersEqual(manager.orders.get(id), workingGrid.get(id), { precisions: commitPrecisions }),
+            `${id} is commit-equal, so claiming a working change would livelock`);
+    }
+
+    // The high-level COW entry must not manufacture a local-only result from it.
+    const cow = await updateGridFromBlockchainSnapshot(manager, ORDER_TYPES.BUY, true);
+    assert.strictEqual(cow, null, 'commit-invisible virtual drift produces no local-only COW result');
+
+    // 0.5% off ideal is commit-visible: virtual rungs must still re-ladder.
+    setVirtualSizes(1.005);
+    workingGrid = new WorkingGrid(manager.orders, { baseVersion: manager._gridVersion });
+    result = await _recalculateGridOrderSizesFromBlockchain(manager, ORDER_TYPES.BUY, { workingGrid });
+    assert(result, 'resize result exists');
+    assert.strictEqual(result!.changed, true, 'commit-visible virtual drift is re-laddered');
+    for (const id of ['slot-2', 'slot-3']) {
+        assert(!ordersEqual(manager.orders.get(id), workingGrid.get(id), { precisions: commitPrecisions }),
+            `${id} is a real commit-visible change`);
+        assert(Math.abs(Number(workingGrid.get(id)!.size) - ideal.get(id)!) < 1e-5,
+            `${id} snaps to the exact ideal`);
+    }
+
+    console.log('✓ SIZE-UPDATE-006 passed');
+}
+
+async function testNoOpBoundaryOverrideIsNotAWorkingChange() {
+    console.log('\n[SIZE-UPDATE-007] boundary override with no role change is not a working change...');
+
+    const manager = new OrderManager({
+        assetA: 'TESTA',
+        assetB: 'TESTB',
+        startPrice: 100,
+        incrementPercent: 1,
+        targetSpreadPercent: 2,
+        coreOrders: { buy: 3, sell: 3 },
+        botFunds: { buy: 1000, sell: 1000 }
+    });
+    manager.boundaryIdx = 2;
+    manager._gapSlots = 4;
+    manager._gridVersion = 1;
+    // Sizing cannot produce a delta in this fixture: the test isolates the
+    // role-assignment claim, not the resize gate (covered by SIZE-UPDATE-006).
+    manager.assets = undefined;
+
+    for (let i = 0; i < 10; i++) {
+        const live = i <= 2 || i >= 6;
+        await manager._updateOrder({
+            id: `slot-${i}`,
+            price: 100 + i,
+            type: live ? (i <= 2 ? ORDER_TYPES.BUY : ORDER_TYPES.SELL) : ORDER_TYPES.SPREAD,
+            state: live ? ORDER_STATES.ACTIVE : ORDER_STATES.VIRTUAL,
+            size: live ? 100 : 0,
+            orderId: live ? `chain-${i}` : null,
+        });
+    }
+
+    // Boundary 2 -> 1 stays inside the gap band: the on-chain BUY at slot-2 is
+    // kept by the SPREAD guard and every other role is unchanged.
+    const noOp = await updateGridFromBlockchainSnapshot(manager, 'both', false, 1);
+    assert.strictEqual(noOp, null, 'a role-neutral boundary override must not claim a working change');
+
+    // Boundary 2 -> 4 really re-types gap slots onto the buy rail.
+    const real = await updateGridFromBlockchainSnapshot(manager, 'both', false, 4);
+    assert(real, 'a role-changing boundary override returns a COW result');
+    assert.strictEqual(real!.hasWorkingChanges, true, 'real role changes stay commit-visible');
+
+    console.log('✓ SIZE-UPDATE-007 passed');
+}
+
 async function main() {
     await testHelperSemantics();
     await testResizeEmissionGate();
     await testPostCapEmissionGate();
     await testSkippedSlotKeepsBudgetForLaterSlots();
     await testVirtualSlotsReladderWithoutGate();
+    await testCommitInvisibleVirtualDeltaIsNotAWorkingChange();
+    await testNoOpBoundaryOverrideIsNotAWorkingChange();
     console.log('\nAll size-update min-change tests passed.');
 }
 

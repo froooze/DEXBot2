@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### 2026-11-29
+
+- **Fix(order)**: keep commit-invisible working changes out of divergence resizes — the whole-side resize exempted VIRTUAL rungs from `SIZE_UPDATE_MIN_CHANGE_PERCENT` and wrote exact geometric ideals into the working grid, but a delta above one precision quantum and at or below `RELATIVE_ORDER_UPDATE_THRESHOLD_PERCENT` is treated as equal by the commit-time `buildDelta`. The local-only COW result was therefore refused as `Delta empty at commit` on every tick, the virtual ladder never converged, and the maintenance log still claimed the corrections were applied. A boundary override that re-typed no slot claimed a working change the same way. `modules/order/grid.ts` now gates VIRTUAL rungs at the commit equality tolerance (the same predicate as `buildDelta`), marks a boundary override as a working change only when `assignGridRoles` actually changes a role, and mirrors that gate in the whole-side drift replay; `modules/dexbot_maintenance_runtime.ts` only logs success when the commit succeeded. Risk: virtual deltas at or below the commit tolerance are no longer re-laddered in memory — no commit could persist them anyway — while committed-slot emission gates and on-chain churn are unchanged. Tests: `test_size_update_min_change` SIZE-UPDATE-006/007 (both fail on the pre-fix code), `test_cow_divergence_correction`, `test_dexbot_maintenance_runtime_dynamic_weights`; typecheck, typecheck:tests, build, build:tests and the full suite.
+
 ## [1.8.0] - 2026-11-28 - Shared-Account Runtime, Clean-Slate Resets, Fill-Authoritative Counters & AMA Slope EMA, Cross-Pool Charts & Config Knobs
 
 ### 2026-11-27
