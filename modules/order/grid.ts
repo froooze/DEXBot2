@@ -2726,7 +2726,13 @@ function _computeCommittedSizeDriftSync(manager: OrderManagerLike): { buyUpdated
                 if (committed && deviationPct > committedMaxDeviationPct) {
                     committedMaxDeviationPct = deviationPct;
                 }
-                const idealSignificant = isSignificantSizeChange(current, ideal, minChangePct, ctx.precision);
+                // Mirror the resize's per-state gate: COMMITTED rungs use the
+                // on-chain emission gate, VIRTUAL rungs the commit-visibility
+                // gate. Using the emission gate for a virtual rung would omit
+                // a delta the resize actually writes from the "many rungs past
+                // the gate" rebuild signal.
+                const changeGatePct = committed ? minChangePct : commitTolerancePct;
+                const idealSignificant = isSignificantSizeChange(current, ideal, changeGatePct, ctx.precision);
                 // The "many rungs past the gate" signal counts every rung,
                 // VIRTUAL included — they are all part of the ladder.
                 if (idealSignificant) significantCount += 1;
@@ -2744,31 +2750,36 @@ function _computeCommittedSizeDriftSync(manager: OrderManagerLike): { buyUpdated
                 // Replay BOTH resize gates so grow/shrink equal the delta the
                 // resize can actually apply. A gated slot consumes no free
                 // balance in the resize either.
-                let applied = delta;
-                let nextFree = sideFreeAvailable;
-                if (committed && !idealSignificant) continue;
-                if (!committed && !isSignificantSizeChange(current, ideal, commitTolerancePct, ctx.precision)) {
-                    // A commit-invisible virtual delta is not written by the
-                    // resize; counting it here would re-trigger a no-op pass.
+                if (!idealSignificant) {
+                    // A commit-invisible virtual delta (or a sub-emission-gate
+                    // committed one) is not written by the resize; counting it
+                    // here would re-trigger a no-op pass.
                     continue;
                 }
-                if (delta > 0) {
-                    applied = Math.min(delta, Math.max(0, sideFreeAvailable));
-                    nextFree = Math.max(0, sideFreeAvailable - applied);
-                } else if (delta < 0) {
-                    nextFree = sideFreeAvailable + Math.abs(delta);
+                let applied = delta;
+                if (committed) {
+                    // The resize caps COMMITTED growth against the side's free
+                    // balance and releases it on shrink. VIRTUAL rungs are
+                    // uncapped in the write path (they are constrained only
+                    // when actually placed), so they must NOT consume or
+                    // release replay budget here either.
+                    if (delta > 0) {
+                        applied = Math.min(delta, Math.max(0, sideFreeAvailable));
+                    }
+                    // The post-cap gate controls the emitted size; when it
+                    // skips, the free budget stays untouched. Do NOT count a
+                    // cap-clipped no-op as a residual: with no free balance to
+                    // grow into, flagging it would churn every tick (pinned by
+                    // SIZE-UPDATE-003).
+                    if (!isSignificantSizeChange(current, current + applied, minChangePct, ctx.precision)) continue;
+                    sideFreeAvailable = Math.max(0, sideFreeAvailable
+                        - (delta > 0 ? applied : 0)
+                        + (delta < 0 ? Math.abs(delta) : 0));
                 }
-                // The post-cap gate controls the emitted size; when it skips,
-                // the free budget stays untouched. Do NOT count a cap-clipped
-                // no-op as a residual: with no free balance to grow into,
-                // flagging it would churn every tick (pinned by SIZE-UPDATE-003).
-                // Only committed slots are capped; virtual ones use the
-                // commit-visibility gate above.
-                if (committed && !isSignificantSizeChange(current, current + applied, minChangePct, ctx.precision)) continue;
-                sideFreeAvailable = nextFree;
-                // Mirror the resize's integer-space write gate (and, for
-                // VIRTUAL rungs, the commit-visibility gate above): a rung the
-                // resize cannot write must not count toward grow/shrink.
+                // Mirror the resize's integer-space write gate on the value it
+                // actually writes: the capped size for committed rungs and the
+                // exact (uncapped) ideal for VIRTUAL ones. A rung the resize
+                // cannot write must not count toward grow/shrink.
                 if (floatToBlockchainInt(current, ctx.precision)
                     === floatToBlockchainInt(current + applied, ctx.precision)) continue;
                 if (applied > 0) grow += applied;

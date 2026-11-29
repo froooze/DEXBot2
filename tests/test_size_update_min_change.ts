@@ -482,6 +482,61 @@ async function testNoOpBoundaryOverrideIsNotAWorkingChange() {
     console.log('✓ SIZE-UPDATE-007 passed');
 }
 
+async function testVirtualGrowthIsNotBudgetCappedInLadderDrift() {
+    console.log('\n[SIZE-UPDATE-008] virtual growth is not capped by free balance in ladder drift...');
+
+    const manager = new OrderManager({
+        assetA: 'TESTA', assetB: 'TESTB', startPrice: 100, incrementPercent: 1,
+        targetSpreadPercent: 2, coreOrders: { buy: 4, sell: 4 },
+        botFunds: { buy: 1000, sell: 1000 },
+        gridLimits: { SIZE_UPDATE_MIN_CHANGE_PERCENT: 3 }
+    });
+    manager.assets = {
+        assetA: { id: '1.3.1', symbol: 'TESTA', precision: 5 },
+        assetB: { id: '1.3.2', symbol: 'TESTB', precision: 5 }
+    };
+    manager.boundaryIdx = 4;
+    manager._gapSlots = 4;
+    manager.outOfSpread = 0;
+    manager._gridVersion = 1;
+
+    // All four rungs VIRTUAL; every rung is far below its geometric ideal.
+    for (let i = 0; i < 4; i++) {
+        await manager._updateOrder({
+            id: `slot-${i}`, price: 100 + i, type: ORDER_TYPES.BUY,
+            state: ORDER_STATES.VIRTUAL, size: 100, orderId: null
+        });
+    }
+
+    // Freeze the snapshot so the fund-ratio leg cannot fire; zero free balance
+    // must NOT gate VIRTUAL rungs — the resize leaves them uncapped and only
+    // constrains them when they are actually placed.
+    const frozen = manager.getChainFundsSnapshot();
+    manager.getChainFundsSnapshot = () => ({ ...frozen });
+    await manager.setAccountTotals({ buy: 1000, sell: 1000, buyFree: 0, sellFree: 0 });
+    await manager.recalculateFunds();
+
+    // Reference: capture the ideals the resize actually writes (gate disabled).
+    manager.config.gridLimits = { ...manager.config.gridLimits, SIZE_UPDATE_MIN_CHANGE_PERCENT: 0 };
+    const baseline = new WorkingGrid(manager.orders, { baseVersion: manager._gridVersion });
+    await _recalculateGridOrderSizesFromBlockchain(manager, ORDER_TYPES.BUY, { workingGrid: baseline });
+    const ideal = new Map<string, number>();
+    for (const slot of baseline.values()) ideal.set(String(slot.id), Number(slot.size));
+    manager.config.gridLimits = { ...manager.config.gridLimits, SIZE_UPDATE_MIN_CHANGE_PERCENT: 3 };
+    let resizeGrowth = 0;
+    for (const target of ideal.values()) resizeGrowth += Math.max(0, target - 100);
+    assert(resizeGrowth > 400, 'fixture must produce a large virtual growth');
+
+    // The divergence ladder leg must see the SAME growth the resize applies.
+    // ff8cd7e3 capped VIRTUAL growth against the zero free balance here and
+    // falsely reported no drift, so a stale ladder never converged.
+    const drift = checkAndUpdateGridIfNeeded(manager);
+    assert.strictEqual(drift.buyUpdated, true,
+        'tight free balance must not hide a large virtual re-ladder from divergence');
+
+    console.log('✓ SIZE-UPDATE-008 passed');
+}
+
 async function main() {
     await testHelperSemantics();
     await testResizeEmissionGate();
@@ -490,6 +545,7 @@ async function main() {
     await testVirtualSlotsReladderWithoutGate();
     await testCommitInvisibleVirtualDeltaIsNotAWorkingChange();
     await testNoOpBoundaryOverrideIsNotAWorkingChange();
+    await testVirtualGrowthIsNotBudgetCappedInLadderDrift();
     console.log('\nAll size-update min-change tests passed.');
 }
 
