@@ -36,6 +36,7 @@ import * as math from './order/utils/math.js';
 const { validateOrderSize, findCrossedOrder, sameGridLevel, isEvacuationRotationAllowed, isEvacuationSizeStillValid, getSellStartIdx, getPrecisionByOrderType, isSlotIndexInGapBand, getAssetFeesSafe, blockchainToFloat, floatToBlockchainInt, quantizeFloat } = math;
 import { parseSlotIndex } from './order/utils/slot.js';
 import { findCounterDebtKeyByStamp } from './order/utils/counter_debt.js';
+import * as fundRegistry from './fund_registry.js';
 import type { PlacementLease } from './order/placement_lock.js';
 import { takePlanLease } from './order/placement_lock.js';
 
@@ -1994,9 +1995,30 @@ function validateOperationFunds(bot: BotLike, operations: JsonObj[], assetA: Ass
         }
     }
 
+    // The snapshot's chainFree* values are account-wide. Operations are this
+    // bot's own, so the last pre-broadcast gate must use the same per-bot scope
+    // as sizing: the configured allocation when present, otherwise the account
+    // free balance scaled by the single fallback-aware share resolver.
+    const shares = fundRegistry.getBotSideSharesSync({
+        preferredAccount: bot.config?.preferredAccount ?? null,
+        account: typeof bot.account === 'string' ? bot.account : null,
+        botKey: bot.config?.botKey ?? null,
+        assetA: bot.config?.assetA ?? null,
+        assetB: bot.config?.assetB ?? null
+    });
+    const allocated = bot.manager?.funds?.allocated;
+    const allocatedSell = allocated ? Number(allocated.sell) : NaN;
+    const allocatedBuy = allocated ? Number(allocated.buy) : NaN;
+    // `allocated` is a budget on the account TOTAL, not on free cash. Clamp it
+    // to the share-scaled free balance so a batch cannot be authorized against
+    // funds that are still locked in live orders. An explicit zero stays zero.
+    const sellFree = (snap.chainFreeSell || 0) * shares.sell;
+    const buyFree = (snap.chainFreeBuy || 0) * shares.buy;
+    const sellAvailable = Number.isFinite(allocatedSell) ? Math.min(allocatedSell, sellFree) : sellFree;
+    const buyAvailable = Number.isFinite(allocatedBuy) ? Math.min(allocatedBuy, buyFree) : buyFree;
     const availableFunds: Record<string, number> = {
-        [assetKeyA]: quantizeFloat(snap.chainFreeSell || 0, assetA.precision),
-        [assetKeyB]: quantizeFloat(snap.chainFreeBuy || 0, assetB.precision)
+        [assetKeyA]: quantizeFloat(sellAvailable, assetA.precision),
+        [assetKeyB]: quantizeFloat(buyAvailable, assetB.precision)
     };
 
     const fundViolations: JsonObj[] = [];
@@ -7866,7 +7888,7 @@ async function processBatchResults(bot: BotLike, result: JsonObj, opContexts: Op
 export { isSpreadCorrectionBypassAllowed, isLastFillGuardBlocked, resolveOnGridPivot, warnCrossingCreate, checkGridPriceInvariant, recordRestampBuyAboveAnchor, collectGapBandPlacementShadowSlots, deriveRotationPrice, refreshLastFillPivotFromQueue, runFinalPivotGate, buildOutsideInPairGroupsForOrders, buildOutsideInPairGroupsForCreateEntries, markMissingCreateResultsAsStructuralBlocker, formatUnmatchedChainOrderForLog, recordPendingBroadcast, clearPendingBroadcasts, popPushedWorkingGrid, findChainOrderForSlot, reconcileAfterUncertainBroadcast, executeWithRetryOnUncertain, executeChunkedWithRetryOnUncertain, formatPartialBroadcastSummary, buildActionsFromPlan, buildCowResultFromPlan, applyRotationTransitionsToWorkingGrid, updateOrdersOnChainBatchCOW, processBatchResults, adoptPlacedBatchFromChain, resolveRefillBoundaryHold, toRefillSlotIdSet, trackBoundaryHold };
 // Exported for regression tests (issue #23 sibling): the uncertain-broadcast
 // discard path must never drop a placement silently when master lost the slot.
-export { restoreDiscardedCreates };
+export { restoreDiscardedCreates, validateOperationFunds };
 
 
 export default {

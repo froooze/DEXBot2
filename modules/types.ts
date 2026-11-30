@@ -697,6 +697,12 @@ export interface CounterDebtEntry {
    * stale and must not block cap eviction.
    */
   selectedPlanSeq?: number;
+  /** Wall-clock time of the latest plan stamp; the age backstop uses this,
+   *  not the fill's creation time. */
+  selectedAt?: number;
+  /** Chain price of the originating fill, when the writer supplied one. Used
+   *  to keep distinct same-block fills from collapsing onto one debt. */
+  price?: number;
   /**
    * Other fill identities proven to be the SAME trade (open-orders degraded key
    * vs. history-writer chain key). The Map key stays stable so a stamp already
@@ -1039,6 +1045,7 @@ export interface AccountOrdersLike {
   backupSnapshot?(reason?: string): Promise<string | null>;
   loadProcessedFills(options?: boolean | { forceReload?: boolean; minTimestamp?: number | null }): Map<string, number>;
   updateProcessedFillsBatch(fills: Map<string, number>): Promise<unknown>;
+  deleteProcessedFills?(fillKeys: string[]): Promise<unknown>;
   cleanOldProcessedFills(olderThanMs?: number): Promise<unknown>;
   getAssetBalances?(forceReload?: boolean): unknown;
 }

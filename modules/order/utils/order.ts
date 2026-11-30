@@ -603,6 +603,13 @@ function attributeUnmatchedFillToGrid(
         blockNum?: number;
         block_num?: number;
         historyId?: string;
+        /**
+         * False when the fill was seen but no credit was booked (orphan
+         * accounting `error`/`missing_key`). The pivot/crawl still arm, but a
+         * counter obligation must not — a later sync may book the same trade
+         * and mint the real debt.
+         */
+        bookCounterDebt?: boolean;
     }
 ): boolean {
     const mgr = manager as OrderManagerLike & {
@@ -707,15 +714,19 @@ function attributeUnmatchedFillToGrid(
     // same debt as processFillsOnly. The full chain identity (order id + block
     // + history id) is threaded from both call sites so a fill seen by both
     // writers dedupes to ONE debt instead of falling back to a slot-based key.
-    recordCounterDebt(mgr, {
-        id: slotId ?? undefined,
-        type,
-        price,
-        orderId: chainOrderId as string | undefined,
-        blockNum: input.blockNum ?? input.block_num,
-        historyId: input.historyId,
-        isPartial: input.isPartial
-    });
+    // A fill whose proceeds never booked owes nothing; a later booked delivery
+    // (or the open-orders sync) will mint the obligation.
+    if (input.bookCounterDebt !== false) {
+        recordCounterDebt(mgr, {
+            id: slotId ?? undefined,
+            type,
+            price,
+            orderId: chainOrderId as string | undefined,
+            blockNum: input.blockNum ?? input.block_num,
+            historyId: input.historyId,
+            isPartial: input.isPartial
+        });
+    }
 
     mgr.logger?.log?.(
         `[SYNC] Fill for order ${chainOrderId ?? 'unknown'} attributed to ${slotId} via ${identity} ` +

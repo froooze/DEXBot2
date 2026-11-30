@@ -947,6 +947,31 @@ class AccountOrders {
   }
 
   /**
+   * Remove fill keys whose credit was rolled back after their write had
+   * already started. Without this, a discarded key that an in-flight batch
+   * managed to persist would survive a restart with no credit behind it and
+   * `loadProcessedFills` would refuse every retry.
+   */
+  async deleteProcessedFills(fillKeys: string[]) {
+    if (!Array.isArray(fillKeys) || fillKeys.length === 0) return;
+    await this._persistenceLock.acquire(async () => {
+      this._reload();
+      const fills = this.data.processedFills;
+      if (!fills) return;
+      let changed = false;
+      for (const fillKey of fillKeys) {
+        if (fillKey && Object.prototype.hasOwnProperty.call(fills, fillKey)) {
+          delete fills[fillKey];
+          changed = true;
+        }
+      }
+      if (!changed) return;
+      this.data.lastUpdated = nowIso();
+      this._persist();
+    });
+  }
+
+  /**
    * Clean up old processed fill records (remove entries older than specified age).
    * Prevents processedFills from growing unbounded over time.
    * @param {number} olderThanMs - Remove fills processed more than this many milliseconds ago

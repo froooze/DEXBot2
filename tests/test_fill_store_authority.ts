@@ -390,6 +390,104 @@ async function testRollbackUsesOneLock() {
     check('all adjustments reversed', [mgr.accountTotals.sell, mgr.accountTotals.buy], [999, 100000 + 2.5]);
 }
 
+async function testDiscardDuringSuccessfulInFlightBatchCompensates() {
+    console.log('\n[13] A discard during an in-flight batch that succeeds removes the key again');
+    const { ProcessedFillStore } = require('../modules/order/processed_fill_store');
+    const store = new ProcessedFillStore({ batchMs: 100000, warn: () => {} });
+    let releaseWrite: ((value: void | PromiseLike<void>) => void) | null = null;
+    const gate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    const persisted: string[] = [];
+    const deleted: string[] = [];
+    store.configure({ accountOrders: {
+        updateProcessedFillsBatch: async (batch: Map<string, number>) => {
+            await gate;
+            persisted.push(...batch.keys());
+        },
+        deleteProcessedFills: async (keys: string[]) => { deleted.push(...keys); },
+        loadProcessedFills: () => new Map(),
+    } });
+    await store.persist('abandoned-success', 1000, { mode: 'manual' });
+    const flush = store.flush('batch-size');
+    await Promise.resolve(); await Promise.resolve();
+    store.discard('abandoned-success');
+    releaseWrite!();
+    await flush;
+    check('the write cannot be cancelled mid-flight', persisted, ['abandoned-success']);
+    check('the discarded key is removed from disk', deleted, ['abandoned-success']);
+    check('the key stays abandoned for later retries', store._abandonedKeys.has('abandoned-success'), true);
+    stopTimers(store);
+}
+
+async function testCompensatingDeleteFailureFailsClosed() {
+    console.log("\n[14] A failed compensating delete keeps the key's durability failure visible");
+    const { ProcessedFillStore } = require('../modules/order/processed_fill_store');
+    const store = new ProcessedFillStore({ batchMs: 100000, warn: () => {} });
+    let releaseWrite: ((value: void | PromiseLike<void>) => void) | null = null;
+    const gate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    let deletions = 0;
+    let allowDelete = false;
+    store.configure({ accountOrders: {
+        updateProcessedFillsBatch: async () => { await gate; },
+        deleteProcessedFills: async () => { deletions += 1; if (!allowDelete) throw new Error('injected delete failure'); },
+        loadProcessedFills: () => new Map(),
+    } });
+    await store.persist('abandoned-delete-fails', 1000, { mode: 'manual' });
+    const flush = store.flush('batch-size');
+    await Promise.resolve(); await Promise.resolve();
+    store.discard('abandoned-delete-fails');
+    releaseWrite!();
+    await flush;
+    let threw = false;
+    try { await store.flush('verify', { throwOnError: true }); } catch { threw = true; }
+    check('compensation failure is reported to a durability caller', threw, true);
+    allowDelete = true;
+    await store.flush('retry');
+    let retryThrew = false;
+    try { await store.flush('verify', { throwOnError: true }); } catch { retryThrew = true; }
+    check('a successful retry clears the failure', retryThrew, false);
+    check('compensation was retried', deletions >= 2, true);
+    stopTimers(store);
+}
+
+async function testCompensationScopeAndRebooking() {
+    console.log('\n[15] A pending compensation is scoped and superseded by a re-booking');
+    const { ProcessedFillStore } = require('../modules/order/processed_fill_store');
+    const store = new ProcessedFillStore({ batchMs: 100000, warn: () => {} });
+    let releaseWrite: ((value: void | PromiseLike<void>) => void) | null = null;
+    const gate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    let failDelete = true;
+    const disk = new Map<string, number>();
+    store.configure({ accountOrders: {
+        updateProcessedFillsBatch: async (batch: Map<string, number>) => {
+            await gate;
+            for (const [k, v] of batch) disk.set(k, v);
+        },
+        deleteProcessedFills: async (keys: string[]) => {
+            if (failDelete) throw new Error('injected delete failure');
+            for (const k of keys) disk.delete(k);
+        },
+        loadProcessedFills: () => new Map(disk),
+    } });
+    await store.persist('poison', 1000, { mode: 'manual' });
+    const flush = store.flush('batch-size');
+    await Promise.resolve(); await Promise.resolve();
+    store.discard('poison');
+    releaseWrite!();
+    await flush;
+
+    await store.persist('unrelated', 1001, { mode: 'manual' });
+    let unrelatedThrew = false;
+    try { await store.flushKeys(['unrelated'], 'scoped', { throwOnError: true }); } catch { unrelatedThrew = true; }
+    check('an unrelated key is not condemned by the poison key', unrelatedThrew, false);
+
+    failDelete = false;
+    await store.persist('poison', 1002, { mode: 'manual' }); // re-booked with a new credit
+    await store.flush('rebooked');
+    await store._retryCompensatingDeletes();
+    check('a re-booking supersedes the old compensation', disk.has('poison'), true);
+    stopTimers(store);
+}
+
 async function run() {
     console.log('Processed-fill store authority tests');
     await testClaimBeforeCredit();
@@ -402,6 +500,9 @@ async function run() {
     await testConcurrentFlushFailureIsObservable();
     await testUnrelatedFailureDoesNotRollbackSuccessfulKey();
     await testDiscardCancelsInFlightBatch();
+    await testDiscardDuringSuccessfulInFlightBatchCompensates();
+    await testCompensatingDeleteFailureFailsClosed();
+    await testCompensationScopeAndRebooking();
     await testFlushKeysChecksItsOwnKeyWithoutWriter();
     await testRollbackUsesOneLock();
     await testSplitTrackerMaps();

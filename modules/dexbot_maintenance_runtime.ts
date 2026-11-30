@@ -2248,15 +2248,22 @@ function setupBlockchainFetchInterval(bot: BotLike) {
     // Use the per-instance override if set (e.g., from fund registry shared-account detection)
     if (typeof bot._blockchainFetchIntervalMin === 'number' && Number.isFinite(bot._blockchainFetchIntervalMin) && bot._blockchainFetchIntervalMin > 0) {
         intervalMin = bot._blockchainFetchIntervalMin;
-    } else if (bot.config?.preferredAccount) {
-        // Fallback: check fund registry for shared accounts
-        try {
-            if (fundRegistry.isSharedAccount(bot.config.preferredAccount)) {
-                intervalMin = TIMING.SHARED_ACCOUNT_FETCH_INTERVAL_MIN;
-                bot._blockchainFetchIntervalMin = intervalMin;
+    } else {
+        // Same resolver as every other fund path: startup can wire the account
+        // directly onto bot.account without a config preferredAccount. Keying
+        // off config alone skipped the shared-account poll cadence entirely.
+        const wiredAccount = bot.account;
+        const account = bot.config?.preferredAccount
+            || (typeof wiredAccount === 'string' && wiredAccount ? wiredAccount : undefined);
+        if (account) {
+            try {
+                if (fundRegistry.isSharedAccount(account)) {
+                    intervalMin = TIMING.SHARED_ACCOUNT_FETCH_INTERVAL_MIN;
+                    bot._blockchainFetchIntervalMin = intervalMin;
+                }
+            } catch (_err) {
+                bot?._warn?.(`Registry unavailable for shared-account interval check: ${getErrorMessage(_err)}`);
             }
-        } catch (_err) {
-            bot?._warn?.(`Registry unavailable for shared-account interval check: ${getErrorMessage(_err)}`);
         }
     }
 

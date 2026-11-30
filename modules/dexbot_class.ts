@@ -2384,7 +2384,16 @@ class DEXBot implements BotLike {
                         if (this._incomingFillQueue.length > 0) {
                             this._warn(`${this._incomingFillQueue.length} fills queued but not processed at shutdown`);
                         }
-                        await this._flushProcessedFillPersistence(label);
+                        try {
+                            await this._flushProcessedFillPersistence(label, { throwOnError: true });
+                        } catch (err) {
+                            // Never persist credited balances while a dedup key is
+                            // missing: on restart the fill would be credited again.
+                            this._warn(
+                                `Final processed-fill flush failed (${label}); skipping final grid snapshot: ${getErrorMessage(err)}`
+                            );
+                            return;
+                        }
                         if (this.manager && this.accountOrders && this.config?.botKey) {
                             try {
                                 await this.manager.persistGrid();

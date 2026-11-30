@@ -16,7 +16,7 @@ import { BitShares, onReconnect as registerReconnectHook } from './bitshares_cli
 import orderModule from './order/index.js';
 import { getErrorMessage } from './utils/errors.js';
 import type { BotLike, ManagedOrder } from './types.js';
-import { processSweepOrphanFill, processableDrainedFills, partialFillIndexes, fillOrderCounts, isResidualByFillSize } from './dexbot_fill_runtime.js';
+import { processSweepOrphanFill, processableDrainedFills, drainedBatchPartialIndexes, fillOrderCounts, isResidualByFillSize } from './dexbot_fill_runtime.js';
 import { restoreLastMarketFill } from './order/utils/system.js';
 import {
     ON_MISSING_GENESIS,
@@ -366,9 +366,7 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
                     const fills = bot._incomingFillQueue.splice(0);
                     const eligible = processableDrainedFills(fills, bot, null, 'bootstrap');
                     const eligibleFills = eligible.map((e) => e.fill);
-                    const partialInEligible = partialFillIndexes(eligibleFills);
-                    const partialIdx = new Set<number>();
-                    eligible.forEach((e, j) => { if (partialInEligible.has(j)) partialIdx.add(e.index); });
+                    const partialIdx = drainedBatchPartialIndexes(fills, bot, null, 'bootstrap');
                     const orderCounts = fillOrderCounts(eligibleFills);
                     const processedFillKeys = new Set<string>();
                     let requiresOpenOrdersSync = false;

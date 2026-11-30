@@ -125,11 +125,6 @@ function registryAccountKey(mgr: OrderManagerLike): string | null {
     return typeof mgr.account === 'string' && mgr.account ? mgr.account : null;
 }
 
-function allocationAsset(mgr: OrderManagerLike, side: 'buy' | 'sell'): string | undefined {
-    const raw = side === 'buy' ? mgr.config?.assetB : mgr.config?.assetA;
-    return raw ? String(raw) : undefined;
-}
-
 /**
  * Bot's proportional share of a side on a shared account (1 for a single bot).
  * Delegates to the single registry resolver; pass the account explicitly as
@@ -791,50 +786,43 @@ class Accountant {
         if (crossBotAccount && mgr.config?.botKey) {
             try {
                 const account = crossBotAccount;
-                const botName = mgr.config.botKey;
                 // isSharedAccount also falls back to active bots.json entries,
                 // so the guard is not lost when the registry is empty/stale.
                 if (fundRegistry.isSharedAccount(account)) {
                     const crossBotTolerance = Math.max(PERCENT_TOLERANCE * 3, 0.15);
-                    const buyAsset = allocationAsset(mgr, 'buy');
-                    const sellAsset = allocationAsset(mgr, 'sell');
-                    const totalBuyPct = fundRegistry.getTotalAllocatedPct(account, 'buy', buyAsset);
-                    const totalSellPct = fundRegistry.getTotalAllocatedPct(account, 'sell', sellAsset);
-                    const myBuyPct = fundRegistry.getBotAllocationPct(account, botName, 'buy', buyAsset);
-                    const mySellPct = fundRegistry.getBotAllocationPct(account, botName, 'sell', sellAsset);
-
-                    if (myBuyPct !== null && totalBuyPct > 0) {
-                        // Baseline must be the account-wide total (not the
-                        // mixed free+own-committed sum) before applying share.
-                        const proportionalBuy = (actualBuy ?? chainFreeBuy + chainBuy) * (myBuyPct / totalBuyPct);
-                        const committedBuy = mgr.funds?.committed?.chain?.buy || 0;
-                        const maxAllowedBuy = proportionalBuy * (1 + crossBotTolerance);
-                        if (committedBuy > maxAllowedBuy && proportionalBuy > precisionSlackBuy) {
-                            hasViolation = true;
-                            this._logThrottled(
-                                'fund-invariant-crossbot-buy',
-                                `[SHARED ACCOUNT] BUY over-allocation: committed=${Format.formatAmountByPrecision(committedBuy, buyPrecision)}, ` +
-                                `proportionalShare=${Format.formatAmountByPrecision(proportionalBuy, buyPrecision)} ` +
-                                `(myPct=${(myBuyPct * 100).toFixed(1)}%, totalPct=${(totalBuyPct * 100).toFixed(1)}%)`,
-                                'error'
-                            );
-                        }
+                    // Use the SAME fallback-aware share resolver as every other
+                    // fund path. Registry-only percentage lookups silently
+                    // disabled this bound on legacy (non-asset-scoped) entries
+                    // and on empty/partially populated registries — exactly the
+                    // staggered-startup windows where over-allocation happens.
+                    // Baseline is the account-wide total, not the mixed
+                    // free+own-committed sum.
+                    const proportionalBuy = (actualBuy ?? chainFreeBuy + chainBuy) * buyShare;
+                    const committedBuy = mgr.funds?.committed?.chain?.buy || 0;
+                    const maxAllowedBuy = proportionalBuy * (1 + crossBotTolerance);
+                    if (committedBuy > maxAllowedBuy && proportionalBuy > precisionSlackBuy) {
+                        hasViolation = true;
+                        this._logThrottled(
+                            'fund-invariant-crossbot-buy',
+                            `[SHARED ACCOUNT] BUY over-allocation: committed=${Format.formatAmountByPrecision(committedBuy, buyPrecision)}, ` +
+                            `proportionalShare=${Format.formatAmountByPrecision(proportionalBuy, buyPrecision)} ` +
+                            `(share=${(buyShare * 100).toFixed(1)}%)`,
+                            'error'
+                        );
                     }
 
-                    if (mySellPct !== null && totalSellPct > 0) {
-                        const proportionalSell = (actualSell ?? chainFreeSell + chainSell) * (mySellPct / totalSellPct);
-                        const committedSell = mgr.funds?.committed?.chain?.sell || 0;
-                        const maxAllowedSell = proportionalSell * (1 + crossBotTolerance);
-                        if (committedSell > maxAllowedSell && proportionalSell > precisionSlackSell) {
-                            hasViolation = true;
-                            this._logThrottled(
-                                'fund-invariant-crossbot-sell',
-                                `[SHARED ACCOUNT] SELL over-allocation: committed=${Format.formatAmountByPrecision(committedSell, sellPrecision)}, ` +
-                                `proportionalShare=${Format.formatAmountByPrecision(proportionalSell, sellPrecision)} ` +
-                                `(myPct=${(mySellPct * 100).toFixed(1)}%, totalPct=${(totalSellPct * 100).toFixed(1)}%)`,
-                                'error'
-                            );
-                        }
+                    const proportionalSell = (actualSell ?? chainFreeSell + chainSell) * sellShare;
+                    const committedSell = mgr.funds?.committed?.chain?.sell || 0;
+                    const maxAllowedSell = proportionalSell * (1 + crossBotTolerance);
+                    if (committedSell > maxAllowedSell && proportionalSell > precisionSlackSell) {
+                        hasViolation = true;
+                        this._logThrottled(
+                            'fund-invariant-crossbot-sell',
+                            `[SHARED ACCOUNT] SELL over-allocation: committed=${Format.formatAmountByPrecision(committedSell, sellPrecision)}, ` +
+                            `proportionalShare=${Format.formatAmountByPrecision(proportionalSell, sellPrecision)} ` +
+                            `(share=${(sellShare * 100).toFixed(1)}%)`,
+                            'error'
+                        );
                     }
                 }
             } catch (_err) {

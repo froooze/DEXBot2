@@ -12,7 +12,7 @@
  * confirmed through `clearCounterDebtsFromContexts` in the COW runtime.
  */
 
-import { ORDER_TYPES } from '../../constants.js';
+import { ORDER_TYPES, TIMING } from '../../constants.js';
 import { fillKeyOf } from '../fill_ledger.js';
 import { resolveGapSlots } from './math.js';
 import { parseSlotIndex } from './slot.js';
@@ -24,6 +24,14 @@ import type { OrderManagerLike, CounterDebtEntry } from '../../types.js';
 // O(debts x slots) scan. Eviction prefers deferred entries, then any
 // unselected entry; a debt selected into the current plan is never dropped.
 const MAX_COUNTER_DEBTS = 500;
+// Backstop for plans that stop running (empty grid / unrecoverable boundary):
+// without it every debt keeps selectedInCycle and the cap can overshoot without
+// bound. Use the pending-broadcast lifetime, not a guessed short window: a
+// CREATE can legitimately stay uncertain far longer than 60 seconds.
+const STALE_COUNTER_DEBT_MS = Math.max(
+    60_000,
+    Number(TIMING.PENDING_BROADCAST_TTL_MS) > 0 ? Number(TIMING.PENDING_BROADCAST_TTL_MS) : 1_800_000
+);
 
 // Diagnostics must never abort fill attribution: this helper is called from
 // the fill pipeline, where a throwing logger would lose the whole fill.
@@ -68,6 +76,28 @@ function chainKeysForTrade(debt: Map<string, CounterDebtEntry>, orderId: string,
     if (!orderId || !block) return [];
     const prefix = `${orderId}:${block}:`;
     return [...debt.keys()].filter((key) => key.startsWith(prefix));
+}
+
+/** Degraded keys end in `|<price>`; recover it for same-block disambiguation. */
+function priceFromDegradedKey(key: string): number | null {
+    const raw = key.slice(key.lastIndexOf('|') + 1);
+    if (!raw) return null;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Same-block fills of one order are distinct unless the prices agree. A small
+ * relative tolerance keeps the existing cross-writer merge when the two
+ * writers derive the price slightly differently; a missing price is no proof
+ * either way and preserves the legacy merge.
+ */
+function sameFillPrice(a: number | null | undefined, b: number | null | undefined): boolean {
+    if (a == null || b == null) return true;
+    // Relative tolerance only: an absolute floor would merge genuinely
+    // distinct micro-priced fills (a 5x gap at 1e-5 is still a different fill).
+    const scale = Math.max(Math.abs(a), Math.abs(b));
+    return Math.abs(a - b) <= Math.max(Number.EPSILON, scale * 1e-4);
 }
 
 /**
@@ -115,8 +145,22 @@ export function evictCounterDebtsBeyondCap(manager: OrderManagerLike): void {
                 if (!v.selectedInCycle) { victim = k; break; }
             }
         }
+        if (victim == null && debt.size > MAX_COUNTER_DEBTS + 1) {
+            // A single-entry overshoot is tolerated for a genuinely selected
+            // cycle (CQ-7). Beyond that, a stale STAMP (not a stale fill) may be
+            // evicted — but never one from the current plan, whose CREATE may
+            // still be broadcasting.
+            const now = Date.now();
+            const seqClock = manager as OrderManagerLike & { _counterPlanSeq?: number };
+            const currentSeq = Number(seqClock._counterPlanSeq) || 0;
+            for (const [k, v] of debt) {
+                if (currentSeq > 0 && (Number(v.selectedPlanSeq) || 0) === currentSeq
+                && now - (v.selectedAt ?? v.at ?? 0) <= STALE_COUNTER_DEBT_MS) continue;
+                if (now - (v.selectedAt ?? v.at ?? 0) > STALE_COUNTER_DEBT_MS) { victim = k; break; }
+            }
+        }
         if (victim == null) {
-            safeWarn(manager, `[COUNTER-DEBT] Ledger cap ${MAX_COUNTER_DEBTS} reached but every debt is selected in the current cycle; skipping eviction`);
+            safeWarn(manager, `[COUNTER-DEBT] Ledger cap ${MAX_COUNTER_DEBTS} reached but every debt is selected in the current cycle or recently stamped; skipping eviction`);
             break;
         }
         debt.delete(victim);
@@ -160,24 +204,33 @@ export function recordCounterDebt(manager: OrderManagerLike, fill: CounterFillIn
             } else {
                 // Look for the SAME TRADE under the open-orders degraded key
                 // (same order + block), not for any debt of this order. A
-                // degraded entry that already aliases another chain key of this
-                // trade is spent: a second fill in the SAME block is a distinct
+                // degraded entry that already aliases another key of this trade
+                // is spent: a second fill in the SAME block is a distinct
                 // obligation and must mint its own debt.
                 const chainPrefix = `${orderId}:${block}:`;
+                const degradedPrefix = `degraded|${orderId}|${block}|`;
                 const degraded = degradedKeysForTrade(debt, orderId, block).filter((k) => {
                     const aliases = debt.get(k)?.aliases;
-                    return !Array.isArray(aliases) || !aliases.some((a) => a.startsWith(chainPrefix));
+                    return !Array.isArray(aliases) || !aliases.some((a) =>
+                        a.startsWith(chainPrefix) || (a.startsWith(degradedPrefix) && a !== k));
                 });
                 const sameTradeChain = chainKeysForTrade(debt, orderId, block);
-                if (degraded.length > 0 && sameTradeChain.length === 0) {
+                // With several unclaimed degraded entries they are distinct
+                // fills. Upgrade only the one whose price matches this chain
+                // writer; if there is no such proof, mint a separate chain
+                // obligation (a duplicate is conservative, a deleted debt is
+                // a lost counter).
+                let degradedMatch = degraded.length === 1 ? degraded[0] : undefined;
+                if (fill.price != null && degraded.length > 0) {
+                    degradedMatch = degraded.find((k) => sameFillPrice(priceFromDegradedKey(k), fill.price));
+                }
+                if (degradedMatch && sameTradeChain.length === 0) {
                     // Keep the degraded Map key: a plan may already have stamped
-                    // it into a CREATE. Alias the chain key (and any other
-                    // degraded spellings of this trade) so either stamp settles
-                    // this one debt instead of minting a second counter.
-                    key = degraded[0];
+                    // it into a CREATE. Alias the chain key so either stamp
+                    // settles this one debt.
+                    key = degradedMatch;
                     prior = debt.get(key);
-                    for (const extra of degraded) addDebtAlias(prior, extra === key ? chainKey : extra);
-                    for (const extra of degraded.slice(1)) debt.delete(extra);
+                    addDebtAlias(prior, chainKey);
                 } else {
                     key = chainKey;
                 }
@@ -190,13 +243,17 @@ export function recordCounterDebt(manager: OrderManagerLike, fill: CounterFillIn
             key = `degraded|${orderId}|${block}|${String(fill.price ?? '')}`;
             prior = debt.get(key);
             if (!prior) {
-                // Two writers key the same trade differently. Join on order +
-                // block (the only identity they share); a DIFFERENT block is a
-                // different fill of the same order and still owes its counter.
-                const degraded = degradedKeysForTrade(debt, orderId, block);
-                const sameTradeChain = chainKeysForTrade(debt, orderId, block);
-                if (sameTradeChain.length > 0 || degraded.length > 0) {
-                    addDebtAlias(debt.get(sameTradeChain[0] ?? degraded[0]), key);
+                // Two writers key the same trade differently. Join ONLY onto a
+                // chain-keyed debt of this order + block: that is the cross-writer
+                // case where both spellings prove one trade. A degraded spelling
+                // with a block is NOT proof that two different prices are one
+                // fill, so never merge onto another degraded debt — that would
+                // silently drop the second fill's counter.
+                const sameTradeChain = chainKeysForTrade(debt, orderId, block).filter(
+                    (k) => sameFillPrice(debt.get(k)?.price, fill.price)
+                );
+                if (sameTradeChain.length > 0) {
+                    addDebtAlias(debt.get(sameTradeChain[0]), key);
                     return false;
                 }
             }
@@ -216,6 +273,11 @@ export function recordCounterDebt(manager: OrderManagerLike, fill: CounterFillIn
             lastDeferReason: prior?.lastDeferReason,
             selectedInCycle: prior?.selectedInCycle,
             selectedPlanSeq: prior?.selectedPlanSeq,
+            selectedAt: prior?.selectedAt,
+            // The first authoritative price must survive a re-delivery whose
+            // derived price differs; otherwise a later writer cannot tell two
+            // same-block fills apart and mints a duplicate debt.
+            price: prior?.price ?? fill.price,
             aliases: prior?.aliases
         };
         debt.set(key, entry);

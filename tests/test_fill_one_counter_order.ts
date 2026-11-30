@@ -18,9 +18,9 @@ const StrategyEngine = require('../modules/order/strategy').default;
 const { fillKeyOf } = require('../modules/order/fill_ledger');
 const { adoptPlacedBatchFromChain } = require('../modules/dexbot_cow_runtime');
 const { processFillsWithBootstrapMode } = require('../modules/dexbot_fill_runtime');
-const { recordCounterDebt, findCounterDebtKeyByStamp } = require('../modules/order/utils/counter_debt');
+const { recordCounterDebt, findCounterDebtKeyByStamp, evictCounterDebtsBeyondCap } = require('../modules/order/utils/counter_debt');
 const { attributeUnmatchedFillToGrid } = require('../modules/order/utils/order');
-const { drainedBatchPartialIndexes } = require('../modules/dexbot_fill_runtime');
+const { drainedBatchPartialIndexes, parkFillsForTotalsRetry } = require('../modules/dexbot_fill_runtime');
 const SyncEngine = require('../modules/order/sync_engine').default;
 
 let passed = 0;
@@ -958,6 +958,142 @@ async function main() {
             block_num: 2050, historyId: 'h-48', price: 1345.73,
         })), true, 'the chain fill is a distinct obligation');
         assert.strictEqual(mgr._counterDebt.size, 3);
+    });
+
+    await run('Q-40 the cap evicts a stale selected debt when plans stop running', () => {
+        const mgr = makeManager();
+        for (let i = 0; i < 501; i++) {
+            recordCounterDebt(mgr, fullFill(1000 + i, { id: `slot-${i % 60}` }));
+        }
+        assert.ok(mgr._counterDebt.size <= 500, 'normal eviction still applies');
+        mgr._counterPlanSeq = 10;
+        for (const entry of mgr._counterDebt.values()) {
+            (entry as any).selectedInCycle = true;
+            (entry as any).selectedPlanSeq = 9;
+            (entry as any).at = Date.now();
+            (entry as any).selectedAt = Date.now();
+        }
+        const oldestKey = mgr._counterDebt.keys().next().value as string;
+        (mgr._counterDebt.get(oldestKey) as any).selectedAt = Date.now() - (30 * 60 * 1000) - 1;
+        // Normal eviction already trimmed the ledger to exactly 500. A single
+        // all-selected overshoot is tolerated; two more put it past the
+        // backstop threshold so the stale stamp becomes evictable.
+        for (const suffix of ['extra-a', 'extra-b']) {
+            mgr._counterDebt.set(suffix, { ...mgr._counterDebt.get(oldestKey), fillKey: suffix, selectedInCycle: true });
+        }
+        evictCounterDebtsBeyondCap(mgr);
+        assert.strictEqual(mgr._counterDebt.has(oldestKey), false,
+            'a minute-old stamp cannot still be broadcasting, so the stale debt must be evictable');
+        assert.ok(mgr._counterDebt.size <= 501);
+    });
+
+    await run('Q-39 an unbooked orphan does not mint a counter obligation', () => {
+        const mgr = makeManager();
+        (mgr.orders.get('slot-30') as any).orderId = '1.7.1234';
+        const input = {
+            orderId: '1.7.1234',
+            paysAssetId: mgr.assets.assetA.id, paysAmountRaw: 1_000_000,
+            receivesAssetId: mgr.assets.assetB.id, receivesAmountRaw: 2_000_000,
+        };
+        attributeUnmatchedFillToGrid(mgr, { ...input, bookCounterDebt: false });
+        assert.strictEqual(mgr._counterDebt.size, 0,
+            'an error/missing-key orphan has no booked credit, so it owes no counter');
+        attributeUnmatchedFillToGrid(mgr, input);
+        assert.strictEqual(mgr._counterDebt.size, 1,
+            'control: a booked attribution still mints one obligation');
+    });
+
+    await run('Q-38 a totals-deferred fill survives park overflow', () => {
+        const { NATIVE_CLIENT } = require('../modules/constants');
+        const cap = Number(NATIVE_CLIENT.SUBSCRIPTIONS.MAX_INCOMING_FILL_QUEUE) || 1000;
+        const logs: string[] = [];
+        const bot: any = {
+            _fillTotalsParkedFills: Array.from({ length: cap }, (_, i) => ({ id: `old-${i}`, op: [4, { order_id: `1.7.${i}` }] })),
+            _fillTotalsRetryTimer: {}, // suppress the retry timer; this test only checks the cap
+            _fillTotalsRetryAttempt: 0,
+            manager: { logger: { log: (msg: string) => logs.push(String(msg)) } },
+        };
+        const fresh = { id: 'fresh', op: [4, { order_id: '1.7.9999' }] };
+        parkFillsForTotalsRetry(bot, null, [fresh], { preserveOnOverflow: true });
+        assert.strictEqual(bot._fillTotalsParkedFills.includes(fresh), true,
+            'a fill with no credit and a released key must not be dropped at cap overflow');
+        assert.strictEqual(bot._fillTotalsParkedFills.length, cap + 1);
+        assert.ok(logs.some((m) => m.includes('keeping 1 unattributed fill')));
+    });
+
+    await run('Q-37 two degraded same-block fills keep two obligations', () => {
+        const mgr = makeManager();
+        const base = { historyId: undefined, block_num: 2050, orderId: '1.7.1049' };
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(49, { ...base, price: 100 })), true);
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(49, {
+            ...base, price: 101, id: 'slot-50',
+        })), true, 'different prices in the same block are distinct fills even without history ids');
+        assert.strictEqual(mgr._counterDebt.size, 2,
+            'joining onto another degraded debt would silently lose the second counter');
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(49, {
+            ...base, price: 100, historyId: 'h-49a',
+        })), false, 'the chain spelling upgrades only the matching degraded debt');
+        assert.strictEqual(mgr._counterDebt.size, 2,
+            'the upgrade must not delete the other fill\'s debt');
+        assert.ok(findCounterDebtKeyByStamp(mgr._counterDebt, '1.7.1049:2050:h-49a'));
+        assert.ok(findCounterDebtKeyByStamp(mgr._counterDebt, 'degraded|1.7.1049|2050|101'));
+    });
+
+    await run('Q-41 a chain writer cannot claim a differently priced degraded debt', () => {
+        const mgr = makeManager();
+        const base = { historyId: undefined, block_num: 2051, orderId: '1.7.1050' };
+        recordCounterDebt(mgr, fullFill(60, { ...base, price: 100 }));
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(60, {
+            ...base, price: 101, historyId: 'h-60',
+        })), true, 'one degraded candidate is not proof that a different-priced fill is the same trade');
+        assert.strictEqual(mgr._counterDebt.size, 2);
+    });
+
+    await run('Q-42 a degraded writer cannot claim a differently priced chain debt', () => {
+        const mgr = makeManager();
+        const base = { block_num: 2052, orderId: '1.7.1051', historyId: 'h-61', price: 100 };
+        recordCounterDebt(mgr, fullFill(61, base));
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(61, {
+            ...base, historyId: undefined, price: 101,
+        })), true, 'chain-first ordering must also keep distinct same-block fills');
+        assert.strictEqual(mgr._counterDebt.size, 2);
+    });
+
+    await run('Q-45 a current-plan stamp older than the broadcast TTL is evictable', () => {
+        const mgr = makeManager();
+        mgr._counterPlanSeq = 1;
+        for (let i = 0; i < 502; i++) {
+            mgr._counterDebt.set(`stale-${i}`, {
+                fillKey: `stale-${i}`, fillSide: ORDER_TYPES.SELL, fillSlotId: 'slot-30',
+                counterSide: ORDER_TYPES.BUY, counterSlotId: 'slot-8',
+                at: Date.now(), attempts: 0, selectedInCycle: true,
+                selectedPlanSeq: 1, selectedAt: Date.now() - (31 * 60 * 1000),
+            } as any);
+        }
+        evictCounterDebtsBeyondCap(mgr);
+        assert.ok(mgr._counterDebt.size <= 501,
+            'a stopped plan cannot keep a two-hour-old stamp alive forever');
+    });
+
+    await run('Q-43 micro-priced same-block fills stay distinct', () => {
+        const mgr = makeManager();
+        const base = { historyId: undefined, block_num: 2060, orderId: '1.7.1060' };
+        recordCounterDebt(mgr, fullFill(70, { ...base, price: 0.00001 }));
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(70, {
+            ...base, price: 0.00005, id: 'slot-71',
+        })), true, 'a relative tolerance must not merge a 5x gap at micro prices');
+        assert.strictEqual(mgr._counterDebt.size, 2);
+    });
+
+    await run('Q-44 a re-delivery preserves the authoritative price', () => {
+        const mgr = makeManager();
+        const base = { historyId: 'h-72', block_num: 2061, orderId: '1.7.1061', price: 100 };
+        recordCounterDebt(mgr, fullFill(72, base));
+        recordCounterDebt(mgr, fullFill(72, { ...base, price: 101 }));
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(72, {
+            ...base, historyId: undefined, price: 100,
+        })), false, 'the degraded observer of the original trade still joins its debt');
+        assert.strictEqual(mgr._counterDebt.size, 1);
     });
 
     await run('Q-31 cancel and skip decisions are single-sourced across the batch', () => {

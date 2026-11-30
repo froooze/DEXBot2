@@ -205,6 +205,13 @@ interface SweepOrphanFillOptions {
     isPartial?: boolean;
     /** Used to park an adoption-deferred fill for a bounded post-sync retry. */
     chainOrders?: ChainOrdersLike;
+    /**
+     * Cycle-scoped set of booked fill keys that need durability proof. The
+     * live drain flushes this set explicitly; an orphan credit must register
+     * here or its key stays only in memory (no timer is scheduled for MANUAL
+     * writes) and a crash double-credits it on replay.
+     */
+    bookedFillKeys?: Set<string>;
 }
 
 /**
@@ -365,6 +372,12 @@ async function processSweepOrphanFill(bot: BotLike, fill: unknown, fillOp: FillO
     if (accountingResult.status === 'duplicate') {
         return false;
     }
+    // A credited key needs durability proof from this cycle. Bootstrap and
+    // post-reset flush the whole store; the live drain only flushes the keys
+    // handed to it, so register the orphan key here as well.
+    if (accountingResult.status === 'applied' && orphanFillKey) {
+        opts.bookedFillKeys?.add(orphanFillKey);
+    }
     (opts.logger ?? bot.manager.logger).log?.(
         `[${opts.label}] Processing funds for unknown order ${fillOp.order_id} (not in grid but crediting proceeds)`,
         'warn'
@@ -387,6 +400,11 @@ async function processSweepOrphanFill(bot: BotLike, fill: unknown, fillOp: FillO
             blockNum: chainFill?.block_num ?? chainFill?.blockNum,
             historyId: chainFill?.id,
             isPartial: opts.isPartial,
+            // Pivot/crawl evidence survives a failed booking (the trade really
+            // happened), but a counter obligation must not: nothing was booked
+            // and the open-orders sync may book the same trade and mint its own
+            // debt, which would force an extra counter order.
+            bookCounterDebt: accountingResult.status === 'applied',
         });
     } catch { /* attribution is best-effort: never block the credit */ }
     return accountingResult.status === 'missing_key';
@@ -468,6 +486,10 @@ async function cancelResidualOrders(bot: BotLike, residualCancels: Array<{ order
  */
 async function flushProcessedFillPersistence(bot: BotLike, reason: string = 'manual', options: Record<string, unknown> = {}) {
     bot._processedFillStore.setShuttingDown(bot._shuttingDown);
+    // Bootstrap/post-reset callers rely on the best-effort default. The
+    // shutdown caller asks for throwOnError explicitly so a failed write cannot
+    // be followed by a grid snapshot that makes the credit durable without its
+    // dedup key.
     await bot._processedFillStore.flush(reason, options);
 }
 
@@ -1040,9 +1062,7 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
     // skipped artifacts/replays must not decide another fill's verdict.
     const eligible = processableDrainedFills(fills, bot, chainOrders, 'bootstrap');
     const eligibleFills = eligible.map((e) => e.fill);
-    const partialInEligible = partialFillIndexes(eligibleFills);
-    const partialIdx = new Set<number>();
-    eligible.forEach((e, j) => { if (partialInEligible.has(j)) partialIdx.add(e.index); });
+    const partialIdx = drainedBatchPartialIndexes(fills, bot, chainOrders, 'bootstrap');
     const orderCounts = fillOrderCounts(eligibleFills);
     const validFills: QueuedFill[] = [];
     const processedFillKeys = new Set<string>();
@@ -1457,7 +1477,7 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
         );
     }
 
-    let pendingFillKeysForCurrentCycle = new Set();
+    let pendingFillKeysForCurrentCycle = new Set<string>();
     // Set when this run parked totals-deferred fills: the retry-attempt
     // backoff counter only resets on runs with no deferrals.
     let parkedTotalsRetryThisRun = false;
@@ -1512,14 +1532,11 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
                 // even after earlier fills awaited RPCs.
                 const decisions = classifyDrainedFills(allFills, bot, chainOrders, 'live');
                 const decisionByIndex = new Map(decisions.map((d) => [d.index, d]));
-                const processable = decisions.filter((d) => d.processable);
-                const partialInProcessable = partialFillIndexes(processable.map((d) => d.fill));
-                const partialIdx = new Set<number>();
-                processable.forEach((d, j) => { if (partialInProcessable.has(j)) partialIdx.add(d.index); });
+                const partialIdx = drainedBatchPartialIndexes(allFills, bot, chainOrders, 'live');
 
                 const validFills: QueuedFill[] = [];
                 const processedFillKeys = new Set<string>();
-                pendingFillKeysForCurrentCycle = new Set();
+                pendingFillKeysForCurrentCycle = new Set<string>();
                 let requiresOpenOrdersSync = false;
 
                 for (let i = 0; i < allFills.length; i++) {
@@ -1556,6 +1573,7 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
                                 context: 'ORPHAN-FILL',
                                 label: 'ORPHAN-FILL',
                                 chainOrders,
+                                bookedFillKeys: pendingFillKeysForCurrentCycle,
                                 replayMessage: (op: FillOpLike) => `[ORPHAN-FILL] Replay detected for ${op.order_id}; skipping duplicate credit`,
                                 // Preserve a residual verdict stamped by an
                                 // earlier drain (e.g. a totals-parked retry):
@@ -1768,7 +1786,12 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
 
                     if (deferredRefills.length > 0) {
                         parkedTotalsRetryThisRun = true;
-                        parkFillsForTotalsRetry(bot, chainOrders, deferredRefills);
+                        // These fills were never credited, their dedupe keys were
+                        // deliberately released, and they were already spliced out
+                        // of the live queue. Dropping one at cap overflow loses its
+                        // proceeds and counter permanently — the same state the
+                        // adoption-deferred park protects.
+                        parkFillsForTotalsRetry(bot, chainOrders, deferredRefills, { preserveOnOverflow: true });
                     }
 
                     if (ordersNeedingCorrection.length > 0) {
@@ -1828,12 +1851,39 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
                         // same-order fills (already credited in Phase 3 accounting)
                         // would be re-credited on crash recovery.
                         for (const fillKey of pendingFillKeysForCurrentCycle) batchFillKeys.add(fillKey);
-                        await bot._flushProcessedFillPersistenceForKeys(batchFillKeys, 'fill-batch-committed');
+                        // Ask for durability proof of THIS cycle's keys. A failure
+                        // is an error, not a silent warning; the store keeps the
+                        // keys queued on its retry timer. Do not abort post-fill
+                        // maintenance over a transient disk error: the only final
+                        // grid snapshot is guarded by the shutdown flush.
+                        try {
+                            await bot._flushProcessedFillPersistenceForKeys(batchFillKeys, 'fill-batch-committed', { throwOnError: true });
+                        } catch (err) {
+                            bot.manager.logger.log(
+                                `[FILL-DEDUP] ERROR: ${batchFillKeys.size} processed-fill record(s) are not durable yet; ` +
+                                `retry scheduled: ${getErrorMessage(err)}`, 'error'
+                            );
+                        }
                     } else {
                         bot.manager.logger.log(
                             '[FILL-DEDUP] Fill cycle aborted; fill key persistence guarded under abort path.',
                             'warn'
                         );
+                        // Keys whose credit survived the abort still need a
+                        // durability proof; keys whose credit rolled back were
+                        // discarded from the store and are skipped by flushKeys.
+                        if (pendingFillKeysForCurrentCycle.size > 0) {
+                            try {
+                                await bot._flushProcessedFillPersistenceForKeys(
+                                    pendingFillKeysForCurrentCycle, 'fill-cycle-aborted', { throwOnError: true }
+                                );
+                            } catch (err) {
+                                bot.manager.logger.log(
+                                    `[FILL-DEDUP] ERROR: aborted cycle's fill keys are not durable yet; ` +
+                                    `retry scheduled: ${getErrorMessage(err)}`, 'error'
+                                );
+                            }
+                        }
                     }
 
                     const fullFillCount = allFilledOrders.filter((o) =>
@@ -1876,9 +1926,16 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
                         await bot._runGridMaintenance('post-fill');
                     }
                 } else if (pendingFillKeysForCurrentCycle.size > 0) {
-                    await bot._flushProcessedFillPersistenceForKeys(
-                        pendingFillKeysForCurrentCycle, 'fill-batch-no-rotations'
-                    );
+                    try {
+                        await bot._flushProcessedFillPersistenceForKeys(
+                            pendingFillKeysForCurrentCycle, 'fill-batch-no-rotations', { throwOnError: true }
+                        );
+                    } catch (err) {
+                        bot.manager.logger.log(
+                            `[FILL-DEDUP] ERROR: ${pendingFillKeysForCurrentCycle.size} processed-fill record(s) are not durable yet; ` +
+                            `retry scheduled: ${getErrorMessage(err)}`, 'error'
+                        );
+                    }
                 }
 
                 bot.manager._recentFillKeysSnapshot = bot._getRecentFillKeysSnapshot();

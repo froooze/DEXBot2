@@ -178,6 +178,7 @@ function resolveCounterQuota(
         // stamped counter op may already be broadcasting.
         entry.selectedInCycle = true;
         entry.selectedPlanSeq = seq;
+        entry.selectedAt = Date.now();
         owed[side].push(entry);
         emitted++;
     }

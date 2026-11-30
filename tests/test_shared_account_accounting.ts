@@ -523,6 +523,95 @@ async function run() {
         'the cross-bot over-allocation bound must still fire for a manager-account key');
     console.log('✓ SHARED-025 INVARIANT 3 uses the manager account fallback');
 
+    // --- 26. The bound survives an empty registry (staggered startup) -------
+    fs.writeFileSync(PATHS.PROFILES.BOTS_JSON, JSON.stringify({
+        bots: [
+            { name: 'botA', botKey: 'botA', active: true, preferredAccount: 'cfg-empty', assetA: 'XRP', assetB: 'BTS', botFunds: { buy: '40%', sell: '100%' } },
+            { name: 'botB', botKey: 'botB', active: true, preferredAccount: 'cfg-empty', assetA: 'XLM', assetB: 'BTS', botFunds: { buy: '60%', sell: '100%' } },
+        ],
+    }));
+    fundRegistry.resetRegistry();
+    const emptyLogs: Array<{ msg: string; level: string }> = [];
+    const emptyMgr: any = invariantManager({
+        config: { preferredAccount: 'cfg-empty', botKey: 'botA', assetA: 'XRP', assetB: 'BTS', gridLimits: { FUND_INVARIANT_PERCENT_TOLERANCE: 0.1 } },
+        funds: { committed: { chain: { buy: 900_000, sell: 10 } } },
+    }, emptyLogs);
+    const emptyAccountant = new Accountant(emptyMgr);
+    emptyAccountant._attemptFundRecovery = async () => false;
+    await emptyAccountant._verifyFundInvariants(emptyMgr, 100_000, 90, 900_000, 10, 1_000_000, 100);
+    assert.ok(emptyLogs.some((e) => e.msg.includes('over-allocation')),
+        'the over-allocation bound must fire from the bots.json fallback when the registry is empty');
+    console.log('✓ SHARED-026 bound survives an empty registry');
+
+    // --- 27. The bound survives a partially populated registry --------------
+    fs.writeFileSync(PATHS.PROFILES.BOTS_JSON, JSON.stringify({
+        bots: [
+            { name: 'botA', botKey: 'botA', active: true, preferredAccount: 'cfg-partial', assetA: 'XRP', assetB: 'BTS', botFunds: { buy: '40%', sell: '100%' } },
+            { name: 'botB', botKey: 'botB', active: true, preferredAccount: 'cfg-partial', assetA: 'XLM', assetB: 'BTS', botFunds: { buy: '60%', sell: '100%' } },
+        ],
+    }));
+    fundRegistry.resetRegistry();
+    await fundRegistry.registerAllocation('cfg-partial', 'botA', 'buy', '40%', 'BTS');
+    const partialLogs: Array<{ msg: string; level: string }> = [];
+    const partialMgr: any = invariantManager({
+        config: { preferredAccount: 'cfg-partial', botKey: 'botA', assetA: 'XRP', assetB: 'BTS', gridLimits: { FUND_INVARIANT_PERCENT_TOLERANCE: 0.1 } },
+        funds: { committed: { chain: { buy: 900_000, sell: 10 } } },
+    }, partialLogs);
+    const partialAccountant = new Accountant(partialMgr);
+    partialAccountant._attemptFundRecovery = async () => false;
+    await partialAccountant._verifyFundInvariants(partialMgr, 100_000, 90, 900_000, 10, 1_000_000, 100);
+    assert.ok(partialLogs.some((e) => e.msg.includes('over-allocation')),
+        'a partially registered sibling must not normalize this bot to 100%');
+    console.log('✓ SHARED-027 bound survives a partial registry');
+
+    // --- 28. Legacy (non-asset-scoped) registry entries keep the bound ------
+    fundRegistry.resetRegistry();
+    await fundRegistry.registerAllocation('cfg-legacy', 'botA', 'buy', '40%');
+    await fundRegistry.registerAllocation('cfg-legacy', 'botB', 'buy', '60%');
+    const legacyLogs: Array<{ msg: string; level: string }> = [];
+    const legacyMgr: any = invariantManager({
+        config: { preferredAccount: 'cfg-legacy', botKey: 'botA', assetA: 'XRP', assetB: 'BTS', gridLimits: { FUND_INVARIANT_PERCENT_TOLERANCE: 0.1 } },
+        funds: { committed: { chain: { buy: 900_000, sell: 10 } } },
+    }, legacyLogs);
+    const legacyAccountant = new Accountant(legacyMgr);
+    legacyAccountant._attemptFundRecovery = async () => false;
+    await legacyAccountant._verifyFundInvariants(legacyMgr, 100_000, 90, 900_000, 10, 1_000_000, 100);
+    assert.ok(legacyLogs.some((e) => e.msg.includes('over-allocation')),
+        'legacy side allocations must not silently disable the bound');
+    console.log('✓ SHARED-028 bound survives legacy registry entries');
+
+    // --- 29. Collateral share falls back to bots.json when registry is empty -
+    fs.writeFileSync(PATHS.PROFILES.BOTS_JSON, JSON.stringify({
+        bots: [
+            { name: 'credit-a', botKey: 'credit-a', active: true, creditOnly: true, preferredAccount: 'coll-shared', debtPolicy: { maxCollateralAmount: '40%' } },
+            // An omitted global budget registers as 100% (dexbot_class default).
+            { name: 'credit-b', botKey: 'credit-b', active: true, creditOnly: true, preferredAccount: 'coll-shared', debtPolicy: { lending: [{ collateralAsset: 'BTS' }] } },
+        ],
+    }));
+    fundRegistry.resetRegistry();
+    const expected = 1000 * (0.4 / 1.4);
+    assert.ok(Math.abs(fundRegistry.getEffectiveCollateralAllocationSync('coll-shared', 'credit-a', '1.3.0', 1000)! - expected) < 0.01,
+        'an empty registry must split collateral by configured plus default-100% budgets');
+    await fundRegistry.registerCollateralAllocation('coll-shared', 'credit-a', '1.3.0', '40%');
+    assert.ok(Math.abs(fundRegistry.getEffectiveCollateralAllocationSync('coll-shared', 'credit-a', '1.3.0', 1000)! - expected) < 0.01,
+        'a partially populated registry must not normalize the registered bot to 100%');
+    console.log('✓ SHARED-029 collateral allocation uses the config fallback');
+
+    // --- 30. Fully registered siblings lending different assets ------------
+    fs.writeFileSync(PATHS.PROFILES.BOTS_JSON, JSON.stringify({
+        bots: [
+            { name: 'credit-a', botKey: 'credit-a', active: true, creditOnly: true, preferredAccount: 'coll-diff', debtPolicy: { lending: [{ collateralAsset: 'BTS' }] } },
+            { name: 'credit-b', botKey: 'credit-b', active: true, creditOnly: true, preferredAccount: 'coll-diff', debtPolicy: { lending: [{ collateralAsset: 'USD' }] } },
+        ],
+    }));
+    fundRegistry.resetRegistry();
+    await fundRegistry.registerCollateralAllocation('coll-diff', 'credit-a', '1.3.0', '100%');
+    await fundRegistry.registerCollateralAllocation('coll-diff', 'credit-b', '1.3.1', '100%');
+    assert.strictEqual(fundRegistry.getEffectiveCollateralAllocationSync('coll-diff', 'credit-a', '1.3.0', 1000), 1000,
+        'a fully registered bot with no same-asset competitor keeps its whole pool');
+    assert.strictEqual(fundRegistry.getEffectiveCollateralAllocationSync('coll-diff', 'credit-b', '1.3.1', 1000), 1000);
+    console.log('✓ SHARED-030 different-asset siblings do not keep the fallback armed');
+
     console.log('\nAll shared-account accounting regression tests passed');
   } finally {
     fs.rmSync(TEMP_ROOT, { recursive: true, force: true });

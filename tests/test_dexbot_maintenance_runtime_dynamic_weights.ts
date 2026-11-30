@@ -1423,11 +1423,11 @@ async function testDexbotClassPerformGridResyncForwardsOptions() {
         PROCESSED_FILL_PERSISTENCE_MODES: {},
     });
     defineEsmMockAbs(require.resolve('../modules/dexbot_fill_runtime'), [
-        'processSweepOrphanFill', 'processableDrainedFills', 'partialFillIndexes',
+        'processSweepOrphanFill', 'processableDrainedFills', 'drainedBatchPartialIndexes',
         'fillOrderCounts', 'isResidualByFillSize',
     ], {
         processableDrainedFills: (fills: readonly unknown[]) => (fills ?? []).map((fill, index) => ({ fill, index })),
-        partialFillIndexes: () => new Set(),
+        drainedBatchPartialIndexes: () => new Set(),
         fillOrderCounts: () => new Map(),
         isResidualByFillSize: () => null,
     });

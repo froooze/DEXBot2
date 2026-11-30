@@ -52,6 +52,13 @@ class ProcessedFillStore {
      * failure — it would be persisted with no credit behind it.
      */
     _abandonedKeys: Set<string>;
+    /** Keys currently inside a writer call. A discard while one is in flight
+     *  cannot cancel the write, so the success path must compensate instead. */
+    _inFlightKeys: Set<string>;
+    _inFlightDiscarded: Set<string>;
+    /** Keys whose compensating delete failed. A caller asking for durability
+     *  must keep seeing the failure until the poison key is off disk. */
+    _pendingCompensatingDeletes: Map<string, unknown>;
     _accountOrders: AccountOrdersLike | null;
     _shuttingDown: boolean;
 
@@ -76,6 +83,9 @@ class ProcessedFillStore {
         this._flushPromise = Promise.resolve();
         this._flushFailures = new Map();
         this._abandonedKeys = new Set();
+        this._inFlightKeys = new Set();
+        this._inFlightDiscarded = new Set();
+        this._pendingCompensatingDeletes = new Map();
         this._accountOrders = null;
         this._shuttingDown = false;
     }
@@ -181,11 +191,50 @@ class ProcessedFillStore {
         this.pendingWrites.delete(fillKey);
         this._abandonedKeys.add(fillKey);
         this._flushFailures.delete(fillKey);
+        // A batch already handed to the writer cannot be un-queued here. Record
+        // that fact so its success path removes the key again instead of
+        // leaving a booked fill with no credit behind it.
+        if (this._inFlightKeys.has(fillKey)) this._inFlightDiscarded.add(fillKey);
+    }
+
+    /** Compensating delete for a key discarded while its write was in flight.
+     *  Throws so the caller fails closed instead of reporting durability while
+     *  a key with no credit behind it is still on disk. */
+    async _deletePersistedKeys(fillKeys: string[]): Promise<void> {
+        const deleteFn = this._accountOrders?.deleteProcessedFills;
+        if (typeof deleteFn !== 'function' || fillKeys.length === 0) return;
+        await deleteFn.call(this._accountOrders, fillKeys);
+    }
+
+    /** Retry compensating deletes; keeps their failures visible to callers. */
+    async _retryCompensatingDeletes(): Promise<void> {
+        if (this._pendingCompensatingDeletes.size === 0 || !this._accountOrders) return;
+        for (const fillKey of [...this._pendingCompensatingDeletes.keys()]) {
+            try {
+                await this._deletePersistedKeys([fillKey]);
+                this._pendingCompensatingDeletes.delete(fillKey);
+                this._flushFailures.delete(fillKey);
+            } catch (err) {
+                this._flushFailures.set(fillKey, err);
+                this._pendingCompensatingDeletes.set(fillKey, err);
+                // Keep retrying until the poisoned key is actually gone; the
+                // empty-queue flush path does not schedule anything on its own.
+                this._schedule();
+            }
+        }
     }
 
     /** Throw the first outstanding failure for the keys this caller asked about. */
     _throwOnFailedKeys(keys: Iterable<string>): void {
         for (const fillKey of keys) {
+            if (this._flushFailures.has(fillKey)) throw this._flushFailures.get(fillKey);
+        }
+    }
+
+    /** Whole-store verdict, used only by callers that must not persist a
+     *  credited snapshot while a discarded key is still on disk. */
+    _throwOnPendingCompensatingDeletes(): void {
+        for (const fillKey of this._pendingCompensatingDeletes.keys()) {
             if (this._flushFailures.has(fillKey)) throw this._flushFailures.get(fillKey);
         }
     }
@@ -210,19 +259,28 @@ class ProcessedFillStore {
 
         if (!this._accountOrders) {
             await this._flushPromise;
-            if (throwOnError) this._throwOnFailedKeys(requestedKeys);
+            await this._retryCompensatingDeletes();
+            if (throwOnError) {
+                this._throwOnFailedKeys(requestedKeys);
+                this._throwOnPendingCompensatingDeletes();
+            }
             return;
         }
 
+        await this._retryCompensatingDeletes();
+
         if (this.pendingWrites.size === 0) {
             await this._flushPromise;
-            if (throwOnError) this._throwOnFailedKeys(requestedKeys);
+            if (throwOnError) {
+                this._throwOnFailedKeys(requestedKeys);
+                this._throwOnPendingCompensatingDeletes();
+            }
             return;
         }
 
         const batch = new Map(this.pendingWrites);
         this.pendingWrites.clear();
-        await this._flushBatch(batch, requestedKeys, reason, throwOnError, 'processed');
+        await this._flushBatch(batch, requestedKeys, reason, throwOnError, 'processed', true);
     }
 
     /**
@@ -239,9 +297,12 @@ class ProcessedFillStore {
 
         if (!this._accountOrders) {
             await this._flushPromise;
+            await this._retryCompensatingDeletes();
             if (throwOnError) this._throwOnFailedKeys(keySet);
             return;
         }
+
+        await this._retryCompensatingDeletes();
 
         const batch = new Map();
         for (const fillKey of keySet) {
@@ -268,25 +329,52 @@ class ProcessedFillStore {
      * @param {string} descriptor - Noun describing the batch in the failure log
      * @returns {Promise<void>}
      */
-    async _flushBatch(batch: Map<string, number>, requestedKeys: Iterable<string>, reason: string, throwOnError: boolean, descriptor: string): Promise<void> {
+    async _flushBatch(batch: Map<string, number>, requestedKeys: Iterable<string>, reason: string, throwOnError: boolean, descriptor: string, wholeStore: boolean = false): Promise<void> {
         if (batch.size === 0) {
             await this._flushPromise;
             // A concurrent flush may have drained and failed these keys; the
             // caller asked for durability proof of its own keys, so surface
             // only THOSE failures.
-            if (throwOnError) this._throwOnFailedKeys(requestedKeys);
+            if (throwOnError) {
+                this._throwOnFailedKeys(requestedKeys);
+                if (wholeStore) this._throwOnPendingCompensatingDeletes();
+            }
             return;
         }
 
         const flushWork = async () => {
+            // A credit rollback can discard a key after this batch was dequeued
+            // but before the writer settles. Never send an abandoned key to disk
+            // in the first place; when the discard lands mid-write, compensate
+            // after the write succeeds.
+            const writing = new Map([...batch].filter(([fillKey]) => !this._abandonedKeys.has(fillKey)));
+            for (const fillKey of writing.keys()) this._inFlightKeys.add(fillKey);
             try {
-                await this._accountOrders!.updateProcessedFillsBatch(batch);
+                if (writing.size > 0) {
+                    await this._accountOrders!.updateProcessedFillsBatch(writing);
+                }
                 // A successful write clears only ITS keys from any outstanding
                 // failure; unrelated failed keys stay visible to their callers.
-                for (const fillKey of batch.keys()) {
-                    this._flushFailures.delete(fillKey);
-                    this._abandonedKeys.delete(fillKey);
+                for (const fillKey of writing.keys()) {
+                    if (this._inFlightDiscarded.has(fillKey)) {
+                        // Keep the abandoned marker: a retry must not re-book a
+                        // fill whose credit was rolled back, but the key the
+                        // writer just landed has to be removed from disk. A
+                        // failed delete must stay visible to durability callers.
+                        try {
+                            await this._deletePersistedKeys([fillKey]);
+                            this._flushFailures.delete(fillKey);
+                        } catch (err) {
+                            this._flushFailures.set(fillKey, err);
+                            this._pendingCompensatingDeletes.set(fillKey, err);
+                            this._warn(`[FILL-DEDUP] Failed to remove abandoned fill ${fillKey}: ${getErrorMessage(err)}`);
+                        }
+                    } else {
+                        this._flushFailures.delete(fillKey);
+                        this._abandonedKeys.delete(fillKey);
+                    }
                 }
+                if (this._pendingCompensatingDeletes.size > 0) this._schedule();
             } catch (err) {
                 // Record failures per key on the STORE, not in this call's
                 // closure: a concurrent caller awaiting `_flushPromise` must
@@ -304,12 +392,20 @@ class ProcessedFillStore {
                 }
                 this._warn(`[FILL-DEDUP] Failed to flush ${batch.size} ${descriptor} fill record(s) (${reason}): ${getErrorMessage(err)}`);
                 this._schedule();
+            } finally {
+                for (const fillKey of writing.keys()) {
+                    this._inFlightKeys.delete(fillKey);
+                    this._inFlightDiscarded.delete(fillKey);
+                }
             }
         };
 
         this._flushPromise = this._flushPromise.then(flushWork, flushWork);
         await this._flushPromise;
-        if (throwOnError) this._throwOnFailedKeys(requestedKeys);
+        if (throwOnError) {
+            this._throwOnFailedKeys(requestedKeys);
+            if (wholeStore) this._throwOnPendingCompensatingDeletes();
+        }
     }
 
     /**
@@ -324,6 +420,12 @@ class ProcessedFillStore {
         // A new booking of this key supersedes an abandoned write: its own
         // failure/retry bookkeeping must not be suppressed by the old one.
         this._abandonedKeys.delete(fillKey);
+        // An in-flight write from the OLD booking must not be compensated after
+        // a new booking has legitimately re-queued this key. The same applies
+        // to a previously failed compensation: the new booking supersedes it.
+        this._inFlightDiscarded.delete(fillKey);
+        this._pendingCompensatingDeletes.delete(fillKey);
+        this._flushFailures.delete(fillKey);
         const existing = this.pendingWrites.get(fillKey);
         if (existing === undefined || timestamp > existing) {
             this.pendingWrites.set(fillKey, timestamp);
@@ -344,17 +446,17 @@ class ProcessedFillStore {
      * @private
      */
     _schedule(): void {
-        if (this._persistTimer || this._shuttingDown || this.pendingWrites.size === 0) return;
+        if (this._persistTimer || this._shuttingDown ||
+            (this.pendingWrites.size === 0 && this._pendingCompensatingDeletes.size === 0)) return;
 
         const batchMs = Number(this._batchMs);
-        if (Number.isFinite(batchMs)) {
-            this._persistTimer = setTimeout(() => {
-                this._persistTimer = null;
-                void this.flush('timer');
-            }, batchMs);
-        } else {
+        // Always use a macrotask: a compensation retry that re-arms from a
+        // synchronous immediate flush would recurse without yielding.
+        const delayMs = Number.isFinite(batchMs) && batchMs >= 0 ? batchMs : 0;
+        this._persistTimer = setTimeout(() => {
+            this._persistTimer = null;
             void this.flush('timer');
-        }
+        }, delayMs);
     }
 }
 

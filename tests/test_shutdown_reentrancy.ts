@@ -165,6 +165,50 @@ console.log('=== Shutdown Reentrancy Tests ===\n');
         assert.strictEqual(p3Settled, true, 'third shutdown promise should resolve after shutdown completes');
     }
 
+    console.log(' - Testing a failed final fill flush skips the final grid snapshot...');
+    {
+        const DEXBot = require('../modules/dexbot_class').default;
+        const warnCalls = [];
+        let persistedGrid = false;
+        const stub = {
+            _log: () => {},
+            _warn: (msg) => warnCalls.push(String(msg)),
+            _shuttingDown: false,
+            _processedFillStore: { setShuttingDown: () => {} },
+            _stopBlockchainFetchInterval: () => {},
+            _clearDustMaintenanceTimer: () => {},
+            _stopCreditWatchdogInterval: () => {},
+            _stopCredentialDaemonWatchdogInterval: () => {},
+            _flushProcessedFillPersistence: async () => { throw new Error('injected disk failure'); },
+            _stopOpenOrdersSyncLoop: async () => {},
+            _releaseMarketAdapterRuntime: async () => {},
+            manager: {
+                _fillProcessingLock: { acquire: async (fn) => { await fn(); } },
+                persistGrid: async () => { persistedGrid = true; },
+            },
+            accountOrders: {},
+            config: { botKey: 'failing-flush-bot' },
+            _incomingFillQueue: [],
+            _creditRuntime: null,
+            _fillsUnsubscribe: null,
+            _reconnectUnregister: null,
+            _triggerDebounceTimer: null,
+            _deferredGridResyncTimer: null,
+            _maintenanceIdleTimer: null,
+            _credentialRecoveryDeferredTimer: null,
+            _structuralGridResyncTimer: null,
+            _triggerWatcher: null,
+            getMetrics: () => ({
+                fillsProcessed: 0, batchesExecuted: 0, fillProcessingTimeMs: 0,
+                lockContentionEvents: 0, maxQueueDepth: 0,
+            }),
+        };
+        await DEXBot.prototype.shutdown.call(stub);
+        assert.strictEqual(persistedGrid, false,
+            'a credited balance must not be persisted while its dedup key is missing');
+        assert.ok(warnCalls.some((m) => m.includes('skipping final grid snapshot')));
+    }
+
     console.log('\n=== All shutdown reentrancy tests passed ===');
 })().catch((err) => {
     console.error(err);

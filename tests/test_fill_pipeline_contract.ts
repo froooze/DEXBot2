@@ -235,15 +235,31 @@ function testDebtStampIdentity() {
     // write, an increment or a destructured assignment all add a mention.
     check('plan stamp writers', countByFile(/\bselectedPlanSeq\b/g, allSources), {
         'modules/order/strategy.ts': 7,
-        'modules/order/utils/counter_debt.ts': 2,
+        'modules/order/utils/counter_debt.ts': 3,
         'modules/types.ts': 1,
+    });
+    check('stamp-time owners', countByFile(/\bselectedAt\b/g, allSources), {
+        'modules/order/strategy.ts': 1,
+        'modules/order/utils/counter_debt.ts': 4,
+        'modules/types.ts': 1,
+    });
+    check('price disambiguation has one owner', countByFile(/\bsameFillPrice\b/g, allSources), {
+        'modules/order/utils/counter_debt.ts': 3,
+    });
+    check('degraded price decoder has one owner', countByFile(/\bpriceFromDegradedKey\b/g, allSources), {
+        'modules/order/utils/counter_debt.ts': 2,
     });
 }
 
 function testResidualVerdictConsumer() {
     console.log('\n[10] The drained residual verdict has one owner and one matched consumer');
     check('batch verdict builder token count', countByFile(/\bpartialFillIndexes\b/g, allSources), {
-        'modules/dexbot_fill_runtime.ts': 4,
+        'modules/dexbot_fill_runtime.ts': 2,
+    });
+    // The live, bootstrap and post-reset drains must all map their residual
+    // verdict through the one exported helper, not three inline copies.
+    check('drained verdict mapper token count', countByFile(/\bdrainedBatchPartialIndexes\b/g, allSources), {
+        'modules/dexbot_fill_runtime.ts': 3,
         'modules/dexbot_startup_runtime.ts': 2,
     });
     check('fullness decision has one owner', countByFile(/\blet isEffectivelyFull\b/g, allSources), {
@@ -268,6 +284,18 @@ function testAdoptionPark() {
     check('the helper honours it', /parked\.length \+ fills\.length > maxParked && options\.preserveOnOverflow === true/.test(fill), true);
 }
 
+function testDurabilityHandoffGates() {
+    console.log('\n[12] No credited fill escapes the cycle durability set');
+    const fill = allSources.get('modules/dexbot_fill_runtime.ts') || '';
+    check('orphan credits register their key for the cycle flush',
+        /bookedFillKeys: pendingFillKeysForCurrentCycle/.test(fill), true);
+    check('batch-committed flush fails closed',
+        /'fill-batch-committed', \{ throwOnError: true \}/.test(fill), true);
+    const maint = allSources.get('modules/dexbot_maintenance_runtime.ts') || '';
+    check('shared fetch cadence resolves the wired account too',
+        /const account = bot\.config\?\.preferredAccount[\s\S]{0,240}?isSharedAccount\(account\)/.test(maint), true);
+}
+
 function run() {
     console.log('Fill pipeline contract (ratchet) tests');
     testFillBatchCallSites();
@@ -282,6 +310,7 @@ function run() {
     testDebtStampIdentity();
     testResidualVerdictConsumer();
     testAdoptionPark();
+    testDurabilityHandoffGates();
     if (failures > 0) {
         console.error(`\n❌ ${failures} fill-pipeline contract assertion(s) failed`);
         console.error('   A new caller/writer/duplicate appeared. Edit this ratchet deliberately or remove the duplicate.');

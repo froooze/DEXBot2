@@ -49,6 +49,10 @@ interface BotConfigLike {
     assetA?: string;
     assetB?: string;
     botFunds?: { buy?: PercentageValue; sell?: PercentageValue };
+    debtPolicy?: {
+        maxCollateralAmount?: PercentageValue;
+        lending?: Array<{ collateralAsset?: unknown }>;
+    };
 }
 
 let _registry: FundRegistry | null = null;
@@ -404,14 +408,67 @@ async function registerCollateralAllocation(account: string, botName: string, co
 }
 
 /**
+ * Credit bots on an account that will register collateral for this asset.
+ * `maxCollateralAmount` is OPTIONAL in bots.json (the registration defaults it
+ * to 100%), so a bot with lending entries but no explicit budget must still be
+ * counted — otherwise a partial registry hands the registered bot everything.
+ */
+function _configBotsForCollateral(account: string): BotConfigLike[] {
+    return _configBotsSync().filter((b) => {
+        if (b.active === false || b.preferredAccount !== account) return false;
+        const lending = b.debtPolicy?.lending;
+        // bots.json stores collateralAsset as a SYMBOL while this resolver is
+        // handed an asset ID, so no synchronous equality is possible here.
+        // Include every bot that registers collateral (or declares a budget);
+        // a bot lending a different asset may dilute the share slightly, which
+        // is far safer than handing one registered bot the whole pool.
+        return (Array.isArray(lending) && lending.length > 0) || b.debtPolicy?.maxCollateralAmount != null;
+    });
+}
+
+/**
+ * bots.json-derived collateral share, mirroring _configShareSync for trade
+ * sides. Used when the registry is missing or only partially populated —
+ * staggered PM2 startup must not hand one credit bot the whole pool.
+ */
+function _configCollateralShareSync(account: string, botName: string): number | null {
+    let mine: number | null = null;
+    let total = 0;
+    for (const b of _configBotsForCollateral(account)) {
+        // Mirrors dexbot_class: an omitted global budget registers as 100%.
+        const pct = _parsePercentage(b.debtPolicy?.maxCollateralAmount ?? '100%');
+        if (!Number.isFinite(pct) || pct < 0) continue;
+        total += pct;
+        if (isSameBotName(b.botKey || b.name, botName)) mine = pct;
+    }
+    if (mine === null || total <= 0) return null;
+    const share = mine / total;
+    return Number.isFinite(share) && share >= 0 && share <= 1 ? share : null;
+}
+
+/**
  * Get the effective collateral allocation for a credit bot on a given account/collateral asset.
  * Returns chainTotal * (myPercent / sum(allPercentages)).
  * Synchronous — operates on in-memory cache.
- * Returns null if no registry entry exists (caller falls back to direct balance resolution).
+ * When the registry is missing or partially populated, derives the share from
+ * bots.json (the same fallback the trade-side allocations use) instead of
+ * giving a single registered bot 100% or falling back to the whole balance.
+ * Returns null if neither source can answer.
  */
 function getEffectiveCollateralAllocationSync(account: string, botName: string, collateralAssetId: string, chainTotal: number): number | null {
     const registry = _loadRegistry();
     const acc = registry[account];
+    const configBots = _configBotsForCollateral(account);
+    // configBots is asset-agnostic (bots.json stores symbols, not ids), so the
+    // registry count must be too: a sibling lending a different asset is still
+    // "registered" and must not keep this fallback permanently armed.
+    const registeredCount = Object.values(acc?.bots || {}).filter(
+        (b: { collateral?: Record<string, unknown> }) => b.collateral && Object.keys(b.collateral).length > 0
+    ).length;
+    if (registeredCount < configBots.length) {
+        const configShare = _configCollateralShareSync(account, botName);
+        if (configShare !== null) return chainTotal * configShare;
+    }
     const raw = acc?.bots?.[botName]?.collateral?.[collateralAssetId];
     if (raw === undefined) return null;
     const myPct = _parsePercentage(raw);
