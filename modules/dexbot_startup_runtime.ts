@@ -16,7 +16,7 @@ import { BitShares, onReconnect as registerReconnectHook } from './bitshares_cli
 import orderModule from './order/index.js';
 import { getErrorMessage } from './utils/errors.js';
 import type { BotLike, ManagedOrder } from './types.js';
-import { processSweepOrphanFill, partialFillIndexes, fillOrderCounts, isResidualByFillSize } from './dexbot_fill_runtime.js';
+import { processSweepOrphanFill, processableDrainedFills, partialFillIndexes, fillOrderCounts, isResidualByFillSize } from './dexbot_fill_runtime.js';
 import { restoreLastMarketFill } from './order/utils/system.js';
 import {
     ON_MISSING_GENESIS,
@@ -364,8 +364,12 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
                     bot._log(`[POST-RESET] ${bot._incomingFillQueue.length} fill(s) detected during trigger reset. Processing...`);
 
                     const fills = bot._incomingFillQueue.splice(0);
-                    const partialIdx = partialFillIndexes(fills);
-                    const orderCounts = fillOrderCounts(fills);
+                    const eligible = processableDrainedFills(fills, bot, null, 'bootstrap');
+                    const eligibleFills = eligible.map((e) => e.fill);
+                    const partialInEligible = partialFillIndexes(eligibleFills);
+                    const partialIdx = new Set<number>();
+                    eligible.forEach((e, j) => { if (partialInEligible.has(j)) partialIdx.add(e.index); });
+                    const orderCounts = fillOrderCounts(eligibleFills);
                     const processedFillKeys = new Set<string>();
                     let requiresOpenOrdersSync = false;
 
@@ -381,6 +385,7 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
                             if (await processSweepOrphanFill(bot, fill, fillOp, processedFillKeys, {
                                 context: 'POST-RESET',
                                 label: 'POST-RESET',
+                                chainOrders,
                                 logger: { log: bot._log.bind(bot) },
                                 replayMessage: (op: { order_id?: string }) => `[POST-RESET] Replay detected for orphan fill ${op.order_id}; skipping duplicate credit`,
                                 // A deferred handoff may carry a residual verdict

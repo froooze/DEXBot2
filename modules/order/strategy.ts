@@ -102,14 +102,25 @@ function resolveCounterQuota(
         return { ...owed, buySlots: windows.buy, sellSlots: windows.sell };
     }
     const maxBatch = Math.max(1, Math.floor(gapSlots) + 1);
-    // `selectedInCycle` protects a stamped op for the CURRENT plan only. A
-    // debt whose counter never confirmed keeps the flag from the cycle that
-    // selected it; without this reset it would stay selected forever, the cap
-    // could never evict it, and the ledger would grow without bound once many
-    // cycles had selected their entries. Clear first, then re-mark the debts
-    // selected below — eviction interleaved with this synchronous pass still
-    // sees the in-flight stamps of the current plan.
-    for (const entry of debt.values()) entry.selectedInCycle = false;
+    // `selectedInCycle` protects an op whose CREATE may already be broadcasting.
+    // A stamp from the IMMEDIATELY preceding plan can still be in flight (a
+    // no-fill rebalance retry can run before confirmation), so it keeps its
+    // protection across that one boundary. Older stamps are stale — a debt
+    // whose counter never confirmed must become evictable or the ledger grows
+    // without bound. The sequence is kept on the manager so every plan in the
+    // same cycle shares one clock.
+    const seqClock = manager as OrderManagerLike & { _counterPlanSeq?: number };
+    const seq = (Number(seqClock._counterPlanSeq) || 0) + 1;
+    seqClock._counterPlanSeq = seq;
+    for (const entry of debt.values()) {
+        const stampedSeq = Number(entry.selectedPlanSeq) || 0;
+        // A legacy/unstamped flag is stale by definition; only a real stamp
+        // from the immediately preceding plan carries in-flight protection.
+        if (stampedSeq === 0 || stampedSeq < seq - 1) {
+            entry.selectedInCycle = false;
+            entry.selectedPlanSeq = 0;
+        }
+    }
     const ranked = [...debt.values()].sort((a, b) => a.at - b.at || a.fillKey.localeCompare(b.fillKey));
     // One rail scan: reuse the exact slot picked for each debt during
     // projection instead of scanning the rail a second time.
@@ -121,7 +132,12 @@ function resolveCounterQuota(
             // A counter beyond this side's active window would land VIRTUAL
             // and emit no op; leave it owed instead of consuming the cap.
             entry.lastDeferReason = 'batch-cap';
-            entry.selectedInCycle = false;
+            // Keep last plan's protection while its CREATE may still be in
+            // flight; only drop protection that has no recent stamp.
+            if ((Number(entry.selectedPlanSeq) || 0) !== seq - 1) {
+                entry.selectedInCycle = false;
+                entry.selectedPlanSeq = 0;
+            }
             entry.attempts++;
             continue;
         }
@@ -147,7 +163,10 @@ function resolveCounterQuota(
         const chosen = candidates[0];
         if (!chosen) {
             entry.lastDeferReason = 'no-slot';
-            entry.selectedInCycle = false;
+            if ((Number(entry.selectedPlanSeq) || 0) !== seq - 1) {
+                entry.selectedInCycle = false;
+                entry.selectedPlanSeq = 0;
+            }
             entry.attempts++;
             continue;
         }
@@ -158,6 +177,7 @@ function resolveCounterQuota(
         // prefer deferred/unselected entries instead of dropping a debt whose
         // stamped counter op may already be broadcasting.
         entry.selectedInCycle = true;
+        entry.selectedPlanSeq = seq;
         owed[side].push(entry);
         emitted++;
     }

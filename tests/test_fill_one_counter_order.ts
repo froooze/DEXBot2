@@ -18,8 +18,10 @@ const StrategyEngine = require('../modules/order/strategy').default;
 const { fillKeyOf } = require('../modules/order/fill_ledger');
 const { adoptPlacedBatchFromChain } = require('../modules/dexbot_cow_runtime');
 const { processFillsWithBootstrapMode } = require('../modules/dexbot_fill_runtime');
-const { recordCounterDebt } = require('../modules/order/utils/counter_debt');
+const { recordCounterDebt, findCounterDebtKeyByStamp } = require('../modules/order/utils/counter_debt');
 const { attributeUnmatchedFillToGrid } = require('../modules/order/utils/order');
+const { drainedBatchPartialIndexes } = require('../modules/dexbot_fill_runtime');
+const SyncEngine = require('../modules/order/sync_engine').default;
 
 let passed = 0;
 let failed = 0;
@@ -608,20 +610,23 @@ async function main() {
         // (degraded key); the history writer carries the full chain triple.
         const degradedFirst = makeManager();
         assert.strictEqual(recordCounterDebt(degradedFirst, fullFill(33, {
-            historyId: undefined, block_num: undefined,
+            historyId: undefined,
         })), true, 'the open-orders writer records a degraded debt');
-        assert.ok(String([...degradedFirst._counterDebt.keys()][0]).startsWith('degraded|'));
+        const degradedKey = String([...degradedFirst._counterDebt.keys()][0]);
+        assert.ok(degradedKey.startsWith('degraded|'));
         assert.strictEqual(recordCounterDebt(degradedFirst, fullFill(33)), false,
             'the chain-keyed delivery upgrades, rather than mints, the obligation');
         assert.strictEqual(degradedFirst._counterDebt.size, 1, 'no second debt is minted');
-        assert.strictEqual([...degradedFirst._counterDebt.keys()][0],
-            fillKeyOf({ orderId: '1.7.1033', blockNum: 2033, historyId: 'h-33' }),
-            'the surviving debt carries the full chain identity');
+        assert.strictEqual([...degradedFirst._counterDebt.keys()][0], degradedKey,
+            'the Map key stays stable so a stamp written into a plan still settles');
+        assert.ok((degradedFirst._counterDebt.get(degradedKey).aliases || []).includes(
+            fillKeyOf({ orderId: '1.7.1033', blockNum: 2033, historyId: 'h-33' })),
+            'the surviving debt aliases the history writer chain key');
 
         const chainFirst = makeManager();
         recordCounterDebt(chainFirst, fullFill(34));
         assert.strictEqual(recordCounterDebt(chainFirst, fullFill(34, {
-            historyId: undefined, block_num: undefined, price: price(34) + 0.01,
+            historyId: undefined, price: price(34) + 0.01,
         })), false, 'a degraded re-delivery does not mint a second (price-unstable) debt');
         assert.strictEqual(chainFirst._counterDebt.size, 1);
     });
@@ -697,9 +702,9 @@ async function main() {
         const srcRoot = path.join(__dirname, '..', '..', 'modules');
         const fillSrc = fs.readFileSync(path.join(srcRoot, 'dexbot_fill_runtime.ts'), 'utf8');
         const startupSrc = fs.readFileSync(path.join(srcRoot, 'dexbot_startup_runtime.ts'), 'utf8');
-        assert.ok(/context: 'BOOTSTRAP', label: 'BOOTSTRAP',[\s\S]{0,500}?isPartial: partialIdx\.has\(i\) \|\| fill\.isPartial === true/.test(fillSrc),
+        assert.ok(/context: 'BOOTSTRAP', label: 'BOOTSTRAP',[\s\S]{0,900}?isPartial: partialIdx\.has\(i\) \|\| fill\.isPartial === true/.test(fillSrc),
             'bootstrap orphan sweep preserves a stamped verdict');
-        assert.ok(/context: 'POST-RESET',[\s\S]{0,600}?isPartial: partialIdx\.has\(i\) \|\| fill\.isPartial === true/.test(startupSrc),
+        assert.ok(/context: 'POST-RESET',[\s\S]{0,900}?isPartial: partialIdx\.has\(i\) \|\| fill\.isPartial === true/.test(startupSrc),
             'post-reset orphan sweep preserves a stamped verdict');
         assert.ok(/isPartial: partialIdx\.has\(i\)\s*\|\| fill\.isPartial === true\s*\|\| \(sole/.test(fillSrc),
             'bootstrap tracked handoff preserves a stamped verdict');
@@ -749,6 +754,163 @@ async function main() {
             orderId: '1.7.1036', block_num: 2001, historyId: 'h-36b',
         })), true, 'a later dust-residual fill is a distinct obligation');
         assert.strictEqual(mgr._counterDebt.size, 2, 'order-level dedupe must not merge chain keys');
+    });
+
+    await run('Q-23 two degraded fills of one order at different blocks stay separate', () => {
+        const mgr = makeManager();
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(40, {
+            historyId: undefined, block_num: 2040,
+        })), true, 'the first trade is owed');
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(40, {
+            historyId: undefined, block_num: 2041, price: price(40) + 0.01,
+        })), true, 'a LATER fill of the same order is a distinct obligation');
+        assert.strictEqual(mgr._counterDebt.size, 2,
+            'joining on the order alone would silently drop the second counter');
+    });
+
+    await run('Q-24 a chain fill of a distinct later trade is not merged into a degraded debt', () => {
+        const mgr = makeManager();
+        recordCounterDebt(mgr, fullFill(41, { historyId: undefined, block_num: 2041 }));
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(41, {
+            block_num: 2042, historyId: 'h-41b',
+        })), true, 'a different block is a different fill, even for one order');
+        assert.strictEqual(mgr._counterDebt.size, 2);
+    });
+
+    await run('Q-25 an upgraded debt keeps its stable key and settles via the chain-key alias', () => {
+        const mgr = makeManager();
+        recordCounterDebt(mgr, fullFill(42, { historyId: undefined, block_num: 2042 }));
+        const degradedKey = String([...mgr._counterDebt.keys()][0]);
+        const chainKey = fillKeyOf({ orderId: '1.7.1042', blockNum: 2042, historyId: 'h-42' });
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(42)), false, 'same trade, one debt');
+        assert.strictEqual([...mgr._counterDebt.keys()][0], degradedKey,
+            'the Map key does not migrate after a plan may have stamped it');
+        assert.strictEqual(findCounterDebtKeyByStamp(mgr._counterDebt, chainKey), degradedKey,
+            'a stamp carrying the history-writer key still resolves to the live debt');
+        assert.strictEqual(findCounterDebtKeyByStamp(mgr._counterDebt, degradedKey), degradedKey);
+    });
+
+    await run('Q-26 an in-flight stamp keeps eviction protection across one intervening plan', async () => {
+        const mgr = makeManager();
+        const strategy = new StrategyEngine(mgr);
+        mgr._counterPlanSeq = 1;
+        for (let i = 0; i < 8; i++) {
+            mgr._counterDebt.set(`key-${i}`, {
+                fillKey: `key-${i}`, fillSide: ORDER_TYPES.SELL, fillSlotId: 'slot-30',
+                counterSide: ORDER_TYPES.BUY, counterSlotId: 'slot-8',
+                at: 1_000 + i, attempts: 0,
+                // keys 0..6 were stamped by the preceding plan; key-7 is a stale stamp.
+                selectedInCycle: true, selectedPlanSeq: i < 7 ? 1 : 0,
+            });
+        }
+        await plan(mgr, strategy);
+        assert.strictEqual(mgr._counterDebt.get('key-5').selectedInCycle, true,
+            'an unconfirmed CREATE from the preceding plan stays protected');
+        assert.strictEqual(mgr._counterDebt.get('key-6').selectedInCycle, true);
+        assert.strictEqual(mgr._counterDebt.get('key-7').selectedInCycle, false,
+            'a stale stamp is still cleared and stays evictable');
+        assert.strictEqual(mgr._counterDebt.get('key-0').selectedPlanSeq, 2,
+            'debts selected by the new plan carry its sequence');
+    });
+
+    await run('Q-27 the batch residual verdict is computed over processable fills only', () => {
+        const fillA = {
+            op: [FILL_PROCESSING.OPERATION_TYPE, {
+                order_id: '1.7.777', is_maker: true,
+                pays: { asset_id: '1.3.1', amount: 1_000 },
+                receives: { asset_id: '1.3.0', amount: 100 },
+            }],
+            id: 'h-real', block_num: 2400,
+        };
+        const artifact = {
+            op: [FILL_PROCESSING.OPERATION_TYPE, { order_id: '1.7.777', is_maker: true }],
+            id: 'h-artifact', block_num: 2400,
+        };
+        const bot: any = {
+            manager: { orders: new Map() },
+            _staleCleanedOrderIds: new Map(),
+            _staleCleanupRetentionMs: 0,
+            _buildOrphanFillFallbackKey: (f: any) => `fallback|${f.id}`,
+        };
+        const chainOrders: any = { wasRecentlyOwnCancelled: (id: string) => id === '1.7.777' };
+        const skipped = drainedBatchPartialIndexes([fillA, artifact] as any, bot, chainOrders, 'live');
+        assert.strictEqual(skipped.has(0), false,
+            'a skipped self-cancel artifact must not mark the real final fill residual');
+        const kept = drainedBatchPartialIndexes([fillA, artifact] as any, bot, null, 'bootstrap');
+        assert.strictEqual(kept.has(0), true,
+            'control: without the artifact filter, batch order still marks the earlier fill');
+    });
+
+    await run('Q-28 a drained residual verdict survives the matched-fill writer', async () => {
+        const mgr: any = {
+            assets: {
+                assetA: { id: '1.3.0', precision: 6 },
+                assetB: { id: '1.3.1', precision: 6 },
+            },
+            logger: { log: () => {} },
+        };
+        const matched: any = {
+            id: 'slot-30', orderId: '1.7.777', type: ORDER_TYPES.SELL,
+            price: 100, size: 10, state: ORDER_STATES.ACTIVE,
+        };
+        const engine = new SyncEngine(mgr);
+        const base = {
+            matchedGridOrder: matched, orderType: ORDER_TYPES.SELL, precision: 6,
+            filledAmount: 1, filledAmountInt: 1_000_000,
+            currentSizeIntFromGrid: 10_000_000, rawForSaleInt: NaN,
+            chainRefetched: false, chainConfirmsEmpty: true, effectiveRawForSale: NaN,
+            blockNum: 2400, historyId: 'h-777', isMaker: true, fillPrice: 100,
+        };
+        const stamped = await engine._computeFillTransitionResult(mgr, { ...base, isPartial: true });
+        assert.strictEqual(stamped.filledOrder.isPartial, true,
+            'strategy receives the residual stamp even on a full grid transition');
+        const plain = await engine._computeFillTransitionResult(mgr, base);
+        assert.notStrictEqual(plain.filledOrder.isPartial, true,
+            'an unstamped full fill is unchanged');
+    });
+
+    await run('Q-29 the adoption-deferral handoff parks the fill with its verdict', () => {
+        const fs = require('fs');
+        const path = require('path');
+        const src = fs.readFileSync(path.join(__dirname, '..', '..', 'modules', 'dexbot_fill_runtime.ts'), 'utf8');
+        assert.ok(/isUnknownFillOrderAdoptable\(bot, fillOp\)[\s\S]{0,1400}?parkFillsForTotalsRetry\(bot, opts\.chainOrders,[\s\S]{0,200}?isPartial: opts\.isPartial === true/.test(src),
+            'a deferred adoption hands the stamped fill to the bounded retry, not nowhere');
+        for (const label of ['BOOTSTRAP', 'ORPHAN-FILL']) {
+            assert.ok(new RegExp(`label: '${label}'[\\s\\S]{0,400}?chainOrders`).test(src),
+                `${label} supplies the chain seam for the retry`);
+        }
+    });
+
+    await run('Q-30 two fills of one order in one block keep two obligations', () => {
+        const mgr = makeManager();
+        recordCounterDebt(mgr, fullFill(43, { historyId: undefined, block_num: 2043 }));
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(43, {
+            block_num: 2043, historyId: 'h-43a',
+        })), false, 'the first chain fill upgrades the degraded debt');
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(43, {
+            block_num: 2043, historyId: 'h-43b',
+        })), true, 'a second fill in the SAME block is a distinct obligation');
+        assert.strictEqual(mgr._counterDebt.size, 2, 'the second counter is not collapsed into the first');
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(43, {
+            block_num: 2043, historyId: 'h-43a',
+        })), false, 're-delivery of the first fill does not mint a third debt');
+        assert.strictEqual(mgr._counterDebt.size, 2);
+    });
+
+    await run('Q-31 cancel and skip decisions are single-sourced across the batch', () => {
+        const fs = require('fs');
+        const path = require('path');
+        const root = path.join(__dirname, '..', '..', 'modules');
+        const fillSrc = fs.readFileSync(path.join(root, 'dexbot_fill_runtime.ts'), 'utf8');
+        const syncSrc = fs.readFileSync(path.join(root, 'order', 'sync_engine.ts'), 'utf8');
+        assert.ok(/residualCancel = null;/.test(syncSrc) && /residualCancels: result\.isFull && result\.residualCancel/.test(syncSrc),
+            'a fill reclassified as partial never cancels the order its slot still references');
+        assert.ok(/const decisions = classifyDrainedFills\(allFills, bot, chainOrders, 'live'\)/.test(fillSrc)
+            && /const decision = decisionByIndex\.get\(i\)/.test(fillSrc)
+            && /decision\?\.selfCancelArtifact/.test(fillSrc),
+            'the drain loop reuses the batch skip decision instead of re-asking a stateful predicate');
+        assert.ok(/preserveOnOverflow: true/.test(fillSrc),
+            'an adoption-deferred fill is never dropped by the parked-queue cap');
     });
 
     console.log(`\nONE-FILL-ONE-COUNTER: ${passed} passed, ${failed} failed`);

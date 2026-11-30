@@ -102,6 +102,90 @@ const { readOpenOrdersGuarded } = chainOrders;
 
 type ChainOrdersLike = typeof chainOrders;
 
+export interface DrainedFillDecision {
+    fill: IncomingFill;
+    index: number;
+    processable: boolean;
+    selfCancelArtifact: boolean;
+    staleCleaned: boolean;
+}
+
+/**
+ * Decide ONCE per drained batch which fills reach a writer. The batch-order
+ * residual verdict and the processing loop must use the SAME decision: the
+ * self-cancel and stale-clean predicates are time/state-dependent (TTL entries
+ * are pruned lazily, new cancels can be recorded), so re-asking them after an
+ * await in the loop can disagree with the verdict computed at the top.
+ */
+export function classifyDrainedFills(
+    fills: readonly IncomingFill[],
+    bot: BotLike,
+    chainOrders: ChainOrdersLike | null | undefined,
+    mode: 'live' | 'bootstrap'
+): DrainedFillDecision[] {
+    const decisions: DrainedFillDecision[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < fills.length; i++) {
+        const fill = fills[i];
+        const base: DrainedFillDecision = {
+            fill, index: i, processable: false, selfCancelArtifact: false, staleCleaned: false
+        };
+        if (!fill || fill.op?.[0] !== FILL_PROCESSING.OPERATION_TYPE) { decisions.push(base); continue; }
+        const fillOp = fill.op[1];
+        if (mode === 'live' && chainOrders && typeof chainOrders.wasRecentlyOwnCancelled === 'function') {
+            const hasFillEconomics = !!(fillOp?.pays?.asset_id && fillOp?.pays?.amount != null
+                && fillOp?.receives?.asset_id && fillOp?.receives?.amount != null);
+            if (chainOrders.wasRecentlyOwnCancelled(fillOp.order_id) && !hasFillEconomics) {
+                decisions.push({ ...base, selfCancelArtifact: true });
+                continue;
+            }
+        }
+        const gridOrder = bot.manager.orders.get(fillOp.order_id) ||
+            (Array.from(bot.manager.orders.values())).find((o) => o.orderId === fillOp.order_id);
+        if (mode === 'live' && !gridOrder) {
+            const staleMarkedAt = bot._staleCleanedOrderIds?.get(fillOp.order_id);
+            if (staleMarkedAt != null && Date.now() - staleMarkedAt <= bot._staleCleanupRetentionMs) {
+                decisions.push({ ...base, staleCleaned: true });
+                continue;
+            }
+        }
+        const key = buildFillKey(fill)
+            ?? (gridOrder ? null : bot._buildOrphanFillFallbackKey?.(fill));
+        if (key) {
+            if (seen.has(key)) continue; // a replayed duplicate is not a distinct occurrence
+            seen.add(key);
+        }
+        decisions.push({ ...base, processable: true });
+    }
+    return decisions;
+}
+
+/** Processable fills (the set the batch verdict is computed over). */
+export function processableDrainedFills(
+    fills: readonly IncomingFill[],
+    bot: BotLike,
+    chainOrders: ChainOrdersLike | null | undefined,
+    mode: 'live' | 'bootstrap'
+): Array<{ fill: IncomingFill; index: number }> {
+    return classifyDrainedFills(fills, bot, chainOrders, mode)
+        .filter((d) => d.processable)
+        .map(({ fill, index }) => ({ fill, index }));
+}
+
+/** Residual indexes over the fills that are actually processed, mapped back to batch indexes. */
+export function drainedBatchPartialIndexes(
+    fills: readonly IncomingFill[],
+    bot: BotLike,
+    chainOrders: ChainOrdersLike | null | undefined,
+    mode: 'live' | 'bootstrap'
+): Set<number> {
+    const eligible = processableDrainedFills(fills, bot, chainOrders, mode);
+    const partialInEligible = partialFillIndexes(eligible.map((e) => e.fill));
+    const result = new Set<number>();
+    eligible.forEach((e, j) => { if (partialInEligible.has(j)) result.add(e.index); });
+    return result;
+}
+
 export interface FillOpLike {
     order_id?: string;
     [key: string]: unknown;
@@ -119,6 +203,8 @@ interface SweepOrphanFillOptions {
     replayMessage?: ReplayMessageFn;
     /** Residual fills owe no counter; derived from the drained batch order. */
     isPartial?: boolean;
+    /** Used to park an adoption-deferred fill for a bounded post-sync retry. */
+    chainOrders?: ChainOrdersLike;
 }
 
 /**
@@ -235,6 +321,22 @@ async function processSweepOrphanFill(bot: BotLike, fill: unknown, fillOp: FillO
         if (orphanFillKey) {
             processedFillKeys.delete(orphanFillKey);
             bot._recentlyQueuedFills?.delete?.(orphanFillKey);
+        }
+        // The old comment promised reprocessing but no caller did it: the fill
+        // was already spliced out of the live queue, so its verdict and chain
+        // identity died here. Park it on the existing bounded retry so the
+        // adoption sync can finish and the next drain attributes the fill to
+        // the now-known slot (with its residual verdict intact).
+        if (opts.chainOrders) {
+            parkFillsForTotalsRetry(bot, opts.chainOrders, [
+                { ...(fill as IncomingFill), isPartial: opts.isPartial === true }
+            ], { preserveOnOverflow: true });
+        } else {
+            (opts.logger ?? bot.manager.logger).log?.(
+                `[${opts.label}] Adoption-deferred fill could not be parked (no chain seam); ` +
+                'the fill must be re-queued by the caller after the adoption sync',
+                'warn'
+            );
         }
         return true;
     }
@@ -934,8 +1036,14 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
 
     const startTime = Date.now();
     const fills = bot._incomingFillQueue.splice(0);
-    const partialIdx = partialFillIndexes(fills);
-    const orderCounts = fillOrderCounts(fills);
+    // Batch order is evidence only for fills that actually reach a writer;
+    // skipped artifacts/replays must not decide another fill's verdict.
+    const eligible = processableDrainedFills(fills, bot, chainOrders, 'bootstrap');
+    const eligibleFills = eligible.map((e) => e.fill);
+    const partialInEligible = partialFillIndexes(eligibleFills);
+    const partialIdx = new Set<number>();
+    eligible.forEach((e, j) => { if (partialInEligible.has(j)) partialIdx.add(e.index); });
+    const orderCounts = fillOrderCounts(eligibleFills);
     const validFills: QueuedFill[] = [];
     const processedFillKeys = new Set<string>();
     let requiresOpenOrdersSync = false;
@@ -949,7 +1057,7 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
             (Array.from(bot.manager.orders.values())).find((o) => o.orderId === fillOp.order_id);
         if (!gridOrder) {
             if (await processSweepOrphanFill(bot, fill, fillOp, processedFillKeys, {
-                context: 'BOOTSTRAP', label: 'BOOTSTRAP',
+                context: 'BOOTSTRAP', label: 'BOOTSTRAP', chainOrders,
                 // A drain that parked this fill may have already proved it is a
                 // residual; the current batch can hold it alone (totals-parked
                 // retry), so batch order is not the only evidence.
@@ -1134,15 +1242,27 @@ function releaseFillDedupeKeys(bot: BotLike, processedFillKeys: Set<string>, fil
  * @param {unknown[]} fills - Raw fill events to park
  * @param {Object} [options]
  * @param {number} [options.retryDelayMs] - Override the computed backoff (tests)
+ * @param {boolean} [options.preserveOnOverflow] - Never drop these fills when
+ *   the park is full (adoption-deferred fills have not been attributed at all,
+ *   so dropping one loses proceeds AND its counter; the dedupe key is already
+ *   released, so no other path can recover it).
  */
-export function parkFillsForTotalsRetry(bot: BotLike, chainOrders: ChainOrdersLike, fills: unknown[], options: { retryDelayMs?: number } = {}) {
+export function parkFillsForTotalsRetry(bot: BotLike, chainOrders: ChainOrdersLike, fills: unknown[], options: { retryDelayMs?: number; preserveOnOverflow?: boolean } = {}) {
     if (!bot || !Array.isArray(fills) || fills.length === 0) return;
     if (!Array.isArray(bot._fillTotalsParkedFills)) bot._fillTotalsParkedFills = [];
     const parked = bot._fillTotalsParkedFills;
     const maxParked = Number(NATIVE_CLIENT.SUBSCRIPTIONS.MAX_INCOMING_FILL_QUEUE) > 0
         ? Number(NATIVE_CLIENT.SUBSCRIPTIONS.MAX_INCOMING_FILL_QUEUE)
         : 1000;
-    if (parked.length + fills.length > maxParked) {
+    if (parked.length + fills.length > maxParked && options.preserveOnOverflow === true) {
+        // The cap is a backstop for totals-parked replays, not a licence to
+        // silently lose an unattributed fill. Keep them and make the overshoot
+        // loud; the retry still drains and clears the parked set.
+        bot.manager?.logger?.log?.(
+            `[FILL] Totals-retry park at cap ${maxParked}: keeping ${fills.length} unattributed fill(s) past the cap`,
+            'error'
+        );
+    } else if (parked.length + fills.length > maxParked) {
         // Cap overflow: drop OLDEST first (parked front, then incoming front)
         // so the surviving set reflects the most current chain state. Either
         // direction is fund-loss without the fund-drift backstop; newest-wins
@@ -1387,7 +1507,15 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
                 bot._metrics.maxQueueDepth = Math.max(bot._metrics.maxQueueDepth, bot._incomingFillQueue.length);
 
                 const allFills = bot._incomingFillQueue.splice(0);
-                const partialIdx = partialFillIndexes(allFills);
+                // One classification for the whole batch: the loop below must
+                // honour the same self-cancel/stale decisions the verdict used,
+                // even after earlier fills awaited RPCs.
+                const decisions = classifyDrainedFills(allFills, bot, chainOrders, 'live');
+                const decisionByIndex = new Map(decisions.map((d) => [d.index, d]));
+                const processable = decisions.filter((d) => d.processable);
+                const partialInProcessable = partialFillIndexes(processable.map((d) => d.fill));
+                const partialIdx = new Set<number>();
+                processable.forEach((d, j) => { if (partialInProcessable.has(j)) partialIdx.add(d.index); });
 
                 const validFills: QueuedFill[] = [];
                 const processedFillKeys = new Set<string>();
@@ -1398,13 +1526,9 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
                     const fill = allFills[i];
                     if (fill && fill.op && fill.op[0] === FILL_PROCESSING.OPERATION_TYPE) {
                         const fillOp = fill.op[1];
+                        const decision = decisionByIndex.get(i);
 
-                        const hasFillEconomics = fillOp?.pays?.asset_id && fillOp?.pays?.amount != null
-                            && fillOp?.receives?.asset_id && fillOp?.receives?.amount != null;
-
-                        if (chainOrders && typeof chainOrders.wasRecentlyOwnCancelled === 'function'
-                            && chainOrders.wasRecentlyOwnCancelled(fillOp.order_id)
-                            && !hasFillEconomics) {
+                        if (decision?.selfCancelArtifact) {
                             bot.manager.logger.log(
                                 `[SELF-CANCEL] Skipping non-economic fill artifact for order ${fillOp.order_id} (just cancelled by this bot)`,
                                 'debug'
@@ -1417,11 +1541,10 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
                         if (!gridOrder) {
                             const staleMarkedAt = bot._staleCleanedOrderIds.get(fillOp.order_id);
                             if (staleMarkedAt != null) {
-                                const staleAgeMs = Date.now() - staleMarkedAt;
-                                if (staleAgeMs <= bot._staleCleanupRetentionMs) {
+                                if (decision?.staleCleaned) {
                                     bot.manager.logger.log(
                                         `[ORPHAN-FILL] Skipping double-credit for stale-cleaned order ${fillOp.order_id} ` +
-                                        `(funds already freed by batch cleanup, age=${staleAgeMs}ms)`,
+                                        `(funds already freed by batch cleanup, age=${Date.now() - staleMarkedAt}ms)`,
                                         'warn'
                                     );
                                     continue;
@@ -1432,6 +1555,7 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
                             if (await processSweepOrphanFill(bot, fill, fillOp, processedFillKeys, {
                                 context: 'ORPHAN-FILL',
                                 label: 'ORPHAN-FILL',
+                                chainOrders,
                                 replayMessage: (op: FillOpLike) => `[ORPHAN-FILL] Replay detected for ${op.order_id}; skipping duplicate credit`,
                                 // Preserve a residual verdict stamped by an
                                 // earlier drain (e.g. a totals-parked retry):

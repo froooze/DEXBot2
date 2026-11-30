@@ -45,28 +45,45 @@ export interface CounterFillInput {
 }
 
 /**
- * Degraded debts for one chain order (oldest first). The open-orders sync sees
- * an order disappear without a chain fill event and can only write a degraded
- * key; the history writer later carries the full `orderId:block:historyId`
- * triple. They describe the same trade, so the degraded entry is upgraded to
- * the chain key instead of becoming a second obligation.
- *
- * Deliberately chain-key-format-specific: two DISTINCT chain-keyed full fills
- * of the same order must NOT be merged (the dust-upgrade path can treat a fill
- * as full while a chain residual remains and is later filled again).
+ * Debt keys for one TRADE, identified by order + block. The open-orders writer
+ * has no history id; the block is the only identity it shares with the history
+ * writer. A later fill of the same order lives in a different block, so joining
+ * on (order, block) does not merge distinct fills — unlike joining on the order
+ * alone, which silently dropped a counter owed by a second trade.
  */
-function degradedKeysForOrder(debt: Map<string, CounterDebtEntry>, orderId: string): string[] {
-    if (!orderId) return [];
-    const prefix = `degraded|${orderId}|`;
+function degradedKeysForTrade(debt: Map<string, CounterDebtEntry>, orderId: string, block: string): string[] {
+    if (!orderId || !block) return [];
+    const prefix = `degraded|${orderId}|${block}|`;
     return [...debt.keys()].filter((key) => key.startsWith(prefix));
 }
 
-/** A full-identity debt for this chain order, if the history writer already won the race. */
-function chainKeyForOrder(debt: Map<string, CounterDebtEntry>, orderId: string): string | null {
-    if (!orderId) return null;
-    const prefix = `${orderId}:`;
-    for (const key of debt.keys()) {
-        if (key.startsWith(prefix)) return key;
+function chainKeysForTrade(debt: Map<string, CounterDebtEntry>, orderId: string, block: string): string[] {
+    if (!orderId || !block) return [];
+    const prefix = `${orderId}:${block}:`;
+    return [...debt.keys()].filter((key) => key.startsWith(prefix));
+}
+
+/**
+ * Record another identity for the same trade on an existing debt. The Map key
+ * is never migrated: a plan may already have stamped it into a CREATE op, and
+ * rewriting the key would orphan that stamp (and let a second counter be
+ * minted when the debt stays owed).
+ */
+function addDebtAlias(entry: CounterDebtEntry | undefined, key: string): void {
+    if (!entry || !key || entry.fillKey === key) return;
+    if (!Array.isArray(entry.aliases)) entry.aliases = [];
+    if (!entry.aliases.includes(key)) entry.aliases.push(key);
+}
+
+/** Resolve a stamped fill key to the live Map key, following same-trade aliases. */
+export function findCounterDebtKeyByStamp(
+    debt: Map<string, CounterDebtEntry> | null | undefined,
+    stampedKey: unknown
+): string | null {
+    if (!(debt instanceof Map) || typeof stampedKey !== 'string') return null;
+    if (debt.has(stampedKey)) return stampedKey;
+    for (const [key, entry] of debt) {
+        if (Array.isArray(entry?.aliases) && entry.aliases.includes(stampedKey)) return key;
     }
     return null;
 }
@@ -122,37 +139,60 @@ export function recordCounterDebt(manager: OrderManagerLike, fill: CounterFillIn
             historyId: fill.historyId
         });
         const orderId = fill.orderId != null ? String(fill.orderId) : '';
+        const blockNum = fill.blockNum ?? fill.block_num;
+        const block = blockNum == null ? '' : String(blockNum);
         let key: string;
         let prior: CounterDebtEntry | undefined;
         if (chainKey) {
-            // Upgrade ONE degraded debt from the open-orders writer to the
-            // full chain identity rather than minting a second obligation.
-            // Preserve its age/attempts so the ranked quota does not reorder
-            // it. Any further degraded entries for this order stay owed: the
-            // conservative direction is a duplicate counter, not a lost one.
-            // Only migrate when no exact chain debt exists yet. If both are
-            // present they are distinct obligations (the dust-upgrade path can
-            // fully settle one fill while another is still owed); merging them
-            // would silently lose a counter.
-            const degraded = debt.has(chainKey) ? [] : degradedKeysForOrder(debt, orderId);
-            if (degraded.length > 0) {
-                prior = debt.get(degraded[0]);
-                debt.delete(degraded[0]);
+            // Exact re-delivery — including a chain key already aliased onto a
+            // stable degraded entry — replaces that one obligation in place.
+            const existing = findCounterDebtKeyByStamp(debt, chainKey);
+            if (existing) {
+                key = existing;
+                prior = debt.get(existing);
             } else {
-                prior = debt.get(chainKey);
+                // Look for the SAME TRADE under the open-orders degraded key
+                // (same order + block), not for any debt of this order. A
+                // degraded entry that already aliases another chain key of this
+                // trade is spent: a second fill in the SAME block is a distinct
+                // obligation and must mint its own debt.
+                const chainPrefix = `${orderId}:${block}:`;
+                const degraded = degradedKeysForTrade(debt, orderId, block).filter((k) => {
+                    const aliases = debt.get(k)?.aliases;
+                    return !Array.isArray(aliases) || !aliases.some((a) => a.startsWith(chainPrefix));
+                });
+                const sameTradeChain = chainKeysForTrade(debt, orderId, block);
+                if (degraded.length > 0 && sameTradeChain.length === 0) {
+                    // Keep the degraded Map key: a plan may already have stamped
+                    // it into a CREATE. Alias the chain key (and any other
+                    // degraded spellings of this trade) so either stamp settles
+                    // this one debt instead of minting a second counter.
+                    key = degraded[0];
+                    prior = debt.get(key);
+                    for (const extra of degraded) addDebtAlias(prior, extra === key ? chainKey : extra);
+                    for (const extra of degraded.slice(1)) debt.delete(extra);
+                } else {
+                    key = chainKey;
+                }
             }
-            key = chainKey;
         } else {
-            // A degraded fill is already owed — possibly under a full chain
-            // key from the history writer. Never mint a second debt for it,
-            // even when the two writers resolved different prices.
-            if (chainKeyForOrder(debt, orderId) || degradedKeysForOrder(debt, orderId).length > 0) return false;
             // A degraded fill without the full chain triple gets a chain-derived
             // fallback only. The GRID SLOT id must never enter a debt key: a
             // regeneration reuses slot ids, which would mint a second obligation
             // for the same trade (or collide with an unrelated fill at that slot).
-            key = `degraded|${orderId}|${String(fill.blockNum ?? fill.block_num ?? '')}|${String(fill.price ?? '')}`;
+            key = `degraded|${orderId}|${block}|${String(fill.price ?? '')}`;
             prior = debt.get(key);
+            if (!prior) {
+                // Two writers key the same trade differently. Join on order +
+                // block (the only identity they share); a DIFFERENT block is a
+                // different fill of the same order and still owes its counter.
+                const degraded = degradedKeysForTrade(debt, orderId, block);
+                const sameTradeChain = chainKeysForTrade(debt, orderId, block);
+                if (sameTradeChain.length > 0 || degraded.length > 0) {
+                    addDebtAlias(debt.get(sameTradeChain[0] ?? degraded[0]), key);
+                    return false;
+                }
+            }
         }
         // With a zero-width gap the fill and counter slots share a price,
         // which the direction rule blocks; step one rung across the pivot.
@@ -167,7 +207,9 @@ export function recordCounterDebt(manager: OrderManagerLike, fill: CounterFillIn
             at: prior?.at ?? Date.now(),
             attempts: prior?.attempts ?? 0,
             lastDeferReason: prior?.lastDeferReason,
-            selectedInCycle: prior?.selectedInCycle
+            selectedInCycle: prior?.selectedInCycle,
+            selectedPlanSeq: prior?.selectedPlanSeq,
+            aliases: prior?.aliases
         };
         debt.set(key, entry);
         if (!prior) {

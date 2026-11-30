@@ -691,6 +691,18 @@ export interface CounterDebtEntry {
   lastDeferReason?: string;
   /** True while this debt is selected into the current plan; never evict it. */
   selectedInCycle?: boolean;
+  /**
+   * Plan sequence of the stamp that selected this debt. A stamp from the
+   * immediately preceding plan may still be broadcasting; older stamps are
+   * stale and must not block cap eviction.
+   */
+  selectedPlanSeq?: number;
+  /**
+   * Other fill identities proven to be the SAME trade (open-orders degraded key
+   * vs. history-writer chain key). The Map key stays stable so a stamp already
+   * written into a plan can still settle the debt.
+   */
+  aliases?: string[];
 }
 
 /** An unmatched chain order surfaced by a sync pass. */

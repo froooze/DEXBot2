@@ -211,6 +211,8 @@ interface FillEntry {
     historyId?: string;
     orderId: string | undefined;
     fillKey: string;
+    /** Residual verdict stamped by an earlier drain (totals-parked retry). */
+    isPartial: boolean;
     isMaker: boolean;
     paysAmountRaw: number;
     paysAssetId: string | null | undefined;
@@ -245,6 +247,12 @@ interface FillTransitionParams {
     blockNum?: number;
     historyId?: string;
     isMaker: boolean;
+    /**
+     * Residual verdict stamped by an earlier drain. Chain/grid size can be
+     * stale or already reduced by a sibling's pass-1 application, so the
+     * matched-fill writer must not re-derive a full fill from that alone.
+     */
+    isPartial?: boolean;
     /**
      * Execution price (quote per base) from the chain fill / chain order, when
      * known. The fill record must carry the REAL trade price: `matchedGridOrder`
@@ -1769,7 +1777,7 @@ class SyncEngine {
     }
 
     async _computeFillTransitionResult(mgr: OrderManagerLike, params: FillTransitionParams) {
-        const { matchedGridOrder, orderType, precision, filledAmount, filledAmountInt, currentSizeIntFromGrid, chainRefetched, chainConfirmsEmpty, effectiveRawForSale, blockNum, historyId, isMaker, fillPrice } = params;
+        const { matchedGridOrder, orderType, precision, filledAmount, filledAmountInt, currentSizeIntFromGrid, chainRefetched, chainConfirmsEmpty, effectiveRawForSale, blockNum, historyId, isMaker, isPartial, fillPrice } = params;
         // Fill price provenance: prefer the real execution price, fall back to
         // the slot level only when no chain price/amounts are available.
         const resolvedFillPrice = Number.isFinite(Number(fillPrice)) && Number(fillPrice) > 0
@@ -1909,6 +1917,26 @@ class SyncEngine {
             );
         }
 
+        // STAMPED VERDICT: a residual proved in an earlier drain keeps its
+        // status at the MATCHED-fill writer too. The unmatched writer already
+        // reads the stamp; without this, a totals-parked retry drained alone
+        // re-derived fullness from a stale grid size / already-applied chain
+        // amount and minted a counter for a fill that still had a remainder.
+        // Positive chain proof of an empty order (or a zero remainder) still
+        // wins — those are facts the stamp cannot contradict.
+        if (isPartial === true && isEffectivelyFull && !resolvedChainConfirmsEmpty && newSizeInt > 0) {
+            isEffectivelyFull = false;
+            // The sub-dust branch may have queued a cancel of the chain order
+            // while it still believed this was full. A PARTIAL slot keeps that
+            // orderId, so cancelling it now would leave a ghost binding.
+            residualCancel = null;
+            mgr.logger.log(
+                `[SYNC] Order ${matchedGridOrder.orderId} (slot ${matchedGridOrder.id}) keeps the drained residual verdict ` +
+                `(no chain proof the remainder is gone); no counter is owed for this fill.`,
+                'debug'
+            );
+        }
+
         let fullUpdate: ManagedOrder | undefined;
         let partialUpdate: ManagedOrder | undefined;
         let filledOrderResult: ManagedOrder & { blockNum?: number; historyId?: string; isMaker?: boolean };
@@ -1921,7 +1949,12 @@ class SyncEngine {
                 price: resolvedFillPrice,
                 blockNum,
                 historyId,
-                isMaker
+                isMaker,
+                // Carry a drained residual verdict into strategy even when the
+                // grid transition is full: a full transition can be based on a
+                // stale size, and strategy must still refuse to mint a counter
+                // (or virtualize the slot) for a fill proved residual earlier.
+                ...(isPartial === true ? { isPartial: true } : {})
             };
         } else {
             filledOrderResult = {
@@ -2108,6 +2141,7 @@ class SyncEngine {
                         blockNum,
                         historyId,
                         isMaker,
+                        isPartial: fill.isPartial === true,
                         fillPrice: ctx.fillPrice,
                         alreadyAppliedInt: Math.max(0, Math.round(Number((fillOp as unknown as { __chainSizeAppliedInt?: number }).__chainSizeAppliedInt) || 0)),
                     });
@@ -2143,7 +2177,9 @@ class SyncEngine {
                     filledOrders,
                     updatedOrders,
                     partialFill: result.isFull ? false : true,
-                    residualCancels: result.residualCancel ? [result.residualCancel] : []
+                    // Mirror the batch path: only a full transition may cancel a
+                    // chain remainder. A PARTIAL slot still references that order.
+                    residualCancels: result.isFull && result.residualCancel ? [result.residualCancel] : []
                 };
                 } finally {
                     // Lower the guard before the final consolidated recalc so the
@@ -2211,6 +2247,7 @@ class SyncEngine {
 
             fillEntries.push({
                 fill, fillOp, blockNum, historyId, orderId, fillKey,
+                isPartial: fill.isPartial === true,
                 isMaker, paysAmountRaw, paysAssetId, receivesAmountRaw, receivesAssetId
             });
         }
@@ -2428,6 +2465,10 @@ class SyncEngine {
                             blockNum: lastCtx.entry.blockNum,
                             historyId: lastCtx.entry.historyId,
                             isMaker: lastCtx.entry.isMaker,
+                            // A group is as residual as its LAST occurrence:
+                            // earlier ones were stamped partial by batch order,
+                            // the final one decides whether a counter is owed.
+                            isPartial: lastCtx.entry.isPartial === true,
                             fillPrice: lastCtx.fillPrice,
                             alreadyAppliedInt: Math.min(totalFilledAmountInt, Math.max(0, totalAppliedInt)),
                         });

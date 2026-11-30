@@ -35,6 +35,7 @@ const { validateCreateTargetSlots, evaluateCommit, hasExecutableActions, stampGa
 import * as math from './order/utils/math.js';
 const { validateOrderSize, findCrossedOrder, sameGridLevel, isEvacuationRotationAllowed, isEvacuationSizeStillValid, getSellStartIdx, getPrecisionByOrderType, isSlotIndexInGapBand, getAssetFeesSafe, blockchainToFloat, floatToBlockchainInt, quantizeFloat } = math;
 import { parseSlotIndex } from './order/utils/slot.js';
+import { findCounterDebtKeyByStamp } from './order/utils/counter_debt.js';
 import type { PlacementLease } from './order/placement_lock.js';
 import { takePlanLease } from './order/placement_lock.js';
 
@@ -6634,8 +6635,12 @@ function clearCounterDebtsFromContexts(bot: BotLike, contexts: unknown[] | null 
         const key = (typeof ctx?.counterForFillKey === 'string' ? ctx.counterForFillKey : null)
             ?? (typeof ctx?.order?.metadata?.counterForFillKey === 'string' ? ctx.order.metadata.counterForFillKey : null)
             ?? (typeof ctx?.rotation?.order?.metadata?.counterForFillKey === 'string' ? ctx.rotation.order.metadata.counterForFillKey : null);
-        if (key && debt.has(key)) {
-            debt.delete(key);
+        // The debt key is stable, but two writers can carry different identities
+        // for the SAME trade (degraded open-orders key vs. history chain key).
+        // Resolve aliases so a stamp written before the upgrade still settles.
+        const resolvedKey = findCounterDebtKeyByStamp(debt, key);
+        if (resolvedKey) {
+            debt.delete(resolvedKey);
             if (bot.manager._metrics) {
                 bot.manager._metrics.counterOrdersPlacedCount = (bot.manager._metrics.counterOrdersPlacedCount || 0) + 1;
                 bot.manager._metrics.counterDebtSlotsCount = debt.size;
