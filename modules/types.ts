@@ -1032,6 +1032,7 @@ export interface AccountOrdersLike {
   loadLastFillPivot?(forceReload?: boolean): unknown;
   loadLastMarketFill?(forceReload?: boolean): unknown;
   loadPendingFillCrawls(forceReload?: boolean): unknown[];
+  loadCounterDebts?(forceReload?: boolean): unknown[];
   loadRecentFillKeys(forceReload?: boolean): unknown;
   loadPersistedAssets(forceReload?: boolean): { assetA?: AssetInfo; assetB?: AssetInfo } | null;
   loadBtsBalance(forceReload?: boolean): unknown;

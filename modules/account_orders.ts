@@ -16,8 +16,8 @@
  * 1. AccountOrders(options) - Class for per-bot order persistence
  *    Constructor options: { botKey, ordersDir?, profilesPath? } (botKey required, throws if missing)
  *    Methods:
- *      syncMeta(botConfig), storeMasterGrid(orders, btsFeesOwed, boundaryIdx, assets, debugInputs, recentFillKeys, genesis, gapEvacStreaks, pendingFillCrawls, lastFillPivot, lastMarketFill)
- *      loadGrid(forceReload), loadRecentFillKeys(forceReload), loadPersistedAssets(forceReload), loadPendingFillCrawls(forceReload)
+ *      syncMeta(botConfig), storeMasterGrid(orders, btsFeesOwed, boundaryIdx, assets, debugInputs, recentFillKeys, genesis, gapEvacStreaks, pendingFillCrawls, lastFillPivot, lastMarketFill, counterDebts)
+ *      loadGrid(forceReload), loadRecentFillKeys(forceReload), loadPersistedAssets(forceReload), loadPendingFillCrawls(forceReload), loadCounterDebts(forceReload)
  *      loadBoundaryIdx(forceReload), loadBtsBalance(forceReload), loadBtsFeesOwed(forceReload), loadGapEvacStreaks(forceReload), loadGenesis(forceReload), loadLastFillPivot(forceReload), loadLastMarketFill(forceReload)
  *      clearGrid(), clearPersistedBoundary(), clearPersistedLastFillPivot(), clearPersistedLastMarketFill(), clearLastFillGuardRows(), restoreLastFillGuardRows(pivot, marketFill), backupSnapshot(reason)
  *      loadProcessedFills(options), updateProcessedFillsBatch(fills), cleanOldProcessedFills(olderThanMs)
@@ -179,6 +179,21 @@ interface BotMeta {
   updatedAt: string;
 }
 
+/** Sanitized on-disk shape of one owed counter. Mirrors CounterDebtEntry but
+ *  drops process-only bookkeeping that cannot survive a grid generation. */
+interface PersistedCounterDebt {
+  fillKey: string;
+  fillSide: string;
+  fillSlotId: string;
+  counterSide: string;
+  counterSlotId: string;
+  at: number;
+  price?: number | null;
+  aliases?: string[];
+  attempts?: number;
+  lastDeferReason?: string;
+}
+
 interface SerializedOrder {
   id: string | null;
   type: string | null;
@@ -204,6 +219,8 @@ interface BotData {
   lastUpdated: string;
   gapEvacStreaks?: Record<string, number>;
   pendingFillCrawls?: { slotId: string; side: string; ts: number }[];
+  /** In-flight counter obligations restored after a crash (slot-scoped, bounded). */
+  counterDebts?: PersistedCounterDebt[];
   lastFillPivot?: unknown;
   /** Bot-scoped last-market-fill reference (survives grid regeneration). */
   lastMarketFill?: { price: number; type: string; fillsAt: number };
@@ -412,7 +429,7 @@ class AccountOrders {
    * @param {Object|null} recentFillKeys - Optional fill key dedup snapshot for crash recovery
    * @param {Object|null} genesis - Optional frozen genesis (priceLevels etc)
    */
-  async storeMasterGrid(orders: unknown[] = [], btsFeesOwed: number | null = null, boundaryIdx: number | null = null, assets: Record<string, unknown> | null = null, debugInputs: unknown = null, recentFillKeys: Record<string, unknown> | null = null, genesis: unknown = null, gapEvacStreaks: unknown = undefined, pendingFillCrawls: unknown = undefined, lastFillPivot: unknown = undefined, lastMarketFill: unknown = undefined) {
+  async storeMasterGrid(orders: unknown[] = [], btsFeesOwed: number | null = null, boundaryIdx: number | null = null, assets: Record<string, unknown> | null = null, debugInputs: unknown = null, recentFillKeys: Record<string, unknown> | null = null, genesis: unknown = null, gapEvacStreaks: unknown = undefined, pendingFillCrawls: unknown = undefined, lastFillPivot: unknown = undefined, lastMarketFill: unknown = undefined, counterDebts: unknown = undefined) {
     // Use AsyncLock to serialize read-modify-write operations
     await this._persistenceLock.acquire(async () => {
       // Reload from disk before writing to prevent race conditions
@@ -490,6 +507,41 @@ class AccountOrders {
           this.data.pendingFillCrawls = sanitized;
         } else {
           delete this.data.pendingFillCrawls;
+        }
+      }
+
+      // Owed counters (restart resilience): a fill can be credited and its
+      // counter CREATE broadcast, then the process dies before confirmation.
+      // The in-memory debt ledger would be empty on restart, so the opposite
+      // rail hole is refilled same-side. Persist the slot-scoped obligations
+      // alongside the crawls; an empty array is an explicit clear so settled
+      // debts never resurrect. Non-array (legacy callers) leaves the row alone.
+      if (counterDebts !== undefined) {
+        const sanitized: PersistedCounterDebt[] = [];
+        if (Array.isArray(counterDebts)) {
+          for (const e of counterDebts.slice(-500)) {
+            if (!e || typeof e.fillKey !== 'string' || !e.fillKey
+              || (e.fillSide !== 'buy' && e.fillSide !== 'sell')
+              || (e.counterSide !== 'buy' && e.counterSide !== 'sell')
+              || typeof e.fillSlotId !== 'string' || !e.fillSlotId
+              || typeof e.counterSlotId !== 'string' || !e.counterSlotId
+              || !Number.isFinite(Number(e.at))) continue;
+            const entry: PersistedCounterDebt = {
+              fillKey: e.fillKey, fillSide: e.fillSide, fillSlotId: e.fillSlotId,
+              counterSide: e.counterSide, counterSlotId: e.counterSlotId,
+              at: Number(e.at),
+            };
+            if (Number.isFinite(Number(e.price))) entry.price = Number(e.price);
+            if (Array.isArray(e.aliases)) entry.aliases = e.aliases.filter((a: unknown) => typeof a === 'string').slice(0, 8);
+            if (Number.isFinite(Number(e.attempts))) entry.attempts = Number(e.attempts);
+            if (typeof e.lastDeferReason === 'string') entry.lastDeferReason = e.lastDeferReason;
+            sanitized.push(entry);
+          }
+        }
+        if (sanitized.length > 0) {
+          this.data.counterDebts = sanitized;
+        } else {
+          delete this.data.counterDebts;
         }
       }
 
@@ -849,6 +901,37 @@ class AccountOrders {
   }
 
   /**
+   * Load persisted owed counters for this bot.
+   * @param {boolean} forceReload - If true, reload from disk
+   * @returns {Array} Sanitized counter debt entries (possibly empty)
+   */
+  loadCounterDebts(forceReload: boolean = false): PersistedCounterDebt[] {
+    this._ensureLoaded(forceReload);
+    const out: PersistedCounterDebt[] = [];
+    const stored = this.data && this.data.counterDebts;
+    if (Array.isArray(stored)) {
+      for (const e of stored) {
+        if (!e || typeof e.fillKey !== 'string' || !e.fillKey
+          || (e.fillSide !== 'buy' && e.fillSide !== 'sell')
+          || (e.counterSide !== 'buy' && e.counterSide !== 'sell')
+          || typeof e.fillSlotId !== 'string' || !e.fillSlotId
+          || typeof e.counterSlotId !== 'string' || !e.counterSlotId
+          || !Number.isFinite(Number(e.at))) continue;
+        out.push({
+          fillKey: e.fillKey, fillSide: e.fillSide, fillSlotId: e.fillSlotId,
+          counterSide: e.counterSide, counterSlotId: e.counterSlotId,
+          at: Number(e.at),
+          ...(Number.isFinite(Number(e.price)) ? { price: Number(e.price) } : {}),
+          ...(Array.isArray(e.aliases) ? { aliases: e.aliases.filter((a: unknown) => typeof a === 'string') } : {}),
+          ...(Number.isFinite(Number(e.attempts)) ? { attempts: Number(e.attempts) } : {}),
+          ...(typeof e.lastDeferReason === 'string' ? { lastDeferReason: e.lastDeferReason } : {}),
+        });
+      }
+    }
+    return out;
+  }
+
+  /**
    * Load BTS blockchain fees owed for this bot.
    * BTS fees accumulate during fill processing and must persist across restarts
    * to ensure they are properly deducted from proceeds during rotation.
@@ -880,6 +963,10 @@ class AccountOrders {
       // are relative deltas against the deleted boundary/grid, so a rebuilt
       // generation must not inherit them (the rebuild re-anchors absolutely).
       delete this.data.pendingFillCrawls;
+      // Counter debts are slot-scoped to the deleted generation: a rebuilt
+      // grid reuses slot ids for different rungs, so restoring them would
+      // stamp counters onto unrelated orders.
+      delete this.data.counterDebts;
       // The persisted LAST-FILL-GUARD pivot belongs to the deleted snapshot's
       // generation (its slot ids and genesis): a rebuilt grid must re-arm on
       // a fresh fill, not inherit a pivot validated against wiped geometry.

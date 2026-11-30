@@ -1096,6 +1096,70 @@ async function main() {
         assert.strictEqual(mgr._counterDebt.size, 1);
     });
 
+    await run('Q-49 the chain writer upgrades a blockless pass-1 debt of the same trade', () => {
+        const mgr = makeManager();
+        const base = { historyId: undefined, orderId: '1.7.1080', price: 100 };
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(80, { ...base, block_num: undefined })), true);
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(80, {
+            ...base, block_num: 2080, historyId: 'h-80',
+        })), false, 'the history spelling must upgrade the blockless entry, not mint a second debt');
+        assert.strictEqual(mgr._counterDebt.size, 1);
+        assert.ok(findCounterDebtKeyByStamp(mgr._counterDebt, '1.7.1080:2080:h-80'),
+            'stamps written with either spelling must settle the one obligation');
+    });
+
+    await run('Q-50 a spent blockless entry does not absorb a distinct chain fill', () => {
+        const mgr = makeManager();
+        const base = { historyId: undefined, orderId: '1.7.1081', price: 100 };
+        recordCounterDebt(mgr, fullFill(81, { ...base, block_num: undefined }));
+        recordCounterDebt(mgr, fullFill(81, { ...base, block_num: 2081, historyId: 'h-81a' }));
+        assert.strictEqual(mgr._counterDebt.size, 1, 'control: the first chain fill upgraded the pass-1 debt');
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(81, {
+            ...base, block_num: 2082, historyId: 'h-81b',
+        })), true, 'a second block is a distinct fill and must mint its own counter');
+        assert.strictEqual(mgr._counterDebt.size, 2);
+    });
+
+    await run('Q-51 a blockless entry with a different price is not upgraded', () => {
+        const mgr = makeManager();
+        const base = { historyId: undefined, orderId: '1.7.1082' };
+        recordCounterDebt(mgr, fullFill(82, { ...base, block_num: undefined, price: 100 }));
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(82, {
+            ...base, block_num: 2082, historyId: 'h-82', price: 101,
+        })), true, 'a different price is not proof that the blockless fill is this trade');
+        assert.strictEqual(mgr._counterDebt.size, 2);
+    });
+
+    await run('Q-46 an unpriced degraded writer cannot claim a priced chain debt', () => {
+        const mgr = makeManager();
+        const base = { block_num: 2070, orderId: '1.7.1070', historyId: 'h-70', price: 100 };
+        recordCounterDebt(mgr, fullFill(70, base));
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(70, {
+            ...base, historyId: undefined, price: null,
+        })), true, 'no price is no proof that the degraded fill is the same trade');
+        assert.strictEqual(mgr._counterDebt.size, 2);
+    });
+
+    await run('Q-47 a chain writer cannot claim a degraded debt with no price', () => {
+        const mgr = makeManager();
+        const base = { historyId: undefined, block_num: 2071, orderId: '1.7.1071' };
+        recordCounterDebt(mgr, fullFill(71, { ...base, price: null }));
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(71, {
+            ...base, price: 100, historyId: 'h-71',
+        })), true, 'an unpriced degraded entry is not proof that the chain fill is the same trade');
+        assert.strictEqual(mgr._counterDebt.size, 2);
+    });
+
+    await run('Q-48 a degraded writer cannot claim a chain debt with no price', () => {
+        const mgr = makeManager();
+        const base = { block_num: 2072, orderId: '1.7.1072', historyId: 'h-72' };
+        recordCounterDebt(mgr, fullFill(72, { ...base, price: null }));
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(72, {
+            ...base, historyId: undefined, price: 100,
+        })), true, 'an unpriced chain entry is not proof that the degraded fill is the same trade');
+        assert.strictEqual(mgr._counterDebt.size, 2);
+    });
+
     await run('Q-31 cancel and skip decisions are single-sourced across the batch', () => {
         const fs = require('fs');
         const path = require('path');

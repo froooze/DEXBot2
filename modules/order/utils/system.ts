@@ -104,6 +104,7 @@ import * as MathUtils from './math.js';
 import * as OrderUtils from './order.js';
 import { resolveTradedSide } from '../fill_ledger.js';
 import { parseSlotIndex } from './slot.js';
+import { restoreCounterDebtFromSnapshot } from './counter_debt.js';
 import Logger from '../../order/logger.js';
 import { runtime } from '../../runtime.js';
 import { getErrorMessage, sleepMs } from '../../utils/errors.js';
@@ -1066,6 +1067,35 @@ export function stripInertGridLimitKeys<T>(config: T): T {
 }
 
 /**
+ * Plain-array snapshot of the in-flight counter obligations. Process-only
+ * in-flight stamps are deliberately dropped: a restored stamp would protect a
+ * CREATE that may already have landed on the previous process, while a fresh
+ * plan re-derives its own in-flight protection.
+ */
+function snapshotCounterDebts(manager: OrderManagerLike): unknown[] | undefined {
+    const debt = (manager as OrderManagerLike & { _counterDebt?: unknown })._counterDebt;
+    if (!(debt instanceof Map)) return undefined;
+    const out: Record<string, unknown>[] = [];
+    for (const [key, raw] of debt) {
+        if (!raw || typeof raw !== 'object') continue;
+        const e = raw as unknown as Record<string, unknown>;
+        out.push({
+            fillKey: typeof e.fillKey === 'string' ? e.fillKey : key,
+            fillSide: e.fillSide,
+            fillSlotId: e.fillSlotId,
+            counterSide: e.counterSide,
+            counterSlotId: e.counterSlotId,
+            at: Number.isFinite(Number(e.at)) ? Number(e.at) : Date.now(),
+            ...(e.price != null ? { price: Number(e.price) } : {}),
+            ...(Array.isArray(e.aliases) ? { aliases: e.aliases.filter((a) => typeof a === 'string').slice(0, 8) } : {}),
+            ...(Number.isFinite(Number(e.attempts)) ? { attempts: Number(e.attempts) } : {}),
+            ...(typeof e.lastDeferReason === 'string' ? { lastDeferReason: e.lastDeferReason } : {}),
+        });
+    }
+    return out.slice(-500);
+}
+
+/**
  * Persist current grid state to storage.
  * Saves all orders, cache funds, fees, boundary index, and asset info.
  *
@@ -1145,6 +1175,10 @@ export async function persistGridSnapshot(manager: OrderManagerLike, accountOrde
         const chainSizeAppliedFills = typeof manager.snapshotChainSizeAppliedFills === 'function'
             ? manager.snapshotChainSizeAppliedFills()
             : undefined;
+        // Owed counters: a credited fill whose counter op was broadcast but
+        // never confirmed must survive a restart, or the opposite-rail hole
+        // is refilled same-side. Empty array is an explicit clear.
+        const counterDebts = snapshotCounterDebts(manager);
         await accountOrders.storeMasterGrid(
             orders,
             btsFeesOwed,
@@ -1162,7 +1196,8 @@ export async function persistGridSnapshot(manager: OrderManagerLike, accountOrde
             gapEvacStreaks,
             pendingFillCrawls,
             lastFillPivot,
-            lastMarketFill
+            lastMarketFill,
+            counterDebts
         );
         return true;
     } catch (e) {
@@ -3892,4 +3927,77 @@ export async function applyPersistedPendingCrawls(
         log(`[BOUNDARY] Pending-crawl application failed (${err}); continuing with restored boundary`, 'warn');
         return { applied: false, reason: 'error' };
     }
+}
+
+/**
+ * Restore owed counters from the snapshot into a freshly constructed manager.
+ *
+ * A counter debt is the one fill fact that used to vanish on restart: the
+ * credit (and its dedup key) survived, but a CREATE broadcast before the crash
+ * was never confirmed, so the opposite-rail hole was refilled same-side. The
+ * loader is deliberately conservative — it restores only entries whose slot
+ * ids still exist in the loaded grid (a regenerated grid reuses slot ids for
+ * different rungs) and drops process-only stamps, so the next plan re-derives
+ * its own in-flight protection. Existing in-memory debts always win.
+ *
+ * @returns {{restored: number, dropped: number}} counts for the startup log
+ */
+export function restorePersistedCounterDebts(
+    bot: BotLike,
+    options: { log?: (message: string, level?: string) => void; forceReload?: boolean } = {}
+): { restored: number; dropped: number } {
+    const log = typeof options.log === 'function'
+        ? options.log
+        : (message: string, level?: string) => {
+            try { bot?.manager?.logger?.log?.(message, level); } catch { /* best-effort */ }
+        };
+    const result = { restored: 0, dropped: 0 };
+    try {
+        const debt = bot?.manager?._counterDebt;
+        if (!(debt instanceof Map)) return result;
+        const load = bot?.accountOrders?.loadCounterDebts;
+        const persisted = typeof load === 'function'
+            ? (load.call(bot.accountOrders, options.forceReload === true) ?? [])
+            : [];
+        if (!Array.isArray(persisted)) return result;
+        const grid = bot.manager.orders;
+        // A debt older than the broadcast-uncertainty horizon cannot still be
+        // an in-flight CREATE; leaving it to accumulate would pin stale rungs.
+        const ttlMs = Math.max(Number(TIMING.PENDING_BROADCAST_TTL_MS) || 0, 30 * 60 * 1000) * 4;
+        const now = Date.now();
+        for (const raw of persisted) {
+            if (!raw || typeof raw !== 'object') { result.dropped++; continue; }
+            const e = raw as Record<string, unknown>;
+            const fillSlotId = typeof e.fillSlotId === 'string' ? e.fillSlotId : '';
+            const counterSlotId = typeof e.counterSlotId === 'string' ? e.counterSlotId : '';
+            const key = typeof e.fillKey === 'string' ? e.fillKey : '';
+            const fillSide = typeof e.fillSide === 'string' ? e.fillSide : '';
+            const counterSide = typeof e.counterSide === 'string' ? e.counterSide : '';
+            if (!key || debt.has(key) || !fillSide || !counterSide
+                || !(grid instanceof Map && grid.has(fillSlotId) && grid.has(counterSlotId))
+                || (now - Number(e.at)) > ttlMs) {
+                result.dropped++;
+                continue;
+            }
+            restoreCounterDebtFromSnapshot(bot.manager, {
+                fillKey: key,
+                fillSide,
+                fillSlotId,
+                counterSide,
+                counterSlotId,
+                at: Number(e.at) || now,
+                attempts: Number(e.attempts) || 0,
+                ...(Number.isFinite(Number(e.price)) ? { price: Number(e.price) } : {}),
+                aliases: Array.isArray(e.aliases) ? e.aliases.filter((a) => typeof a === 'string') : undefined,
+                lastDeferReason: typeof e.lastDeferReason === 'string' ? e.lastDeferReason : undefined,
+            });
+            result.restored++;
+        }
+        if (result.restored > 0) {
+            log(`[COUNTER-DEBT] Restored ${result.restored} owed counter(s) from the persisted grid`, 'warn');
+        }
+    } catch (err) {
+        log(`[COUNTER-DEBT] Restore failed (${err}); continuing without persisted debts`, 'warn');
+    }
+    return result;
 }

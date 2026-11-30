@@ -7,9 +7,11 @@
  * synthetic fills owe nothing: their slot is still live, or the cancellation
  * is maintenance rather than a trade.
  *
- * Nothing here is persisted, and no funds are reserved: sizing stays driven
- * by the side budget. Debts are settled only when their stamped op is
- * confirmed through `clearCounterDebtsFromContexts` in the COW runtime.
+ * No funds are reserved: sizing stays driven by the side budget. Debts are
+ * settled only when their stamped op is confirmed through
+ * `clearCounterDebtsFromContexts` in the COW runtime. The obligations are
+ * snapshotted with the grid and restored into the SAME generation (slot ids
+ * must still exist); process-only stamps are never restored.
  */
 
 import { ORDER_TYPES, TIMING } from '../../constants.js';
@@ -61,15 +63,29 @@ export interface CounterFillInput {
  *
  * A writer with NO block cannot tell two trades of one order apart, so it must
  * NEVER merge onto an existing debt of that order: either ordering can be a
- * distinct fill, and merging would silently lose that fill's counter. A
- * blockless degraded spelling and a chain-keyed spelling therefore stay two
- * obligations until a shared block proves they are one trade. Duplicates are
- * the conservative side; identical degraded spellings still dedupe by key.
+ * distinct fill, and merging would silently lose that fill's counter. The
+ * chain writer, which HAS a block, may instead upgrade a blockless degraded
+ * entry of the same order when its price proves the same trade — otherwise the
+ * pass-1 open-orders spelling and the history spelling of ONE fill would each
+ * place a counter (an extra opposite-side order, fee bleed and a crossed-book
+ * risk). Price proof is mandatory in both directions; a blockless entry with
+ * no price is never merged.
  */
 function degradedKeysForTrade(debt: Map<string, CounterDebtEntry>, orderId: string, block: string): string[] {
     if (!orderId || !block) return [];
     const prefix = `degraded|${orderId}|${block}|`;
     return [...debt.keys()].filter((key) => key.startsWith(prefix));
+}
+
+/**
+ * Degraded entries written by the open-orders pass 1, which has no fill block
+ * (it infers the fill from an order that vanished from a chain snapshot).
+ * These are the only spelling that a same-block lookup cannot ever find.
+ */
+function blocklessDegradedKeysForOrder(debt: Map<string, CounterDebtEntry>, orderId: string): string[] {
+    if (!orderId) return [];
+    const prefix = `degraded|${orderId}||`;
+    return [...debt.keys()].filter((key) => key.startsWith(prefix) && !key.slice(prefix.length).includes('|'));
 }
 
 function chainKeysForTrade(debt: Map<string, CounterDebtEntry>, orderId: string, block: string): string[] {
@@ -87,13 +103,16 @@ function priceFromDegradedKey(key: string): number | null {
 }
 
 /**
- * Same-block fills of one order are distinct unless the prices agree. A small
- * relative tolerance keeps the existing cross-writer merge when the two
- * writers derive the price slightly differently; a missing price is no proof
- * either way and preserves the legacy merge.
+ * Same-block fills of one order are distinct unless BOTH prices are present
+ * and agree. A small relative tolerance keeps the cross-writer merge when the
+ * two writers derive the price slightly differently. A missing price is no
+ * proof of identity in EITHER direction: joining on it can delete a distinct
+ * fill's counter, while minting a separate obligation is recoverable (the
+ * conservative side). This is the single price-proof gate for both cross-writer
+ * spellings — the chain→degraded and degraded→chain merges must not disagree.
  */
 function sameFillPrice(a: number | null | undefined, b: number | null | undefined): boolean {
-    if (a == null || b == null) return true;
+    if (a == null || b == null) return false;
     // Relative tolerance only: an absolute floor would merge genuinely
     // distinct micro-priced fills (a 5x gap at 1e-5 is still a different fill).
     const scale = Math.max(Math.abs(a), Math.abs(b));
@@ -123,6 +142,35 @@ export function findCounterDebtKeyByStamp(
         if (Array.isArray(entry?.aliases) && entry.aliases.includes(stampedKey)) return key;
     }
     return null;
+}
+
+/**
+ * Restore one snapshot entry into the ledger. This is the restart loader's
+ * ONLY way to write a debt: normal fill intake must go through
+ * `recordCounterDebt`, so the single-writer contract stays intact even across
+ * a process boundary. Process-only stamps are never restored — the next plan
+ * derives its own in-flight protection.
+ */
+export function restoreCounterDebtFromSnapshot(
+    manager: OrderManagerLike,
+    entry: CounterDebtEntry
+): void {
+    const debt = manager._counterDebt;
+    if (!(debt instanceof Map) || !entry?.fillKey || debt.has(entry.fillKey)) return;
+    debt.set(entry.fillKey, {
+        fillKey: entry.fillKey,
+        fillSide: entry.fillSide,
+        fillSlotId: entry.fillSlotId,
+        counterSide: entry.counterSide,
+        counterSlotId: entry.counterSlotId,
+        at: entry.at,
+        attempts: entry.attempts,
+        price: entry.price,
+        aliases: Array.isArray(entry.aliases) ? [...entry.aliases] : undefined,
+        lastDeferReason: entry.lastDeferReason,
+        selectedInCycle: false,
+        selectedPlanSeq: 0,
+    });
 }
 
 /**
@@ -207,12 +255,20 @@ export function recordCounterDebt(manager: OrderManagerLike, fill: CounterFillIn
                 // degraded entry that already aliases another key of this trade
                 // is spent: a second fill in the SAME block is a distinct
                 // obligation and must mint its own debt.
-                const chainPrefix = `${orderId}:${block}:`;
-                const degradedPrefix = `degraded|${orderId}|${block}|`;
-                const degraded = degradedKeysForTrade(debt, orderId, block).filter((k) => {
+                const orderChainPrefix = `${orderId}:`;
+                const degradedPrefix = `degraded|${orderId}|`;
+                // Include the blockless pass-1 spelling as well as the same-block
+                // one. A degraded entry that already aliases ANY chain key of
+                // this order is spent: it has been upgraded by an earlier chain
+                // writer (possibly in a different block) and must not steal
+                // this fill's obligation.
+                const degraded = [
+                    ...degradedKeysForTrade(debt, orderId, block),
+                    ...blocklessDegradedKeysForOrder(debt, orderId),
+                ].filter((k) => {
                     const aliases = debt.get(k)?.aliases;
                     return !Array.isArray(aliases) || !aliases.some((a) =>
-                        a.startsWith(chainPrefix) || (a.startsWith(degradedPrefix) && a !== k));
+                        a.startsWith(orderChainPrefix) || (a.startsWith(degradedPrefix) && a !== k));
                 });
                 const sameTradeChain = chainKeysForTrade(debt, orderId, block);
                 // With several unclaimed degraded entries they are distinct

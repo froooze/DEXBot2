@@ -86,7 +86,9 @@ type CounterSide = 'buy' | 'sell';
  * so a previously selected counter is never dropped. Debts are settled ONLY
  * by a stamped op's on-chain confirmation (clearCounterDebtsFromContexts);
  * seeing an order in the slot is not proof this fill's counter was placed.
- * Nothing is persisted and no funds are reserved — sizing stays fund-driven.
+ * Debts ARE snapshotted with the grid (slot-scoped, restored only into the
+ * same generation) so an unconfirmed CREATE survives a restart; process-only
+ * stamps are not. No funds are reserved — sizing stays fund-driven.
  */
 function resolveCounterQuota(
     manager: OrderManagerLike,

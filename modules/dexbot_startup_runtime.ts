@@ -16,7 +16,7 @@ import { BitShares, onReconnect as registerReconnectHook } from './bitshares_cli
 import orderModule from './order/index.js';
 import { getErrorMessage } from './utils/errors.js';
 import type { BotLike, ManagedOrder } from './types.js';
-import { processSweepOrphanFill, processableDrainedFills, drainedBatchPartialIndexes, fillOrderCounts, isResidualByFillSize } from './dexbot_fill_runtime.js';
+import { processSweepOrphanFill, handleErroredTrackedFill, processableDrainedFills, drainedBatchPartialIndexes, fillOrderCounts, isResidualByFillSize } from './dexbot_fill_runtime.js';
 import { restoreLastMarketFill } from './order/utils/system.js';
 import {
     ON_MISSING_GENESIS,
@@ -33,6 +33,7 @@ const parseChainOrder = lazyShim('./order/utils/order', 'parseChainOrder');
 const restoreGapEvacStreaks = lazyShim('./order/utils/system', 'restoreGapEvacStreaks');
 const fillEvidenceFromEconomics = lazyShim('./order/utils/system', 'fillEvidenceFromEconomics');
 const applyPersistedPendingCrawls = lazyShim('./order/utils/system', 'applyPersistedPendingCrawls');
+const restorePersistedCounterDebts = lazyShim('./order/utils/system', 'restorePersistedCounterDebts');
 const startupSleep = lazyShim('./order/utils/system', 'sleep');
 const storage = getStorage();
 const attemptResumePersistedGridByPriceMatch = lazyShim('./order/grid_reconcile', 'attemptResumePersistedGridByPriceMatch');
@@ -414,6 +415,21 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
                                 requiresOpenOrdersSync = true;
                                 continue;
                             }
+                            if (accountingResult.status === 'error') {
+                                // The POST-RESET drain is one-shot: the fill was
+                                // spliced out of the queue above, so silently
+                                // skipping a transient accounting error loses
+                                // its proceeds and counter. Mirror the orphan
+                                // and bootstrap paths: release both claims, park
+                                // for retry and request the open-orders sync.
+                                requiresOpenOrdersSync = handleErroredTrackedFill(
+                                    bot, chainOrders, fill,
+                                    (accountingResult as { fillKey?: string | null }).fillKey ?? trackedFillKey,
+                                    processedFillKeys,
+                                    partialIdx.has(i) || fill.isPartial === true
+                                );
+                                continue;
+                            }
                             if (accountingResult.status !== 'applied') {
                                 continue;
                             }
@@ -765,6 +781,16 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
                     // Shared with the recovery reload so the two boundary-load
                     // paths can never drift. Best-effort: reconcile proceeds
                     // with the restored boundary either way.
+                    // Owed counters FIRST: a credited fill whose counter CREATE
+                    // was broadcast before the crash has no in-memory debt on
+                    // the new process. applyPersistedPendingCrawls below can
+                    // call persistGrid after applying crawls, which would write
+                    // the empty fresh ledger and clear the stored obligations
+                    // before they were restored. Only the loaded-grid path
+                    // reaches here — a regenerated grid wipes slot identities.
+                    restorePersistedCounterDebts(bot, {
+                        log: (message: string, level?: string) => bot._log(message, level)
+                    });
                     await applyPersistedPendingCrawls(bot, {
                         log: (message: string, level?: string) => bot._log(message, level)
                     });

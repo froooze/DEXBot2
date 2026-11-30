@@ -235,7 +235,9 @@ function testDebtStampIdentity() {
     // write, an increment or a destructured assignment all add a mention.
     check('plan stamp writers', countByFile(/\bselectedPlanSeq\b/g, allSources), {
         'modules/order/strategy.ts': 7,
-        'modules/order/utils/counter_debt.ts': 3,
+        // The restart loader's reset lives in the owning module too: a
+        // restored debt must not inherit an in-flight stamp.
+        'modules/order/utils/counter_debt.ts': 4,
         'modules/types.ts': 1,
     });
     check('stamp-time owners', countByFile(/\bselectedAt\b/g, allSources), {
@@ -274,11 +276,15 @@ function testResidualVerdictConsumer() {
 function testAdoptionPark() {
     console.log('\n[11] An adoption-deferred fill survives the parked-queue cap');
     check('park helper token count', countByFile(/\bparkFillsForTotalsRetry\b/g, allSources), {
-        // The fourth call is the accounting-error retry: an uncredited orphan
-        // must be parked instead of silently dropped with its claim held.
-        'modules/dexbot_fill_runtime.ts': 4,
+        // The fourth call is the accounting-error retry for an orphan; the
+        // fifth is the shared tracked-fill error helper: a tracked drain that
+        // spliced the fill out of its queue must also park it, not drop it.
+        'modules/dexbot_fill_runtime.ts': 5,
     });
     const fill = allSources.get('modules/dexbot_fill_runtime.ts') || '';
+    const startup = allSources.get('modules/dexbot_startup_runtime.ts') || '';
+    check('both tracked drains route an accounting error through the park helper',
+        /handleErroredTrackedFill\(/.test(fill) && /handleErroredTrackedFill\(/.test(startup), true);
     // Scope the flag to the ADOPTION handoff so it cannot be moved to an
     // unrelated park call while this one silently drops its fill.
     check('adoption handoff opts into overflow preservation',

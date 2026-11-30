@@ -1127,6 +1127,19 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
                 requiresOpenOrdersSync = true;
                 continue;
             }
+            if (accountingResult.status === 'error') {
+                // Same policy as the orphan path: a transient accounting failure
+                // must not silently drop a tracked fill that was already spliced
+                // out of the queue. Release both claims, park for retry and ask
+                // for the open-orders sync that may book the trade instead.
+                requiresOpenOrdersSync = handleErroredTrackedFill(
+                    bot, chainOrders, fill,
+                    (accountingResult as { fillKey?: string | null }).fillKey ?? trackedFillKey,
+                    processedFillKeys,
+                    partialIdx.has(i) || fill.isPartial === true
+                );
+                continue;
+            }
             if (accountingResult.status !== 'applied') {
                 continue;
             }
@@ -1394,6 +1407,42 @@ export function parkFillsForTotalsRetry(bot: BotLike, chainOrders: ChainOrdersLi
             bot._warn?.(`Totals-parked fill retry failed: ${getErrorMessage(err)}`);
         });
     }, delayMs);
+}
+
+/**
+ * A tracked fill whose credit threw must be retried, not silently dropped.
+ *
+ * The replay-safe wrapper converts the accounting throw into `status: 'error'`
+ * and `processFillAccounting` has already released the store claim on that
+ * path. The fill itself was spliced out of the queue by the caller, so without
+ * this helper the trade loses its proceeds and counter for the cycle (and in
+ * the one-shot POST-RESET drain may never be seen again). Release the cycle
+ * and lease claims too, park the raw fill on the existing bounded retry, and
+ * report that an open-orders sync may still book the same trade — the same
+ * policy `processSweepOrphanFill` applies to an errored orphan fill.
+ *
+ * @returns {boolean} true so callers request an open-orders sync
+ */
+function handleErroredTrackedFill(
+    bot: BotLike,
+    chainOrders: ChainOrdersLike,
+    fill: unknown,
+    fillKey: string | null | undefined,
+    claimed: Set<string>,
+    isPartial: boolean
+): boolean {
+    if (fillKey) {
+        claimed.delete(fillKey);
+        bot._recentlyQueuedFills?.delete?.(fillKey);
+    }
+    parkFillsForTotalsRetry(bot, chainOrders, [
+        { ...(fill as IncomingFill), isPartial }
+    ], { preserveOnOverflow: true });
+    bot.manager?.logger?.log?.(
+        `[FILL] Tracked fill ${fillKey ?? '?'} could not be credited; parked for retry`,
+        'warn'
+    );
+    return true;
 }
 
 /**
@@ -2062,5 +2111,5 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
     }
 }
 
-export { wireProcessedFillTracking, flushProcessedFillPersistence, flushProcessedFillPersistenceForKeys, buildOrphanFillFallbackKey, applyReplaySafeFillAccounting, applyReplaySafeTrackedFillAccounting, applyReplaySafeOrphanFillAccounting, processSweepOrphanFill, createFillCallback, scheduleFillConsumerRestart, scheduleDeferredFillRetry, shouldDeferFillForBroadcast, consumeFillQueue, processFillsWithBootstrapMode }
+export { wireProcessedFillTracking, flushProcessedFillPersistence, flushProcessedFillPersistenceForKeys, buildOrphanFillFallbackKey, applyReplaySafeFillAccounting, applyReplaySafeTrackedFillAccounting, applyReplaySafeOrphanFillAccounting, processSweepOrphanFill, handleErroredTrackedFill, createFillCallback, scheduleFillConsumerRestart, scheduleDeferredFillRetry, shouldDeferFillForBroadcast, consumeFillQueue, processFillsWithBootstrapMode }
 

@@ -8,7 +8,7 @@ import { ORDER_TYPES, TIMING } from './constants.js';
 import * as Format from './order/format.js';
 import * as grid from './order/grid.js';
 import { convertToSpreadPlaceholder, parseChainOrder, isNonBlockingUnmatchedOrder, detectGapEvacuationCandidates, updateGapEvacuationStreaks } from './order/utils/order.js';
-import { restoreGapEvacStreaks, applyPersistedPendingCrawls, resetLastFillPivot, hasUnsettledFills, extractGoneOrderIds, extractUpdateTargetOrderIds, readBotInFlightFlags } from './order/utils/system.js';
+import { restoreGapEvacStreaks, applyPersistedPendingCrawls, restorePersistedCounterDebts, resetLastFillPivot, hasUnsettledFills, extractGoneOrderIds, extractUpdateTargetOrderIds, readBotInFlightFlags } from './order/utils/system.js';
 import { blockchainToFloat, calculateGapSlots, resolveGapSlots, validatePersistedBoundary, isTransientInBandRejection } from './order/utils/math.js';
 import { ON_MISSING_GENESIS, isMissingGenesisError } from './order/genesis_policy.js';
 import type { ManagedOrder, ChainOrder } from './types.js';
@@ -408,6 +408,14 @@ async function recoverFromPersistedGrid(bot: BotLike) {
             bot.manager.logger.log(`[GAP-EVAC] Restored ${restoredStreaks} persisted in-band streak(s) during recovery reload`, 'info');
         }
 
+        // Restore owed counters BEFORE applying crawls: that helper persists
+        // when it applies, and would otherwise clear the freshly loaded (empty)
+        // ledger over the stored obligations. Same ordering as the startup path.
+        restorePersistedCounterDebts(bot, {
+            forceReload: true,
+            log: (message: string, level?: string) => bot.manager.logger.log(message, level)
+        });
+
         // Same contract as the startup resume path: fills recorded but never
         // committed owe their crawl to the restored boundary, so apply the
         // stored records BEFORE sync/reconcile — and before the persistGrid
@@ -425,7 +433,6 @@ async function recoverFromPersistedGrid(bot: BotLike) {
                 'warn'
             );
         }
-
         if (await bot._rejectCorruptedGridSnapshot('recovery')) {
             // P4: rejected snapshot's boundary must not survive for rebuild.
             // clearGrid() already wiped persisted boundaryIdx; also clear the

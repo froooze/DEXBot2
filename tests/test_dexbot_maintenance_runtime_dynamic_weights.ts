@@ -42,7 +42,7 @@ const NAMES = {
         'readPassword', 'resolveAccountRef', 'resolveAssetByRef', 'sleep',
         'withBlockchainRetry', 'retryPersistenceIfNeeded',
         'applyGridDivergenceCorrections', 'initializeFeeCache',
-        'restoreGapEvacStreaks', 'applyPersistedPendingCrawls',
+        'restoreGapEvacStreaks', 'applyPersistedPendingCrawls', 'restorePersistedCounterDebts',
         'resetLastFillPivot', 'restoreLastFillPivot', 'restoreLastMarketFill',
         'resolveSpreadMarketReference', 'evaluateSpreadCorrectionReadiness',
         'resolveLastFillGuardReference', 'resolveGuardGenerationKey', 'isLastFillGuardBlocked', 'evaluateLastFillGuard',
@@ -1423,7 +1423,7 @@ async function testDexbotClassPerformGridResyncForwardsOptions() {
         PROCESSED_FILL_PERSISTENCE_MODES: {},
     });
     defineEsmMockAbs(require.resolve('../modules/dexbot_fill_runtime'), [
-        'processSweepOrphanFill', 'processableDrainedFills', 'drainedBatchPartialIndexes',
+        'processSweepOrphanFill', 'handleErroredTrackedFill', 'processableDrainedFills', 'drainedBatchPartialIndexes',
         'fillOrderCounts', 'isResidualByFillSize',
     ], {
         processableDrainedFills: (fills: readonly unknown[]) => (fills ?? []).map((fill, index) => ({ fill, index })),
