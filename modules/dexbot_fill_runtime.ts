@@ -1124,7 +1124,17 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
                 replayMessage: (op: FillOpLike) => `[BOOTSTRAP] Replay detected for ${op.order_id}; skipping duplicate bootstrap rebalance`
             });
             if (accountingResult.status === 'missing_key') {
-                requiresOpenOrdersSync = true;
+                // A missing chain key is not a clean "nothing to do": the fill
+                // was already spliced out of the queue and the open-orders sync
+                // may be truncated. Release both claims and park the raw fill so
+                // the retry can attribute it to the adopted slot, mirroring the
+                // errored and orphan paths instead of silently dropping it.
+                requiresOpenOrdersSync = handleErroredTrackedFill(
+                    bot, chainOrders, fill,
+                    (accountingResult as { fillKey?: string | null }).fillKey ?? trackedFillKey,
+                    processedFillKeys,
+                    partialIdx.has(i) || fill.isPartial === true
+                );
                 continue;
             }
             if (accountingResult.status === 'error') {
@@ -1177,7 +1187,7 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
             const syncResult = await bot.manager.syncFromOpenOrders(bootstrapChainOpenOrders);
             if (syncResult.filledOrders?.length > 0) {
                 const queuedOrderIds = new Set(validFills.map((fill) => fill?.gridOrder?.orderId).filter(Boolean));
-                for (const filledOrder of (syncResult.filledOrders as Array<{ orderId?: string; isPartial?: boolean }>)) {
+                for (const filledOrder of (syncResult.filledOrders as Array<{ orderId?: string; isPartial?: boolean; blockNum?: number; historyId?: string }>)) {
                     if (!filledOrder?.orderId || queuedOrderIds.has(filledOrder.orderId)) continue;
                     // Carry the sync engine's own partial verdict: a residual
                     // it discovered still owes no counter and must not
@@ -1186,6 +1196,8 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
                     // handoff below would misread as a chain history id.
                     validFills.push({
                         gridOrder: filledOrder,
+                        blockNum: filledOrder.blockNum,
+                        historyId: filledOrder.historyId,
                         isPartial: filledOrder.isPartial === true,
                     });
                     queuedOrderIds.add(filledOrder.orderId);
@@ -1229,7 +1241,7 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
             return {
                 ...gridOrder,
                 blockNum: f.block_num ?? f.blockNum,
-                historyId: f.id,
+                historyId: f.id ?? (f as { historyId?: string }).historyId,
                 type: evidence?.type ?? (gridOrder as ManagedOrder)?.type,
                 price: evidence?.price ?? (gridOrder as ManagedOrder)?.price,
                 // A residual fill (earlier fill for an order with more fills in
@@ -1668,6 +1680,13 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
                                 `[FILL] Missing history id for order ${fillOp.order_id} block ${fill.block_num}; deferring to open-orders sync`,
                                 'warn'
                             );
+                            // Never silently drop a queued fill just because it has
+                            // no chain key: park it on the bounded retry so a
+                            // truncated open-orders read cannot lose its proceeds.
+                            // Mirrors the orphan/errored tracked-fill policy.
+                            parkFillsForTotalsRetry(bot, chainOrders, [
+                                { ...(fill as IncomingFill), isPartial: partialIdx.has(i) || fill.isPartial === true }
+                            ], { preserveOnOverflow: true });
                             requiresOpenOrdersSync = true;
                             continue;
                         }

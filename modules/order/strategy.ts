@@ -111,9 +111,8 @@ function resolveCounterQuota(
     // whose counter never confirmed must become evictable or the ledger grows
     // without bound. The sequence is kept on the manager so every plan in the
     // same cycle shares one clock.
-    const seqClock = manager as OrderManagerLike & { _counterPlanSeq?: number };
-    const seq = (Number(seqClock._counterPlanSeq) || 0) + 1;
-    seqClock._counterPlanSeq = seq;
+    const seq = (Number(manager._counterPlanSeq) || 0) + 1;
+    manager._counterPlanSeq = seq;
     for (const entry of debt.values()) {
         const stampedSeq = Number(entry.selectedPlanSeq) || 0;
         // A legacy/unstamped flag is stale by definition; only a real stamp

@@ -6665,6 +6665,7 @@ function clearCounterDebtsFromContexts(bot: BotLike, contexts: unknown[] | null 
             debt.delete(resolvedKey);
             if (bot.manager._metrics) {
                 bot.manager._metrics.counterOrdersPlacedCount = (bot.manager._metrics.counterOrdersPlacedCount || 0) + 1;
+                bot.manager._metrics.counterOrdersOwedCount = Math.max(0, (bot.manager._metrics.counterOrdersOwedCount || 0) - 1);
                 bot.manager._metrics.counterDebtSlotsCount = debt.size;
             }
         }

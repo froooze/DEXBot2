@@ -412,7 +412,12 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
                                 replayMessage: (op: { order_id?: string }) => `[POST-RESET] Replay detected for ${op.order_id}; skipping duplicate rebalance`
                             });
                             if (accountingResult.status === 'missing_key') {
-                                requiresOpenOrdersSync = true;
+                                requiresOpenOrdersSync = handleErroredTrackedFill(
+                                    bot, chainOrders, fill,
+                                    (accountingResult as { fillKey?: string | null }).fillKey ?? trackedFillKey,
+                                    processedFillKeys,
+                                    partialIdx.has(i) || fill.isPartial === true
+                                );
                                 continue;
                             }
                             if (accountingResult.status === 'error') {

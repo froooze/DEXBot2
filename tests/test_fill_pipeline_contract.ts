@@ -277,9 +277,9 @@ function testAdoptionPark() {
     console.log('\n[11] An adoption-deferred fill survives the parked-queue cap');
     check('park helper token count', countByFile(/\bparkFillsForTotalsRetry\b/g, allSources), {
         // The fourth call is the accounting-error retry for an orphan; the
-        // fifth is the shared tracked-fill error helper: a tracked drain that
-        // spliced the fill out of its queue must also park it, not drop it.
-        'modules/dexbot_fill_runtime.ts': 5,
+        // fifth is the shared tracked-fill error helper; the sixth parks a
+        // queued fill whose history id is missing (never silently drop).
+        'modules/dexbot_fill_runtime.ts': 6,
     });
     const fill = allSources.get('modules/dexbot_fill_runtime.ts') || '';
     const startup = allSources.get('modules/dexbot_startup_runtime.ts') || '';

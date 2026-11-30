@@ -1229,6 +1229,8 @@ export interface OrderManagerLike {
   _pendingFillCrawls: Array<{ slotId: string; side: string; ts: number }>;
   /** In-memory one-counter-per-fill obligations (never persisted). */
   _counterDebt?: Map<string, CounterDebtEntry>;
+  /** Plan sequence clock for counter-debt in-flight protection. */
+  _counterPlanSeq?: number;
   _recentFillKeysSnapshot: Record<string, number> | null;
   _gridSidesUpdated: Set<string>;
   shadowOrderIds: Map<string, number>;

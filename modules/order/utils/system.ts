@@ -3973,9 +3973,17 @@ export function restorePersistedCounterDebts(
             const key = typeof e.fillKey === 'string' ? e.fillKey : '';
             const fillSide = typeof e.fillSide === 'string' ? e.fillSide : '';
             const counterSide = typeof e.counterSide === 'string' ? e.counterSide : '';
+            // A persisted debt must carry the same traded sides the intake path
+            // would accept; otherwise resolveCounterQuota silently routes it to
+            // the wrong rail. A missing/non-finite timestamp is never "fresh".
+            const atRaw = Number(e.at);
+            const atFinite = Number.isFinite(atRaw);
             if (!key || debt.has(key) || !fillSide || !counterSide
+                || fillSide !== ORDER_TYPES.BUY && fillSide !== ORDER_TYPES.SELL
+                || counterSide !== ORDER_TYPES.BUY && counterSide !== ORDER_TYPES.SELL
+                || !atFinite
                 || !(grid instanceof Map && grid.has(fillSlotId) && grid.has(counterSlotId))
-                || (now - Number(e.at)) > ttlMs) {
+                || (now - atRaw) > ttlMs) {
                 result.dropped++;
                 continue;
             }
@@ -3985,12 +3993,16 @@ export function restorePersistedCounterDebts(
                 fillSlotId,
                 counterSide,
                 counterSlotId,
-                at: Number(e.at) || now,
+                at: Number(e.at),
                 attempts: Number(e.attempts) || 0,
                 ...(Number.isFinite(Number(e.price)) ? { price: Number(e.price) } : {}),
                 aliases: Array.isArray(e.aliases) ? e.aliases.filter((a) => typeof a === 'string') : undefined,
                 lastDeferReason: typeof e.lastDeferReason === 'string' ? e.lastDeferReason : undefined,
             });
+            if (bot.manager._metrics) {
+                bot.manager._metrics.counterOrdersOwedCount = (bot.manager._metrics.counterOrdersOwedCount || 0) + 1;
+                bot.manager._metrics.counterDebtSlotsCount = bot.manager._counterDebt?.size ?? bot.manager._metrics.counterDebtSlotsCount;
+            }
             result.restored++;
         }
         if (result.restored > 0) {

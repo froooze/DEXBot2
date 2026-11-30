@@ -2438,12 +2438,17 @@ class DEXBot implements BotLike {
             this._warn(`Error during shutdown lock acquisition: ${getErrorMessage(err)}`);
         }
 
-        // Release fund registry allocation
-        if (this.config?.preferredAccount) {
+        // Release fund registry allocation. Use the same account resolver as
+        // every other fund path (preferredAccount first, then the wired account)
+        // so a bot started without a configured preferredAccount still releases
+        // its allocation instead of leaving a stale registry entry behind.
+        const shutdownAccount = this.config?.preferredAccount
+            || (typeof this.manager?.account === 'string' && this.manager.account ? this.manager.account : null);
+        if (shutdownAccount) {
             const botName = this.config.botKey;
             if (botName) {
                 try {
-                    await fundRegistry.releaseAllocationOnShutdown(this.config.preferredAccount, botName);
+                    await fundRegistry.releaseAllocationOnShutdown(shutdownAccount, botName);
                 } catch (err) {
                     this._warn(`Failed to release fund allocation for ${botName}: ${getErrorMessage(err)}`);
                 }

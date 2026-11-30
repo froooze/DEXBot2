@@ -689,6 +689,7 @@ class OrderManager implements OrderManagerLike {
     _pendingFillCrawls: { slotId: string; side: string; ts: number }[];
     /** In-memory one-counter-per-fill obligations; never persisted. */
     _counterDebt: Map<string, CounterDebtEntry>;
+    _counterPlanSeq: number;
     /**
      * Chain-size resizes already absorbed by sync pass 1 (partial fill seen in
      * an open-orders snapshot). The fill-history batch that follows the same
@@ -887,6 +888,7 @@ class OrderManager implements OrderManagerLike {
         this._pendingRecovery = null;
         this._pendingFillCrawls = [];
         this._counterDebt = new Map();
+        this._counterPlanSeq = 0;
         this._chainSizeAppliedFills = new Map();
         this._recentFillKeysSnapshot = null;
         this._lastStaleTotalsWarnAt = {};

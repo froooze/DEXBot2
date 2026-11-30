@@ -199,8 +199,7 @@ export function evictCounterDebtsBeyondCap(manager: OrderManagerLike): void {
             // evicted — but never one from the current plan, whose CREATE may
             // still be broadcasting.
             const now = Date.now();
-            const seqClock = manager as OrderManagerLike & { _counterPlanSeq?: number };
-            const currentSeq = Number(seqClock._counterPlanSeq) || 0;
+            const currentSeq = Number(manager._counterPlanSeq) || 0;
             for (const [k, v] of debt) {
                 if (currentSeq > 0 && (Number(v.selectedPlanSeq) || 0) === currentSeq
                 && now - (v.selectedAt ?? v.at ?? 0) <= STALE_COUNTER_DEBT_MS) continue;
@@ -212,6 +211,10 @@ export function evictCounterDebtsBeyondCap(manager: OrderManagerLike): void {
             break;
         }
         debt.delete(victim);
+        if (manager._metrics) {
+            manager._metrics.counterOrdersOwedCount = Math.max(0, (manager._metrics.counterOrdersOwedCount || 0) - 1);
+            manager._metrics.counterDebtSlotsCount = debt.size;
+        }
         safeWarn(manager, `[COUNTER-DEBT] Dropped debt ${victim}: ledger cap ${MAX_COUNTER_DEBTS} reached`);
     }
 }
