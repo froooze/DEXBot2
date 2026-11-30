@@ -3746,47 +3746,61 @@ function deriveTargetBoundary(fills: Array<{ id?: string; price?: number; type?:
      * stays owed, or the next derivation would either lose it (clear-all) or
      * apply it twice (keep-all).
      */
-    const consumedFor = (applied: number): CrawlEntry[] => {
+    const consumedFor = (rawNet: number, fillNet: number, cap: number): CrawlEntry[] => {
         const never = allPending.filter((e) => !owedPending.includes(e));
         let appliedEntries: Array<LedgerEntry & { slotId: string }> = [];
         if (cap <= 0) {
             // No cross-chunk budget left: NOTHING was applied, so every owed
             // record stays owed (a net-zero reading here is not a cancellation).
             appliedEntries = [];
-        } else if (applied === 0) {
-            // A net-zero mix was fully accounted for by cancelling out.
-            appliedEntries = owedPending;
         } else {
-            // Consume same-side entries up to the applied magnitude; the mixed
-            // remainder still nets out to (net - applied) for the next run.
-            const dirSide = applied > 0 ? ORDER_TYPES.SELL : ORDER_TYPES.BUY;
-            appliedEntries = owedPending
-                .filter((e) => e.side === dirSide)
-                .slice(0, Math.abs(applied));
+            // What the owed ledger contributed to the APPLIED net is
+            // `applied - fillNet`, not `applied` itself. With mixed directions
+            // the current fills cancel owed steps rather than consume budget:
+            // 1 SELL fill + 3 owed BUY crawls, capped to -1, applied 2 of the
+            // BUY steps and left one owed. Consuming only |applied| entries
+            // (or none) left an already-applied step owed -> over-crawl;
+            // consuming every owed entry dropped one that was never applied.
+            const applied = Math.abs(rawNet) > cap ? Math.sign(rawNet) * cap : rawNet;
+            const owedApplied = applied - fillNet;
+            if (rawNet === 0) {
+                // A net-zero mix was fully accounted for by cancelling out;
+                // those records are ledger residue, not an owed crawl.
+                appliedEntries = owedPending;
+            } else if (owedApplied !== 0) {
+                const dirSide = owedApplied > 0 ? ORDER_TYPES.SELL : ORDER_TYPES.BUY;
+                appliedEntries = owedPending
+                    .filter((e) => e.side === dirSide)
+                    .slice(0, Math.abs(owedApplied));
+            }
         }
         return [...never, ...appliedEntries].map(toCrawlEntry);
     };
     /** Every owed record is subsumed (absolute anchor / generation discard). */
     const consumedAll = (): CrawlEntry[] => allPending.map(toCrawlEntry);
+    let fillNet = 0;
     for (const fill of fills ?? []) {
         if (!isShiftEligibleFill(fill)) continue;
         // Fill-authoritative: every eligible fill contributes one boundary
         // step; no market-bound predicate gates the crawl.
         if (fill && fill.type === ORDER_TYPES.BUY && edgeBuyIds && fill.id != null && edgeBuyIds.has(fill.id)) continue;
         if (fill && fill.type === ORDER_TYPES.SELL && edgeSellIds && fill.id != null && edgeSellIds.has(fill.id)) continue;
-        if (fill.type === ORDER_TYPES.SELL) netShift++;
-        else if (fill.type === ORDER_TYPES.BUY) netShift--;
+        if (fill.type === ORDER_TYPES.SELL) fillNet++;
+        else if (fill.type === ORDER_TYPES.BUY) fillNet--;
     }
+    let owedNet = 0;
     if (!anchoredFromFills) {
         // Owed deltas from earlier uncommitted batches shift on top of the
         // current fills. Skipped under an absolute fill anchor: the anchor
         // positions from live market prices, which already reflect all
         // consumed fills — shifting again would double-count.
         for (const e of owedPending) {
-            if (e.side === ORDER_TYPES.SELL) netShift++;
-            else netShift--;
+            if (e.side === ORDER_TYPES.SELL) owedNet++;
+            else owedNet--;
         }
     }
+    const rawNet = fillNet + owedNet;
+    netShift = rawNet;
 
     // Cap cumulative shift to prevent overreaction from burst fills.
     // Uses a cross-chunk budget managed by the caller — each chunk
@@ -3840,7 +3854,7 @@ function deriveTargetBoundary(fills: Array<{ id?: string; price?: number; type?:
     return {
         boundaryIdx: Math.max(0, Math.min(ceiling, newBoundaryIdx)),
         remainingBudget,
-        consumedCrawlIds: consumedFor(netShift),
+        consumedCrawlIds: consumedFor(rawNet, fillNet, cap),
     };
 }
 

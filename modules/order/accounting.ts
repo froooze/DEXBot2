@@ -213,17 +213,89 @@ class Accountant {
      * The credit is now atomic: an applied prefix is reversed before the error
      * propagates, so "not credited" is true whenever the claim was released.
      */
-    async _applyBalanceAdjustments(balanceAdjustments: Array<{ orderType: string | null | undefined; delta: number; operation: string }>) {
-        const applied: Array<{ orderType: string | null | undefined; delta: number; operation: string }> = [];
-        try {
-            for (const adjustment of balanceAdjustments) {
-                await this.adjustTotalBalance(adjustment.orderType, adjustment.delta, adjustment.operation);
-                applied.push(adjustment);
+    async _applyBalanceAdjustments(balanceAdjustments: Array<{ orderType: string | null | undefined; delta: number; operation: string }>): Promise<() => Promise<void>> {
+        if (balanceAdjustments.length === 0) return async () => {};
+        const mgr = this.manager;
+        const lock = mgr._fundLock;
+        // Undo the OBSERVED change, not the requested delta. A debit that hit
+        // the `Math.max(0, ...)` clamp moved `total` by less than `delta`;
+        // replaying +delta on rollback overstated it and leaked funds.
+        const undoDeltas: Array<{
+            orderType: string | null | undefined;
+            freeDelta: number;
+            totalDelta: number;
+            oldTotal: number | null;
+            afterTotal: number | null;
+        }> = [];
+        const applyAll = async () => {
+            const applyUnderLock = async () => {
+                const totals = mgr.accountTotals;
+                for (const adj of balanceAdjustments) {
+                    const isBuy = adj.orderType === ORDER_TYPES.BUY;
+                    const freeKey = isBuy ? 'buyFree' : 'sellFree';
+                    const totalKey = isBuy ? 'buy' : 'sell';
+                    const oldFree = toFiniteNumber(totals?.[freeKey]);
+                    const oldTotal = totals && totals[totalKey] !== undefined && totals[totalKey] !== null
+                        ? toFiniteNumber(totals[totalKey]) : null;
+                    // Keep the public seam: callers/tests that inject a failure
+                    // at adjustTotalBalance still exercise the rollback path.
+                    await this.adjustTotalBalance(adj.orderType, adj.delta, adj.operation, true);
+                    const newFree = toFiniteNumber(totals?.[freeKey]);
+                    const newTotal = oldTotal === null ? null : toFiniteNumber(totals?.[totalKey]);
+                    undoDeltas.push({
+                        orderType: adj.orderType,
+                        freeDelta: oldFree - newFree,
+                        totalDelta: newTotal === null ? 0 : oldTotal! - newTotal,
+                        oldTotal,
+                        afterTotal: newTotal
+                    });
+                }
+            };
+            // Before/after readings must be under the same lock as the write:
+            // otherwise a sibling fund operation can slip between the read and
+            // adjustTotalBalance and its delta would be attributed to this undo.
+            if (lock && typeof lock.acquire === 'function') await lock.acquire(applyUnderLock);
+            else await applyUnderLock();
+        };
+        const applyUndo = () => {
+            const totals = mgr.accountTotals;
+            if (!totals) return;
+            // LIFO: `afterTotal` of record N is `oldTotal` of record N+1. Undoing
+            // forward would match neither snapshot when one list adjusts the
+            // same bucket twice, and the clamp fallback would drift the total.
+            for (const u of [...undoDeltas].reverse()) {
+                const isBuy = u.orderType === ORDER_TYPES.BUY;
+                const freeKey = isBuy ? 'buyFree' : 'sellFree';
+                const totalKey = isBuy ? 'buy' : 'sell';
+                totals[freeKey] = toFiniteNumber(totals[freeKey]) + u.freeDelta;
+                if (totals[totalKey] !== undefined && totals[totalKey] !== null) {
+                    const current = toFiniteNumber(totals[totalKey]);
+                    if (u.afterTotal !== null && u.oldTotal !== null && current === u.afterTotal) {
+                        // No sibling moved this bucket since our write: restore
+                        // the exact pre-credit value. This is the only way to
+                        // invert a debit that hit the forward `max(0, …)` clamp.
+                        totals[totalKey] = Math.max(0, u.oldTotal);
+                    } else {
+                        // A sibling moved the bucket meanwhile (possibly into
+                        // the clamp). Add the inverse delta WITH the clamp so
+                        // undoing our credit cannot push a clamped total below 0.
+                        totals[totalKey] = Math.max(0, current + u.totalDelta);
+                    }
+                }
             }
+        };
+        const undo = async (): Promise<void> => {
+            if (undoDeltas.length === 0) return;
+            if (lock && typeof lock.acquire === 'function') await lock.acquire(async () => applyUndo());
+            else applyUndo();
+        };
+        try {
+            await applyAll();
         } catch (err) {
-            await this._rollbackBalanceAdjustments(applied.reverse());
+            await undo();
             throw err;
         }
+        return undo;
     }
 
     /**
@@ -1320,7 +1392,28 @@ class Accountant {
               state.lastFailureAt = 0;
           }
 
+          // A persistent gap paired with account-wide chain orders that are
+          // not in this bot's grid (a paused sibling's live orders, or own
+          // deferred orders) cannot be repaired by more recovery attempts.
+          // The drift is still detected and logged on every check; only the
+          // terminal CREATE freeze is suppressed so the bot can keep working.
+          // We do NOT widen the shared-account check here: a solo bot with a
+          // stalled own order must still get the equality drift check.
+          const unexplainedGap = Array.isArray(mgr?._lastUnmatchedChainOrders)
+              && mgr._lastUnmatchedChainOrders.length > 0;
           if (hasAttemptLimit && state.attemptCount >= maxAttemptsRaw) {
+              if (unexplainedGap) {
+                  // Keep the recovery loop alive — a fresh chain read may still
+                  // heal a real drift even though some account orders remain
+                  // unmatched. Only the terminal freeze is suppressed.
+                  this._logThrottled(
+                      'recovery-unexplained-gap',
+                      '[RECOVERY] Drift persists alongside unmatched account orders; no CREATE freeze',
+                      'warn'
+                  );
+                  state.attemptCount = Math.max(0, maxAttemptsRaw - 1);
+                  state.lastFailureAt = now;
+              } else {
               this._logThrottled(
                   'recovery-max-attempts',
                   `[RECOVERY] Max attempts reached (${state.attemptCount}/${maxAttemptsRaw}). ` +
@@ -1345,7 +1438,8 @@ class Accountant {
                       'error'
                   );
               }
-              return false;
+                  return false;
+              }
           }
 
           if (state.attemptCount > 0 && retryIntervalMs > 0) {
@@ -1641,7 +1735,14 @@ class Accountant {
      * Adjust both total and free balances (for fills, fees, deposits).
      * @returns {Promise<void>}
      */
-    async adjustTotalBalance(orderType: string | null | undefined, delta: number, operation: string) {
+    async adjustTotalBalance(orderType: string | null | undefined, delta: number, operation: string, alreadyHeld: boolean = false) {
+        if (alreadyHeld || !this.manager._fundLock?.acquire) {
+            // Caller already owns _fundLock (a list application). Re-acquiring
+            // here deadlocks in the no-AsyncLocalStorage path after the first
+            // await, and is identical to the direct locked write below.
+            this._adjustTotalBalanceLocked(orderType, delta, operation);
+            return;
+        }
         await this.manager._fundLock.acquire(async () => {
             this._adjustTotalBalanceLocked(orderType, delta, operation);
         });
@@ -2154,6 +2255,10 @@ class Accountant {
               claimTracker.set(fillKey, processedAt || Date.now());
           }
 
+          // Exact-inverse undo handle from the credit. Captured here so a
+          // failed durability proof can reverse the OBSERVED balance changes
+          // (clamp-safe) even if the fund lock rejects afterwards.
+          let undoBalanceAdjustments: (() => Promise<void>) | null = null;
           try {
               // Consume the pass-1 marker only now that this fill is not a
               // duplicate and its dedup key is queued. Partial consumption: pass 1
@@ -2178,7 +2283,7 @@ class Accountant {
                   delete (fillOp as unknown as { __chainSizeAppliedInt?: number }).__chainSizeAppliedInt;
               }
 
-              await this._applyBalanceAdjustments(balanceAdjustments);
+              undoBalanceAdjustments = await this._applyBalanceAdjustments(balanceAdjustments);
           } catch (err) {
               // The claim was ours (the duplicate check above returned early for an
               // existing key) and no credit was committed, so release it — otherwise
@@ -2205,11 +2310,15 @@ class Accountant {
                       await processedFillStore.flushKeys([fillKey], 'fill-persist', { throwOnError: true });
                   }
               } catch (err) {
-                  // Roll back under ONE lock acquisition: a per-adjustment
-                  // loop can throw on a later acquire and leave an applied
-                  // prefix behind while the claim is released, so the retry
-                  // applies that delta a second time.
-                  await this._rollbackBalanceAdjustments(balanceAdjustments.slice().reverse());
+                  // Reverse the OBSERVED changes (clamp-safe), but NEVER let
+                  // a rollback failure suppress the claim/store cleanup: a
+                  // booked key with no credit behind it refuses every retry.
+                  let undoError: unknown = null;
+                  try {
+                      if (undoBalanceAdjustments) await undoBalanceAdjustments();
+                  } catch (undoErr) {
+                      undoError = undoErr;
+                  }
                   processedFillStore.discard(fillKey, processedAt || Date.now());
                   claimTracker.delete(fillKey);
                   // The marker was consumed for this attempt; the rolled-back
@@ -2217,13 +2326,23 @@ class Accountant {
                   if (appliedInt > 0 && typeof mgr.noteChainSizeAppliedFill === 'function') {
                       mgr.noteChainSizeAppliedFill(String(fillOp.order_id), appliedInt);
                   }
+                  if (undoError) {
+                      mgr.logger?.log?.(
+                          `[FILL] Balance undo failed after an unbooked fill ${fillKey}: ${getErrorMessage(undoError)}`,
+                          'error'
+                      );
+                      throw undoError;
+                  }
                   throw err;
               }
           }
 
-          if (fillKey) {
-              // Already claimed before the credit; prune beyond the retention
-              // horizon so the tracker cannot grow without bound.
+          if (fillKey && claimTracker !== processedFillStore?.tracker) {
+              // Prune ONLY a local fallback tracker. When the tracker IS the
+              // processed-fill store's authority, dropping an in-memory key
+              // whose durable row still exists lets a stale replay pass both
+              // `isFillBooked` and the expired lease -> double credit. The
+              // store's rows have their own retention cleanup.
               if (claimTracker.size > 500) {
                   const cutoff = (processedAt || Date.now()) - TIMING.FILL_RECORD_RETENTION_MS;
                   for (const [k, ts] of claimTracker) {

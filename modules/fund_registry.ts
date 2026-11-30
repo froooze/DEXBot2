@@ -701,7 +701,9 @@ function isSharedAccount(account: string): boolean {
     if (getRegisteredBots(account).length > 1) return true;
     // Account-level sharing includes credit-only bots: it drives fetch cadence,
     // heal guard and invariant mode. Side-level sharing deliberately excludes
-    // them (see _configBotsFor / _sideShared).
+    // them (see _configBotsFor / _sideShared). A PAUSED sibling is not enough
+    // on its own: treating one as shared would disable the equality drift check
+    // even when the sibling has no live orders (nothing foreign on chain).
     return _accountConfigBots(account).length > 1;
 }
 

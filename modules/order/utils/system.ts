@@ -3227,6 +3227,15 @@ export async function applyGridDivergenceCorrections(manager: OrderManagerLike, 
                     // surplus is re-derived next cycle once the order has had
                     // time to prove itself.
                     if (onChainOrder.orderId && OrderUtils.isFreshlyPlacedOrder(manager, onChainOrder.orderId)) {
+                        // Phase 1 already resized this slot in the working grid
+                        // and queued an UPDATE; removing that action above must
+                        // also restore the master size, or the whole-map commit
+                        // makes the master claim a size the chain never got.
+                        const masterSlot = manager.orders.get(onChainOrder.id);
+                        if (masterSlot && slot && Number.isFinite(masterSlot.size)
+                            && slot.size !== masterSlot.size) {
+                            workingGrid.set(onChainOrder.id, { ...slot, size: masterSlot.size });
+                        }
                         manager.logger.log(
                             `[DIVERGENCE-COW] Deferring cancel of freshly placed ${onChainOrder.orderId} (${onChainOrder.id}) — inside grace window`,
                             'info'

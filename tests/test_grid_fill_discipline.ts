@@ -658,6 +658,39 @@ async function testSweepOrphanReplayDoesNotRearmGeometry() {
     console.log('  ✓ duplicate skips attribution; applied/error/missing_key still arm it');
 }
 
+async function testSweepOrphanAccountingErrorParksAndReleasesClaim() {
+    console.log('\n[GD-12] an orphan whose credit errored is parked and unclaimed');
+    const { processSweepOrphanFill } = require('../modules/dexbot_fill_runtime');
+    const genesis = buildGenesisFromPriceLevels(REVIVE_LADDER[4], 0.3, 2, REVIVE_LADDER);
+    const bot = makeSweepBot({ genesis });
+    bot._fillTotalsParkedFills = [];
+    bot._incomingFillQueue = [];
+    bot._applyReplaySafeOrphanFillAccounting = async () => ({ status: 'error' });
+    const key = 'orphan:degraded:test';
+    const claimed = new Set([key]);
+    bot._recentlyQueuedFills.set(key, Date.now());
+    const fill = {
+        id: '1.11.1401134100', block_num: 115762940,
+        op: [77, {
+            order_id: null,
+            pays: { amount: Math.round(REVIVE_LADDER[3] * 2 * 1e5), asset_id: '1.3.0' },
+            receives: { amount: Math.round(2 * 1e4), asset_id: '1.3.100' },
+        }],
+    };
+    const requiresSync = await processSweepOrphanFill(bot, fill, fill.op[1], claimed, {
+        context: 'TEST', label: 'TEST',
+        chainOrders: { batchReadOrders: async () => new Map() },
+    });
+    assert.strictEqual(requiresSync, true, 'an error must ask the caller for an open-orders sync');
+    assert.strictEqual(bot._fillTotalsParkedFills.length, 1, 'the uncredited fill must be parked for retry');
+    assert.strictEqual(claimed.has(key), false, 'the cycle claim must be released for the retry');
+    assert.strictEqual(bot._recentlyQueuedFills.has(key), false, 'the lease claim must be released too');
+    assert(Math.abs(Number(bot.manager._lastFilledPrice) - REVIVE_LADDER[3]) < 0.01,
+        'the trade still arms the pivot even though its credit failed');
+    if (bot._fillTotalsRetryTimer) clearTimeout(bot._fillTotalsRetryTimer);
+    console.log('  ✓ error parks, releases both claims and keeps the pivot');
+}
+
 async function main() {
     console.log('=== Grid fill discipline (buy lower / sell higher, no stale top-up) ===');
     await testPlacementPredicate();
@@ -672,6 +705,7 @@ async function main() {
     await testSpreadPlannerExcludesSameLevel();
     await testSweepOrphanFillAttributesBeforeCrediting();
     await testSweepOrphanReplayDoesNotRearmGeometry();
+    await testSweepOrphanAccountingErrorParksAndReleasesClaim();
     console.log('\nAll grid fill-discipline tests passed ✔');
 }
 

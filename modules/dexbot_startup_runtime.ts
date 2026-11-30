@@ -660,10 +660,18 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
         if (!shouldRegenerate) {
             const btsFeesOwed = Number(persistedBtsFeesOwed);
             if (btsFeesOwed > 0) {
+                // Current code never persists a positive debt (fees are
+                // settled in-cycle and snapshots write 0), so a stale row can
+                // only come from a legacy snapshot. Restoring it depressed the
+                // BTS-side `available` forever: `deductBtsFees` has no
+                // production caller to settle it. Chain truth is authoritative.
                 await bot.manager._fundLock.acquire(async () => {
-                    bot.manager.funds.btsFeesOwed = btsFeesOwed;
+                    bot.manager.funds.btsFeesOwed = 0;
                 });
-                bot._log(`✓ Restored BTS fees owed: ${Format.formatAmount8(btsFeesOwed)} BTS`);
+                bot._log(
+                    `ℹ Ignoring legacy persisted BTS fees owed (${Format.formatAmount8(btsFeesOwed)} BTS); ` +
+                    `chain truth is authoritative`
+                );
             }
         } else {
             bot._log(`ℹ Grid regenerating - resetting BTS fees to clean state`);

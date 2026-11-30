@@ -307,6 +307,10 @@ async function testDivergencePath() {
         const working = captured.workingGrid?.get('slot-0');
         check('fresh divergence surplus stays active', working?.state, ORDER_STATES.ACTIVE);
         check('fresh divergence surplus keeps its chain binding', working?.orderId, 'chain-0');
+        // Phase 1 resized the slot before Phase 2 stripped its UPDATE action;
+        // without restoring the master size the commit claims a size the chain
+        // never received.
+        check('fresh divergence surplus keeps the master/chain size', working?.size, 100);
     }
 }
 

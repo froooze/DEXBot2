@@ -82,6 +82,46 @@ run('CRAWL-4 a current-batch record is consumed (never double-counted, never lef
         'the deduped record must be reported consumed');
 });
 
+run('CRAWL-4b an opposite-direction owed set is consumed in full when the net is not capped', () => {
+    // One current SELL fill (+1) and two owed BUY crawls (-2): the boundary
+    // moves -1 using ALL three facts, so neither BUY record may stay owed.
+    const crawls = [crawl('slot-2', ORDER_TYPES.BUY, 1000), crawl('slot-1', ORDER_TYPES.BUY, 1001)];
+    const first = deriveTargetBoundary(
+        [{ id: 'slot-9', price: 109, type: ORDER_TYPES.SELL }], 6, slots(), config, GAP, null, crawls,
+        { buy: 95, sell: 110 }
+    );
+    assert.strictEqual(first.boundaryIdx, 5, 'the net of current fills and owed crawls moves one slot down');
+    assert.strictEqual(first.consumedCrawlIds.length, 2, 'both owed crawls were applied by the net');
+    const second = deriveTargetBoundary(
+        [], first.boundaryIdx, slots(), config, GAP, null,
+        crawls.filter((c) => !first.consumedCrawlIds.some((used: { ts?: number }) => used.ts === c.ts)),
+        { buy: 95, sell: 110 }
+    );
+    assert.strictEqual(second.boundaryIdx, 5, 'no owed crawl remains to move the boundary again');
+});
+
+run('CRAWL-4c a truncated opposite-direction mix does not consume opposed owed crawls', () => {
+    // crossChunkBudget 1 (cap is min(1, fallbackCap 3) = 1). Three SELL fills
+    // (+3) plus one owed BUY (-1) net +2, truncated to +1. The fills pushed the
+    // boundary +3 and the owed BUY pulled it back -1, so that BUY step WAS
+    // applied and must be consumed or the next cycle over-crawls.
+    const crawls = [crawl('slot-1', ORDER_TYPES.BUY, 1001)];
+    const r = deriveTargetBoundary(
+        [9, 10, 11].map((i) => ({ id: `slot-${i}`, price: 100 + i, type: ORDER_TYPES.SELL })),
+        6, slots(), config, GAP, 1, crawls, { buy: 95, sell: 110 }
+    );
+    assert.strictEqual(r.boundaryIdx, 7, 'cap truncates +2 to +1');
+    assert.strictEqual(r.consumedCrawlIds.length, 1,
+        'the opposite-direction owed step cancelled part of the fills and is consumed');
+});
+
+run('CRAWL-4d a net-zero owed set is still consumed (no ledger bloat)', () => {
+    const crawls = [crawl('slot-2', ORDER_TYPES.BUY, 1000), crawl('slot-8', ORDER_TYPES.SELL, 1001)];
+    const r = deriveTargetBoundary([], 6, slots(), config, GAP, null, crawls, { buy: 95, sell: 110 });
+    assert.strictEqual(r.boundaryIdx, 6, 'opposite owed steps cancel');
+    assert.strictEqual(r.consumedCrawlIds.length, 2, 'both cancelled records are ledger residue');
+});
+
 run('CRAWL-5 a malformed record is consumed (junk must not accumulate)', () => {
     const r = deriveTargetBoundary([], 6, slots(), config, GAP, null,
         [{ slotId: 'slot-3', side: 'SPREAD', ts: 4000 }, { slotId: '', side: ORDER_TYPES.SELL, ts: 4001 }],

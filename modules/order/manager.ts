@@ -3626,6 +3626,10 @@ class OrderManager implements OrderManagerLike {
                     this._syncLifecycleFromMutation(this.orders.get(slotId), nextOrder, 'cow-commit');
                 }
 
+                // Capture the PREVIOUS boundary before the swap: the crawl
+                // drop log below is meant to report the delta the commit did
+                // not honor, and reading it after _setBoundary logs X -> X.
+                const prevBoundary = this.boundaryIdx;
                 this.orders = Object.freeze(finalMap);
                 this._setBoundary(commitBoundary);
 
@@ -3647,7 +3651,6 @@ class OrderManager implements OrderManagerLike {
                     // net direction the commit did NOT honor is the ledger-leak
                     // signature (see _clearPendingFillCrawls). Observability
                     // only — the clear itself is unchanged pending that evidence.
-                    const prevBoundary = this.boundaryIdx;
                     // Scope the drop to what the plan's derivation folded: a
                     // record it could not apply (truncated shift, edge slot,
                     // re-recorded slot) stays owed for the next derivation.

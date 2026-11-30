@@ -274,7 +274,9 @@ function testResidualVerdictConsumer() {
 function testAdoptionPark() {
     console.log('\n[11] An adoption-deferred fill survives the parked-queue cap');
     check('park helper token count', countByFile(/\bparkFillsForTotalsRetry\b/g, allSources), {
-        'modules/dexbot_fill_runtime.ts': 3,
+        // The fourth call is the accounting-error retry: an uncredited orphan
+        // must be parked instead of silently dropped with its claim held.
+        'modules/dexbot_fill_runtime.ts': 4,
     });
     const fill = allSources.get('modules/dexbot_fill_runtime.ts') || '';
     // Scope the flag to the ADOPTION handoff so it cannot be moved to an

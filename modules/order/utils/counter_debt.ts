@@ -220,7 +220,12 @@ export function recordCounterDebt(manager: OrderManagerLike, fill: CounterFillIn
                 // writer; if there is no such proof, mint a separate chain
                 // obligation (a duplicate is conservative, a deleted debt is
                 // a lost counter).
-                let degradedMatch = degraded.length === 1 ? degraded[0] : undefined;
+                // Price proof is required to join two different spellings of
+                // one trade. A chain writer with no price cannot tell a
+                // distinct same-block fill from the degraded entry, so it must
+                // mint its own obligation: a duplicate counter is recoverable,
+                // a dropped one is not (one counter per fill).
+                let degradedMatch: string | undefined;
                 if (fill.price != null && degraded.length > 0) {
                     degradedMatch = degraded.find((k) => sameFillPrice(priceFromDegradedKey(k), fill.price));
                 }

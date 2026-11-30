@@ -191,6 +191,14 @@ class ProcessedFillStore {
         this.pendingWrites.delete(fillKey);
         this._abandonedKeys.add(fillKey);
         this._flushFailures.delete(fillKey);
+        // The credit behind this key is gone. Whatever row exists on disk (an
+        // older booking's row, or one an in-flight write just landed) is now
+        // unbacked and must be deleted. Recording the poison here is what makes
+        // a re-booking that FAILS AGAIN re-arm the compensating delete: _queue
+        // deliberately keeps this record so a new credit can supersede it.
+        if (!this._pendingCompensatingDeletes.has(fillKey)) {
+            this._pendingCompensatingDeletes.set(fillKey, null);
+        }
         // A batch already handed to the writer cannot be un-queued here. Record
         // that fact so its success path removes the key again instead of
         // leaving a booked fill with no credit behind it.
@@ -206,22 +214,40 @@ class ProcessedFillStore {
         await deleteFn.call(this._accountOrders, fillKeys);
     }
 
-    /** Retry compensating deletes; keeps their failures visible to callers. */
+    /**
+     * Retry compensating deletes; keeps their failures visible to callers.
+     *
+     * Deletes share the writer promise with every flush: a delete that is
+     * already awaited cannot be cancelled by a re-booking, so letting it run
+     * outside the chain let a stale delete remove the NEW row written by that
+     * re-booking (double credit on restart). Serializing here makes the pair
+     * ordered; the live-ownership check at execution time skips a delete whose
+     * key has a new credit queued or claimed.
+     */
     async _retryCompensatingDeletes(): Promise<void> {
         if (this._pendingCompensatingDeletes.size === 0 || !this._accountOrders) return;
         for (const fillKey of [...this._pendingCompensatingDeletes.keys()]) {
-            try {
-                await this._deletePersistedKeys([fillKey]);
-                this._pendingCompensatingDeletes.delete(fillKey);
-                this._flushFailures.delete(fillKey);
-            } catch (err) {
-                this._flushFailures.set(fillKey, err);
-                this._pendingCompensatingDeletes.set(fillKey, err);
-                // Keep retrying until the poisoned key is actually gone; the
-                // empty-queue flush path does not schedule anything on its own.
-                this._schedule();
-            }
+            const task = async () => {
+                if (!this._pendingCompensatingDeletes.has(fillKey)) return;
+                // A new booking owns this key. Its write is queued behind this
+                // task, so deleting now would only remove the superseded row —
+                // and if the write already landed, the row is the new credit's.
+                if (this.pendingWrites.has(fillKey) || this.tracker.has(fillKey)) return;
+                try {
+                    await this._deletePersistedKeys([fillKey]);
+                    this._pendingCompensatingDeletes.delete(fillKey);
+                    this._flushFailures.delete(fillKey);
+                } catch (err) {
+                    this._flushFailures.set(fillKey, err);
+                    this._pendingCompensatingDeletes.set(fillKey, err);
+                    // Keep retrying until the poisoned key is actually gone; the
+                    // empty-queue flush path does not schedule anything on its own.
+                    this._schedule();
+                }
+            };
+            this._flushPromise = this._flushPromise.then(task, task);
         }
+        await this._flushPromise;
     }
 
     /** Throw the first outstanding failure for the keys this caller asked about. */
@@ -234,7 +260,8 @@ class ProcessedFillStore {
     /** Whole-store verdict, used only by callers that must not persist a
      *  credited snapshot while a discarded key is still on disk. */
     _throwOnPendingCompensatingDeletes(): void {
-        for (const fillKey of this._pendingCompensatingDeletes.keys()) {
+        for (const [fillKey, error] of this._pendingCompensatingDeletes) {
+            if (error != null) throw error;
             if (this._flushFailures.has(fillKey)) throw this._flushFailures.get(fillKey);
         }
     }
@@ -364,6 +391,7 @@ class ProcessedFillStore {
                         try {
                             await this._deletePersistedKeys([fillKey]);
                             this._flushFailures.delete(fillKey);
+                            this._pendingCompensatingDeletes.delete(fillKey);
                         } catch (err) {
                             this._flushFailures.set(fillKey, err);
                             this._pendingCompensatingDeletes.set(fillKey, err);
@@ -372,6 +400,10 @@ class ProcessedFillStore {
                     } else {
                         this._flushFailures.delete(fillKey);
                         this._abandonedKeys.delete(fillKey);
+                        // The row that just landed is backed by a live credit;
+                        // a pending compensating delete (from an earlier
+                        // rolled-back booking) must not remove it later.
+                        this._pendingCompensatingDeletes.delete(fillKey);
                     }
                 }
                 if (this._pendingCompensatingDeletes.size > 0) this._schedule();
@@ -383,7 +415,15 @@ class ProcessedFillStore {
                 for (const [fillKey, timestamp] of batch) {
                     // A rollback during this batch's flight abandoned the key.
                     // Requeuing it would persist a fill with no credit behind it.
-                    if (this._abandonedKeys.has(fillKey)) continue;
+                    if (this._abandonedKeys.has(fillKey)) {
+                        // The credit was rolled back but a row may still be on
+                        // disk from this or an earlier booking. Keep the poison
+                        // so the retry loop removes it; never requeue the key.
+                        if (!this._pendingCompensatingDeletes.has(fillKey)) {
+                            this._pendingCompensatingDeletes.set(fillKey, null);
+                        }
+                        continue;
+                    }
                     this._flushFailures.set(fillKey, err);
                     const queuedTimestamp = this.pendingWrites.get(fillKey);
                     if (queuedTimestamp === undefined || timestamp > queuedTimestamp) {
@@ -421,10 +461,11 @@ class ProcessedFillStore {
         // failure/retry bookkeeping must not be suppressed by the old one.
         this._abandonedKeys.delete(fillKey);
         // An in-flight write from the OLD booking must not be compensated after
-        // a new booking has legitimately re-queued this key. The same applies
-        // to a previously failed compensation: the new booking supersedes it.
+        // a new booking has legitimately re-queued this key. The poison record
+        // is deliberately KEPT: the new credit may itself fail, and then the
+        // unbacked row still has to be deleted. A successful write clears it in
+        // _flushBatch, and the compensating-delete task skips a live key.
         this._inFlightDiscarded.delete(fillKey);
-        this._pendingCompensatingDeletes.delete(fillKey);
         this._flushFailures.delete(fillKey);
         const existing = this.pendingWrites.get(fillKey);
         if (existing === undefined || timestamp > existing) {

@@ -372,6 +372,28 @@ async function processSweepOrphanFill(bot: BotLike, fill: unknown, fillOp: FillO
     if (accountingResult.status === 'duplicate') {
         return false;
     }
+    const accountingErrored = accountingResult.status === 'error';
+    if (accountingErrored) {
+        // A transient accounting failure must not silently drop an orphan
+        // fill. The wrapper converted the throw into this status, so release
+        // the cycle claim (or a re-delivery inside the lease is refused) and
+        // park the fill on the existing bounded retry, exactly like an
+        // adoption deferral. The trade still armed the geometry below; only
+        // the credit/counter are owed.
+        if (orphanFillKey) {
+            processedFillKeys.delete(orphanFillKey);
+            bot._recentlyQueuedFills?.delete?.(orphanFillKey);
+        }
+        if (opts.chainOrders) {
+            parkFillsForTotalsRetry(bot, opts.chainOrders, [
+                { ...(fill as IncomingFill), isPartial: opts.isPartial === true }
+            ], { preserveOnOverflow: true });
+        }
+        (opts.logger ?? bot.manager.logger).log?.(
+            `[${opts.label}] Orphan fill ${fillOp.order_id} could not be credited; parked for retry`,
+            'warn'
+        );
+    }
     // A credited key needs durability proof from this cycle. Bootstrap and
     // post-reset flush the whole store; the live drain only flushes the keys
     // handed to it, so register the orphan key here as well.
@@ -407,7 +429,9 @@ async function processSweepOrphanFill(bot: BotLike, fill: unknown, fillOp: FillO
             bookCounterDebt: accountingResult.status === 'applied',
         });
     } catch { /* attribution is best-effort: never block the credit */ }
-    return accountingResult.status === 'missing_key';
+    // `error` asks the caller for an open-orders sync as well as the parked
+    // retry; the sync may book the same trade and mint its real counter.
+    return accountingResult.status === 'missing_key' || accountingErrored;
 }
 
 function wireProcessedFillTracking(bot: BotLike) {
