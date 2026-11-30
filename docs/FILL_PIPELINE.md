@@ -98,6 +98,18 @@ Rails, not conventions: `tests/test_fill_pipeline_contract.ts` fails on a new wr
 | may the grid mutate | `resolveGridUpdateBlockers` | per-site predicate composition |
 | plan validity | *(open — P4 `gridEpoch`)* | the four-signal staleness judgement |
 
+> **Growth gate (2026-11-30).** `tests/test_fill_pipeline_contract.ts` pins the
+> single-owner surface introduced by the fill/counter fixes: one drained-batch
+> classifier, one counter-debt stamp resolver, one fullness decision, one residual
+> verdict owner and one adoption park. The ratchet pins every mention of those
+> names across the whole TypeScript source tree, so a second definition, call or
+> write fails `npm test` / `npm run test:contract` until it is edited deliberately.
+> A path under a new name is a design change and belongs in that same edit.
+> Plan validity stays open **by decision**: P4 is gated behind P3
+> (§4, both "do not start"), and the epoch fence may delete `INV-COW-003`'s
+> "proceed anyway" branch only once P3 carries the invalidating fills forward.
+> The ratchet stops new duplicate answers; it does not implement the fence.
+
 ### 2.4 Invariants
 
 - **INV-FILL-001 — One credit per fill key.** A fill key is

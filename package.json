@@ -113,6 +113,7 @@
     "version:check": "npm run build && node dist/scripts/sync-version.js --check",
     "verify:browser-bundle": "npm run build && node dist/scripts/verify-browser-bundle.js",
     "test": "npm run build && npm run build:tests && npm run build --prefix claw && npm run typecheck:analysis && node dist/scripts/run-tests.js",
+    "test:contract": "npm run build:tests && node dist/tests/test_fill_pipeline_contract.js",
     "test:live": "npm run build && npm run build:tests && npm run build --prefix claw && npm run typecheck:analysis && RUN_LIVE_BITSHARES_TESTS=1 node dist/scripts/run-tests.js",
     "test:playwright": "npm run build && NODE_PATH=\"$(npm root -g)\" playwright test --config tests/playwright/playwright.config.mjs",
     "clean": "node scripts/clean-dist.js",

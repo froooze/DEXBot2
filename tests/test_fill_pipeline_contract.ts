@@ -45,6 +45,14 @@ assert.ok(files.length > 100, `expected to scan the source tree, found ${files.l
 const sources = new Map<string, string>();
 for (const file of files) sources.set(path.relative(ROOT, file).split(path.sep).join('/'), fs.readFileSync(file, 'utf8'));
 
+// The [1]-[7] ratchets pin the modules/ tree only. The new single-owner gates
+// below scan EVERY TypeScript source file so a duplicate placed outside
+// modules/ (analysis, scripts, a new adapter dir) is still caught.
+const allFiles: string[] = [];
+collectTsFiles(ROOT, allFiles);
+const allSources = new Map<string, string>();
+for (const file of allFiles) allSources.set(path.relative(ROOT, file).split(path.sep).join('/'), fs.readFileSync(file, 'utf8'));
+
 let failures = 0;
 function check(name: string, actual: unknown, expected: unknown) {
     try {
@@ -57,9 +65,9 @@ function check(name: string, actual: unknown, expected: unknown) {
 }
 
 /** file -> occurrence count, for files that mention `token` at all. */
-function countByFile(token: RegExp): Record<string, number> {
+function countByFile(token: RegExp, map: Map<string, string> = sources): Record<string, number> {
     const out: Record<string, number> = {};
-    for (const [rel, text] of sources) {
+    for (const [rel, text] of map) {
         const hits = (text.match(token) || []).length;
         if (hits > 0) out[rel] = hits;
     }
@@ -189,6 +197,77 @@ function testRepairProof() {
         /geometryContradicts = geometryType !== null && geometryType !== targetType/.test(order), true);
 }
 
+function testDrainedBatchClassification() {
+    console.log('\n[8] A drained batch is classified once, never re-asked after an await');
+    // Pin TOTAL token counts, not `function NAME` declarations: a const-arrow,
+    // a class method or a second call all add a token and fail the gate.
+    check('classifier has one definition and two calls', countByFile(/\bclassifyDrainedFills\b/g, allSources), {
+        'modules/dexbot_fill_runtime.ts': 3,
+    });
+    // wasRecentlyOwnCancelled prunes TTL entries and new cancels can be
+    // recorded between fills; asking it again in the loop could disagree with
+    // the verdict computed at the top of the drain. The owner file is excluded
+    // (declaration + doc mention); every OTHER caller in the whole tree is
+    // pinned, regardless of the argument spelling it uses.
+    const predicateCallers = countByFile(/wasRecentlyOwnCancelled\(/g, allSources);
+    delete predicateCallers['modules/chain_orders.ts'];
+    check('stateful self-cancel predicate callers', predicateCallers, {
+        'modules/dexbot_fill_runtime.ts': 1,
+        'modules/order/grid_reconcile.ts': 2,
+    });
+    const fill = allSources.get('modules/dexbot_fill_runtime.ts') || '';
+    check('live drain classifies before the loop', /const decisions = classifyDrainedFills\(allFills, bot, chainOrders, 'live'\)/.test(fill), true);
+    check('live loop reuses that decision', /const decision = decisionByIndex\.get\(i\)/.test(fill), true);
+    check('live loop honours the decision', /decision\?\.selfCancelArtifact/.test(fill), true);
+    const startup = allSources.get('modules/dexbot_startup_runtime.ts') || '';
+    check('startup reuses the shared classifier', /import \{[^}]*\bprocessableDrainedFills\b/.test(startup), true);
+}
+
+function testDebtStampIdentity() {
+    console.log('\n[9] Counter-debt stamp identity has one resolver');
+    check('alias resolver token count', countByFile(/\bfindCounterDebtKeyByStamp\b/g, allSources), {
+        'modules/dexbot_cow_runtime.ts': 2,
+        'modules/order/utils/counter_debt.ts': 2,
+    });
+    const cow = allSources.get('modules/dexbot_cow_runtime.ts') || '';
+    check('confirmation settles through the resolver', /findCounterDebtKeyByStamp\(debt, key\)/.test(cow), true);
+    // Pin every mention of the plan stamp, not just `name =` — a compound
+    // write, an increment or a destructured assignment all add a mention.
+    check('plan stamp writers', countByFile(/\bselectedPlanSeq\b/g, allSources), {
+        'modules/order/strategy.ts': 7,
+        'modules/order/utils/counter_debt.ts': 2,
+        'modules/types.ts': 1,
+    });
+}
+
+function testResidualVerdictConsumer() {
+    console.log('\n[10] The drained residual verdict has one owner and one matched consumer');
+    check('batch verdict builder token count', countByFile(/\bpartialFillIndexes\b/g, allSources), {
+        'modules/dexbot_fill_runtime.ts': 4,
+        'modules/dexbot_startup_runtime.ts': 2,
+    });
+    check('fullness decision has one owner', countByFile(/\blet isEffectivelyFull\b/g, allSources), {
+        'modules/order/sync_engine.ts': 1,
+    });
+    const sync = allSources.get('modules/order/sync_engine.ts') || '';
+    check('matched writer carries the drain stamp', /isPartial === true \? \{ isPartial: true \} : \{\}/.test(sync), true);
+    check('a reclassified partial never cancels its live order', /residualCancel = null;/.test(sync), true);
+    check('residual cancels are gated on a full transition', /residualCancels: result\.isFull && result\.residualCancel/.test(sync), true);
+}
+
+function testAdoptionPark() {
+    console.log('\n[11] An adoption-deferred fill survives the parked-queue cap');
+    check('park helper token count', countByFile(/\bparkFillsForTotalsRetry\b/g, allSources), {
+        'modules/dexbot_fill_runtime.ts': 3,
+    });
+    const fill = allSources.get('modules/dexbot_fill_runtime.ts') || '';
+    // Scope the flag to the ADOPTION handoff so it cannot be moved to an
+    // unrelated park call while this one silently drops its fill.
+    check('adoption handoff opts into overflow preservation',
+        /parkFillsForTotalsRetry\(bot, opts\.chainOrders,[\s\S]{0,300}?preserveOnOverflow: true/.test(fill), true);
+    check('the helper honours it', /parked\.length \+ fills\.length > maxParked && options\.preserveOnOverflow === true/.test(fill), true);
+}
+
 function run() {
     console.log('Fill pipeline contract (ratchet) tests');
     testFillBatchCallSites();
@@ -199,6 +278,10 @@ function run() {
     testFillIdentityOwner();
     testBlockerProjection();
     testRepairProof();
+    testDrainedBatchClassification();
+    testDebtStampIdentity();
+    testResidualVerdictConsumer();
+    testAdoptionPark();
     if (failures > 0) {
         console.error(`\n❌ ${failures} fill-pipeline contract assertion(s) failed`);
         console.error('   A new caller/writer/duplicate appeared. Edit this ratchet deliberately or remove the duplicate.');
