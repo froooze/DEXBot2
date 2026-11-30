@@ -444,6 +444,49 @@ async function run() {
         'a live credit sibling keeps its collateral budget');
     console.log('✓ SHARED-021 subset launch keeps live siblings');
 
+    // --- 22. Unmatched sibling orders must be share-scaled in committed.chain
+    fundRegistry.resetRegistry();
+    await fundRegistry.registerAllocation('shared', 'botA', 'buy', '40%', 'BTS');
+    await fundRegistry.registerAllocation('shared', 'botB', 'buy', '60%', 'BTS');
+    await fundRegistry.registerAllocation('shared', 'botA', 'sell', '40%', 'IOB.XRP');
+    await fundRegistry.registerAllocation('shared', 'botB', 'sell', '60%', 'IOB.XRP');
+    const unmatchedMgr: any = invariantManager({
+        orders: new Map(),
+        funds: { committed: {}, virtual: {}, total: {}, available: {} },
+        isBootstrapping: () => false,
+        isBroadcastingActive: () => false,
+        _pauseFundRecalc: 0,
+        _lastUnmatchedChainOrders: [
+            { chainOrderId: '1.7.901', type: ORDER_TYPES.BUY, price: 90, size: 100 },
+            { chainOrderId: '1.7.902', type: ORDER_TYPES.SELL, price: 110, size: 50 },
+        ],
+    });
+    await new Accountant(unmatchedMgr).recalculateFunds();
+    assert.strictEqual(unmatchedMgr.funds.committed.chain.buy, 40,
+        'an account-wide unmatched BUY must be scaled by this bot\'s share');
+    assert.strictEqual(unmatchedMgr.funds.committed.chain.sell, 20,
+        'an account-wide unmatched SELL must be scaled by this bot\'s share');
+    console.log('✓ SHARED-022 unmatched sibling orders are share-scaled');
+
+    // --- 23. Drift check resolves the registry key the same way as accounting
+    const driftMgr: any = new OrderManager({
+        assetA: 'IOB.XRP', assetB: 'BTS', startPrice: 100, incrementPercent: 1,
+        targetSpreadPercent: 2, coreOrders: { buy: 4, sell: 4 },
+        botFunds: { buy: '40%', sell: '40%' },
+        gridLimits: { FUND_INVARIANT_PERCENT_TOLERANCE: 0.1 },
+    });
+    driftMgr.account = 'shared';
+    (driftMgr.config as any).preferredAccount = undefined;
+    driftMgr.assets = {
+        assetA: { id: '1.3.1', precision: 5, symbol: 'IOB.XRP' },
+        assetB: { id: '1.3.2', precision: 5, symbol: 'BTS' },
+    };
+    await driftMgr.setAccountTotals({ buy: 1_000_000, buyFree: 950_000, sell: 100, sellFree: 90 });
+    const driftResult = driftMgr.checkFundDriftAfterFills();
+    assert.strictEqual(driftResult.isValid, true,
+        'manager.account must resolve the shared registry key, not be treated as a solo bot');
+    console.log('✓ SHARED-023 drift check uses the manager account fallback');
+
     console.log('\nAll shared-account accounting regression tests passed');
   } finally {
     fs.rmSync(TEMP_ROOT, { recursive: true, force: true });

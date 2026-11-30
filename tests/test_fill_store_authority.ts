@@ -260,6 +260,66 @@ function testIngestConsultsTheStore() {
     check('expired unbooked claim is retried', bot._isNewFillKey(otherKey, new Set()), true);
 }
 
+async function testDiscardDropsConcurrentQueuedWrite() {
+    console.log('\n[7] A rollback discards even a later-timestamped concurrent write');
+    const { ProcessedFillStore } = require('../modules/order/processed_fill_store');
+    const store = new ProcessedFillStore();
+    store.configure({ accountOrders: {
+        updateProcessedFillsBatch: async () => {},
+        loadProcessedFills: () => new Map(),
+    } });
+    await store.persist(FILL_KEY, 1000, { mode: 'manual' });
+    await store.persist(FILL_KEY, 2000, { mode: 'manual' });
+    check('latest timestamp retained in queue', store.pendingWrites.get(FILL_KEY), 2000);
+    store.discard(FILL_KEY, 1000);
+    check('rollback removes the whole fill key', store.pendingWrites.has(FILL_KEY), false);
+}
+
+async function testConcurrentFlushFailureIsObservable() {
+    console.log('\n[8] throwOnError sees a failure from a concurrent drain');
+    const { ProcessedFillStore } = require('../modules/order/processed_fill_store');
+    const store = new ProcessedFillStore();
+    let shouldFail = true;
+    store.configure({ accountOrders: {
+        updateProcessedFillsBatch: async () => {
+            if (shouldFail) { shouldFail = false; throw new Error('injected batch failure'); }
+        },
+        loadProcessedFills: () => new Map(),
+    } });
+    await store.persist('key-concurrent', 1000, { mode: 'manual' });
+    const drained = new Map(store.pendingWrites);
+    store.pendingWrites.clear();
+    const inFlight = store._flushBatch(drained, 'batch-size', false, 'processed');
+    let thrown = false;
+    try {
+        await store.flush('fill-persist', { throwOnError: true });
+    } catch {
+        thrown = true;
+    }
+    check('a caller with an empty queue still sees the failure', thrown, true);
+    await inFlight;
+    // With no batchMs configured the failed batch's immediate retry may have
+    // already cleared the record, so seed it deterministically before testing
+    // the discard cleanup — otherwise this assertion cannot fail on pre-fix code.
+    store._flushFailure = { error: new Error('stale'), keys: new Set(['key-concurrent']) };
+    store.discard('key-concurrent');
+    check('discard clears the abandoned key failure', store._flushFailure, null);
+}
+
+async function testRollbackUsesOneLock() {
+    console.log('\n[9] A rollback reverses every adjustment under one lock acquisition');
+    const mgr = makeManager();
+    let acquires = 0;
+    mgr._fundLock = { acquire: async (fn: any) => { acquires += 1; return fn(); } };
+    const accountant = new Accountant(mgr);
+    await accountant._rollbackBalanceAdjustments([
+        { orderType: 'sell', delta: 1, operation: 'fill-se11' },
+        { orderType: 'buy', delta: -2.5, operation: 'fill-buy' },
+    ]);
+    check('one acquisition for the whole rollback', acquires, 1);
+    check('all adjustments reversed', [mgr.accountTotals.sell, mgr.accountTotals.buy], [999, 100000 + 2.5]);
+}
+
 async function run() {
     console.log('Processed-fill store authority tests');
     await testClaimBeforeCredit();
@@ -268,6 +328,9 @@ async function run() {
     await testAtomicCredit();
     await testRollbackOnPersistFailure();
     await testConcurrentEntryCreditsOnce();
+    await testDiscardDropsConcurrentQueuedWrite();
+    await testConcurrentFlushFailureIsObservable();
+    await testRollbackUsesOneLock();
     await testSplitTrackerMaps();
     testIngestConsultsTheStore();
     if (failures > 0) {

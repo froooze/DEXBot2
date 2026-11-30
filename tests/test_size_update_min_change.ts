@@ -537,6 +537,66 @@ async function testVirtualGrowthIsNotBudgetCappedInLadderDrift() {
     console.log('✓ SIZE-UPDATE-008 passed');
 }
 
+async function testCapClippedRungsDoNotTriggerRebuild() {
+    console.log('\n[SIZE-UPDATE-009] cap-clipped no-ops cannot satisfy the rebuild preconditions');
+
+    const manager = new OrderManager({
+        assetA: 'TESTA', assetB: 'TESTB', startPrice: 100, incrementPercent: 1,
+        targetSpreadPercent: 2, coreOrders: { buy: 8, sell: 8 },
+        botFunds: { buy: 20620, sell: 20620 },
+        gridLimits: { SIZE_UPDATE_MIN_CHANGE_PERCENT: 3 }
+    });
+    manager.assets = {
+        assetA: { id: '1.3.1', symbol: 'TESTA', precision: 5 },
+        assetB: { id: '1.3.2', symbol: 'TESTB', precision: 5 }
+    };
+    manager.boundaryIdx = 8;
+    manager._gapSlots = 4;
+    manager.outOfSpread = 0;
+    manager._gridVersion = 1;
+
+    // Eight COMMITTED rungs, starting far below their geometric ideals.
+    for (let i = 0; i < 8; i++) {
+        await manager._updateOrder({
+            id: `slot-${i}`, price: 100 + i, type: ORDER_TYPES.BUY,
+            state: ORDER_STATES.ACTIVE, size: 10, orderId: `1.7.${900 + i}`
+        });
+    }
+
+    const frozen = manager.getChainFundsSnapshot();
+    manager.getChainFundsSnapshot = () => ({ ...frozen });
+    // Capture uncapped ideals while the resize has spendable balance.
+    await manager.setAccountTotals({ buy: 20620, sell: 20620, buyFree: 20000, sellFree: 20000 });
+
+    // The COW resize collects actions but does NOT mutate `baseline`, so read
+    // the ideals from the actions' newSize — the values the write path emits.
+    manager.config.gridLimits = { ...manager.config.gridLimits, SIZE_UPDATE_MIN_CHANGE_PERCENT: 0.1 };
+    const baseline = new WorkingGrid(manager.orders, { baseVersion: manager._gridVersion });
+    const resize = await _recalculateGridOrderSizesFromBlockchain(manager, ORDER_TYPES.BUY, { workingGrid: baseline });
+    const ideal = new Map<string, number>();
+    for (const action of resize?.actions ?? []) ideal.set(String(action.id), Number((action as any).newSize));
+    assert.ok((ideal.get('slot-3') ?? 0) > 1000, 'fixture must produce a real geometric ideal');
+    manager.config.gridLimits = { ...manager.config.gridLimits, SIZE_UPDATE_MIN_CHANGE_PERCENT: 3 };
+
+    // Three badly-stale rungs (growth impossible with zero free) plus five
+    // committed sub-gate residuals. Pre-fix the capped rungs still bumped
+    // significantCount/committedMaxDeviationPct and combined with the residuals
+    // into a full rebuild even though the resize emits zero UPDATEs.
+    for (let i = 0; i < 8; i++) {
+        const slot = manager.orders.get(`slot-${i}`);
+        const target = i < 3 ? 10 : (ideal.get(`slot-${i}`) as number) * 0.98;
+        await manager._updateOrder({ ...slot, size: target });
+    }
+    // Zero the free balance AFTER the sizes are set so the residual rungs do
+    // not release spendable funds back to the capped ones.
+    await manager.setAccountTotals({ buy: 20620, sell: 20620, buyFree: 0, sellFree: 0 });
+
+    const drift = checkAndUpdateGridIfNeeded(manager);
+    assert.strictEqual(drift.buyRebuild, false,
+        'cap-clipped rungs must not combine with sub-gate residuals into a full resync');
+    console.log('✓ SIZE-UPDATE-009 passed');
+}
+
 async function main() {
     await testHelperSemantics();
     await testResizeEmissionGate();
@@ -546,6 +606,7 @@ async function main() {
     await testCommitInvisibleVirtualDeltaIsNotAWorkingChange();
     await testNoOpBoundaryOverrideIsNotAWorkingChange();
     await testVirtualGrowthIsNotBudgetCappedInLadderDrift();
+    await testCapClippedRungsDoNotTriggerRebuild();
     console.log('\nAll size-update min-change tests passed.');
 }
 

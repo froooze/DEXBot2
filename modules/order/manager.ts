@@ -2989,15 +2989,20 @@ class OrderManager implements OrderManagerLike {
         if (!this.assets || !hasValidAccountTotals(this.accountTotals)) {
             return { isValid: true, reason: 'Skipped: missing assets or totals' };
         }
-        const account = this.config?.preferredAccount;
-        // Same resolver as the sizing/trigger paths; pass only the fields this
-        // call used before so account resolution stays unchanged.
+        // Same registry key as every other fund path (accounting's
+        // registryAccountKey, sizing, invariant checks): the configured name
+        // first, then the manager's account. Using only preferredAccount here
+        // made a manager whose account came from startup resolve as a single
+        // bot — whole-account totals, no share scaling, permanent drift.
+        const accountName = (this as unknown as OrderManagerLike).account;
+        const account = this.config?.preferredAccount
+            || (typeof accountName === 'string' && accountName ? accountName : undefined);
         const shares = fundRegistry.getBotSideSharesSync({
             preferredAccount: account,
             botKey: this.config?.botKey,
             assetA: this.config?.assetA,
             assetB: this.config?.assetB,
-        });
+        }, account ?? undefined);
         const skipEquality = !!account && fundRegistry.isSharedAccount(account);
         return checkFundDrift(this.orders, this.accountTotals, this.assets, this.config?.gridLimits ?? null, shares, skipEquality);
     }

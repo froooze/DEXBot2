@@ -39,6 +39,8 @@ class ProcessedFillStore {
     _warn: (msg: string) => void;
     _persistTimer: ReturnType<typeof setTimeout> | null;
     _flushPromise: Promise<void>;
+    /** Outstanding write failures, shared by every caller of flush/flushKeys. */
+    _flushFailure: { error: unknown; keys: Set<string> } | null;
     _accountOrders: AccountOrdersLike | null;
     _shuttingDown: boolean;
 
@@ -61,6 +63,7 @@ class ProcessedFillStore {
         this._warn = typeof warn === 'function' ? warn : () => {};
         this._persistTimer = null;
         this._flushPromise = Promise.resolve();
+        this._flushFailure = null;
         this._accountOrders = null;
         this._shuttingDown = false;
     }
@@ -145,15 +148,25 @@ class ProcessedFillStore {
     }
 
     /**
-     * Discard a pending write from the queue.
+     * Discard a pending write for a fill whose credit was rolled back.
+     *
+     * The key identifies ONE trade: a concurrent queued write with a later
+     * timestamp is the same trade seen by a losing writer, not an independent
+     * fact worth keeping. The old timestamp guard let that duplicate survive
+     * the winner's rollback, so the next flush booked the fill with no credit
+     * and `isFillBooked` refused every retry (also after a restart).
      * @param {string} fillKey - Fill key to discard
-     * @param {number} [timestamp] - Only discard if queued timestamp <= this value
+     * @param {number} [_timestamp] - Accepted for caller compatibility; ignored
      */
-    discard(fillKey: string, timestamp?: number): void {
-        const queuedTimestamp = this.pendingWrites.get(fillKey);
-        if (queuedTimestamp === undefined) return;
-        if (timestamp !== undefined && queuedTimestamp > timestamp) return;
+    discard(fillKey: string, _timestamp?: number): void {
         this.pendingWrites.delete(fillKey);
+        // The failed write for this key is being abandoned, not retried. Leave
+        // its error in the store-wide record and every later throwOnError flush
+        // would re-throw a stale failure for a key that can never succeed.
+        if (this._flushFailure) {
+            this._flushFailure.keys.delete(fillKey);
+            if (this._flushFailure.keys.size === 0) this._flushFailure = null;
+        }
     }
 
     /**
@@ -171,11 +184,15 @@ class ProcessedFillStore {
 
         if (!this._accountOrders) {
             await this._flushPromise;
+            if (throwOnError && this._flushFailure) throw this._flushFailure.error;
             return;
         }
 
         if (this.pendingWrites.size === 0) {
             await this._flushPromise;
+            // A concurrent batch may have drained and FAILED our key while we
+            // awaited; the empty queue alone is not proof of durability.
+            if (throwOnError && this._flushFailure) throw this._flushFailure.error;
             return;
         }
 
@@ -223,16 +240,28 @@ class ProcessedFillStore {
     async _flushBatch(batch: Map<string, number>, reason: string, throwOnError: boolean, descriptor: string): Promise<void> {
         if (batch.size === 0) {
             await this._flushPromise;
+            // A concurrent flush may have drained and failed these keys; the
+            // caller asked for durability proof, so surface that failure.
+            if (throwOnError && this._flushFailure) throw this._flushFailure.error;
             return;
         }
-
-        let flushError: unknown = null;
 
         const flushWork = async () => {
             try {
                 await this._accountOrders!.updateProcessedFillsBatch(batch);
+                // A successful write clears only ITS keys from any outstanding
+                // failure; unrelated failed keys stay visible to later callers.
+                if (this._flushFailure) {
+                    for (const fillKey of batch.keys()) this._flushFailure.keys.delete(fillKey);
+                    if (this._flushFailure.keys.size === 0) this._flushFailure = null;
+                }
             } catch (err) {
-                flushError = err;
+                // Record the failure on the STORE, not in this call's closure:
+                // a concurrent flush() with an empty queue awaits `_flushPromise`
+                // and must still learn that a write failed, or it credits a fill
+                // whose key was never persisted (double credit on crash/replay).
+                const keys = new Set([...(this._flushFailure?.keys ?? []), ...batch.keys()]);
+                this._flushFailure = { error: err, keys };
                 for (const [fillKey, timestamp] of batch) {
                     const queuedTimestamp = this.pendingWrites.get(fillKey);
                     if (queuedTimestamp === undefined || timestamp > queuedTimestamp) {
@@ -246,8 +275,8 @@ class ProcessedFillStore {
 
         this._flushPromise = this._flushPromise.then(flushWork, flushWork);
         await this._flushPromise;
-        if (flushError && throwOnError) {
-            throw flushError;
+        if (this._flushFailure && throwOnError) {
+            throw this._flushFailure.error;
         }
     }
 

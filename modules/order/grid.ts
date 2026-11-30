@@ -2719,13 +2719,6 @@ function _computeCommittedSizeDriftSync(manager: OrderManagerLike): { buyUpdated
                 if (deviationPct > maxDeviationPct) maxDeviationPct = deviationPct;
 
                 const committed = isOrderOnChain(slot);
-                // Only a badly-off COMMITTED rung justifies a rebuild. Every
-                // commit-visible virtual rung is re-laddered exactly in memory
-                // by the cheap resize (commit-invisible ones are skipped), so a
-                // tall virtual rung must not drive cancel/recreate churn.
-                if (committed && deviationPct > committedMaxDeviationPct) {
-                    committedMaxDeviationPct = deviationPct;
-                }
                 // Mirror the resize's per-state gate: COMMITTED rungs use the
                 // on-chain emission gate, VIRTUAL rungs the commit-visibility
                 // gate. Using the emission gate for a virtual rung would omit
@@ -2733,16 +2726,17 @@ function _computeCommittedSizeDriftSync(manager: OrderManagerLike): { buyUpdated
                 // the gate" rebuild signal.
                 const changeGatePct = committed ? minChangePct : commitTolerancePct;
                 const idealSignificant = isSignificantSizeChange(current, ideal, changeGatePct, ctx.precision);
-                // The "many rungs past the gate" signal counts every rung,
-                // VIRTUAL included — they are all part of the ladder.
-                if (idealSignificant) significantCount += 1;
+                // significantCount / committedMaxDeviationPct are bumped BELOW,
+                // after the cap and integer gates: a cap-clipped no-op that the
+                // resize cannot write must not satisfy the rebuild preconditions
+                // (docs/GRID_RECALCULATION.md: cap-clipped no-ops are excluded).
                 // A sub-gate residual only justifies a full rebuild when it is
                 // committed: the resize writes the exact ideal into every
                 // commit-visible VIRTUAL rung for free, so a virtual residual
                 // is repaired in memory and must not trigger cancel/recreate
                 // churn. Mirror the resize's integer write gate so sub-quantum
                 // noise is not a "left-behind rung" either.
-                else if (committed
+                if (!idealSignificant && committed
                     && floatToBlockchainInt(current, ctx.precision) !== floatToBlockchainInt(ideal, ctx.precision)) {
                     residualCount += 1;
                 }
@@ -2782,6 +2776,18 @@ function _computeCommittedSizeDriftSync(manager: OrderManagerLike): { buyUpdated
                 // cannot write must not count toward grow/shrink.
                 if (floatToBlockchainInt(current, ctx.precision)
                     === floatToBlockchainInt(current + applied, ctx.precision)) continue;
+
+                // Only rungs the resize can ACTUALLY write may satisfy the
+                // rebuild preconditions. Both counters were deferred past the
+                // cap and integer gates: an unfundable rung must not combined
+                // with sub-gate residuals into a full cancel/recreate rebuild.
+                if (idealSignificant) significantCount += 1;
+                // Only a badly-off COMMITTED rung justifies a rebuild. Every
+                // commit-visible virtual rung is re-laddered exactly in memory
+                // by the cheap resize, so a tall virtual rung must not drive it.
+                if (committed && deviationPct > committedMaxDeviationPct) {
+                    committedMaxDeviationPct = deviationPct;
+                }
                 if (applied > 0) grow += applied;
                 else if (applied < 0) shrink += Math.abs(applied);
             }

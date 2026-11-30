@@ -226,13 +226,32 @@ class Accountant {
                 applied.push(adjustment);
             }
         } catch (err) {
-            for (const adjustment of applied.reverse()) {
-                try {
-                    await this.adjustTotalBalance(adjustment.orderType, -adjustment.delta, 'rollback-' + adjustment.operation);
-                } catch { /* keep the original failure */ }
-            }
+            await this._rollbackBalanceAdjustments(applied.reverse());
             throw err;
         }
+    }
+
+    /**
+     * Reverse a list of adjustments under ONE lock acquisition. A per-adjustment
+     * `adjustTotalBalance` loop can throw on a later lock acquisition and leave
+     * an applied prefix behind; the claim is released on rollback, so the retry
+     * would apply that prefix twice. Reversing inside a single lock makes the
+     * rollback as atomic as the forward path.
+     */
+    async _rollbackBalanceAdjustments(adjustments: Array<{ orderType: string | null | undefined; delta: number; operation: string }>): Promise<void> {
+        if (adjustments.length === 0) return;
+        const acquire = this.manager._fundLock?.acquire;
+        if (typeof acquire !== 'function') {
+            for (const adj of adjustments) {
+                this._adjustTotalBalanceLocked(adj.orderType, -adj.delta, 'rollback-' + adj.operation);
+            }
+            return;
+        }
+        await this.manager._fundLock.acquire(async () => {
+            for (const adj of adjustments) {
+                this._adjustTotalBalanceLocked(adj.orderType, -adj.delta, 'rollback-' + adj.operation);
+            }
+        });
     }
 
     _getBtsOrderType() {
@@ -514,11 +533,21 @@ class Accountant {
          try {
              const unmatched = mgr._lastUnmatchedChainOrders;
              if (Array.isArray(unmatched)) {
+                 // The sync's unmatched list is ACCOUNT-WIDE: on a shared
+                 // account it holds sibling bots' live orders too (out-of-grid
+                 // holds, boundary-unknown deferrals, staggered-startup
+                 // snapshots). INVARIANT 3 reads committed.chain directly, so
+                 // adding those sizes unscaled re-creates the cross-bot
+                 // over-allocation spiral that 450e1473 removed from the
+                 // free/equality paths. Scale with the SAME bot share used for
+                 // account-wide free balances; a single bot stays 1:1.
+                 const unmatchedBuyShare = botFundShare(mgr, 'buy');
+                 const unmatchedSellShare = botFundShare(mgr, 'sell');
                  for (const u of unmatched) {
                      const uSize = Number(u?.size);
                      if (!Number.isFinite(uSize) || uSize <= 0) continue;
-                     if (u?.type === ORDER_TYPES.BUY) chainBuy += uSize;
-                     else if (u?.type === ORDER_TYPES.SELL) chainSell += uSize;
+                     if (u?.type === ORDER_TYPES.BUY) chainBuy += uSize * unmatchedBuyShare;
+                     else if (u?.type === ORDER_TYPES.SELL) chainSell += uSize * unmatchedSellShare;
                  }
              }
          } catch { /* committed sums stay grid-only */ }
@@ -2180,11 +2209,11 @@ class Accountant {
                       await processedFillStore.flush('fill-persist', { throwOnError: true });
                   }
               } catch (err) {
-                  // Roll back balance adjustments since the dedup key was not persisted.
-                  // This keeps the invariant: dedup key persisted ⇔ balance adjustments applied.
-                  for (const adj of balanceAdjustments) {
-                      await this.adjustTotalBalance(adj.orderType, -adj.delta, 'rollback-' + adj.operation);
-                  }
+                  // Roll back under ONE lock acquisition: a per-adjustment
+                  // loop can throw on a later acquire and leave an applied
+                  // prefix behind while the claim is released, so the retry
+                  // applies that delta a second time.
+                  await this._rollbackBalanceAdjustments(balanceAdjustments.slice().reverse());
                   processedFillStore.discard(fillKey, processedAt || Date.now());
                   claimTracker.delete(fillKey);
                   // The marker was consumed for this attempt; the rolled-back
