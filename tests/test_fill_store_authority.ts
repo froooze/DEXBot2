@@ -151,9 +151,9 @@ async function testRollbackOnPersistFailure() {
         // The real store queues the write; it does not mark the tracker (that is
         // the accounting claim) and a failed flush must not leave a booked key.
         persist: async () => {},
-        flush: async () => { throw new Error('injected persist failure'); },
+        flush: async () => {},
         discard: (key: string) => { discarded.push(key); },
-        flushKeys: async () => {},
+        flushKeys: async () => { throw new Error('injected persist failure'); },
         configure: () => {},
         setShuttingDown: () => {},
         loadPersisted: () => 0,
@@ -275,10 +275,17 @@ async function testDiscardDropsConcurrentQueuedWrite() {
     check('rollback removes the whole fill key', store.pendingWrites.has(FILL_KEY), false);
 }
 
+function stopTimers(store: any): void {
+    if (store._persistTimer) {
+        clearTimeout(store._persistTimer);
+        store._persistTimer = null;
+    }
+}
+
 async function testConcurrentFlushFailureIsObservable() {
-    console.log('\n[8] throwOnError sees a failure from a concurrent drain');
+    console.log('\n[8] A caller sees a failure from a concurrent drain of ITS key');
     const { ProcessedFillStore } = require('../modules/order/processed_fill_store');
-    const store = new ProcessedFillStore();
+    const store = new ProcessedFillStore({ batchMs: 100000, warn: () => {} });
     let shouldFail = true;
     store.configure({ accountOrders: {
         updateProcessedFillsBatch: async () => {
@@ -289,21 +296,84 @@ async function testConcurrentFlushFailureIsObservable() {
     await store.persist('key-concurrent', 1000, { mode: 'manual' });
     const drained = new Map(store.pendingWrites);
     store.pendingWrites.clear();
-    const inFlight = store._flushBatch(drained, 'batch-size', false, 'processed');
+    const inFlight = store._flushBatch(drained, ['key-concurrent'], 'batch-size', false, 'processed');
     let thrown = false;
     try {
-        await store.flush('fill-persist', { throwOnError: true });
+        await store.flushKeys(['key-concurrent'], 'fill-persist', { throwOnError: true });
     } catch {
         thrown = true;
     }
-    check('a caller with an empty queue still sees the failure', thrown, true);
-    await inFlight;
-    // With no batchMs configured the failed batch's immediate retry may have
-    // already cleared the record, so seed it deterministically before testing
-    // the discard cleanup — otherwise this assertion cannot fail on pre-fix code.
-    store._flushFailure = { error: new Error('stale'), keys: new Set(['key-concurrent']) };
+    check('a caller asking for its key still sees the failure', thrown, true);
+    await inFlight.catch(() => {});
     store.discard('key-concurrent');
-    check('discard clears the abandoned key failure', store._flushFailure, null);
+    check('discard clears the abandoned key failure', store._flushFailures.has('key-concurrent'), false);
+    stopTimers(store);
+}
+
+async function testUnrelatedFailureDoesNotRollbackSuccessfulKey() {
+    console.log('\n[10] A persisted key is not condemned by an unrelated key failure');
+    const { ProcessedFillStore } = require('../modules/order/processed_fill_store');
+    const store = new ProcessedFillStore({ batchMs: 100000, warn: () => {} });
+    let rejectX: ((err: Error) => void) | null = null;
+    const xWrite = new Promise<void>((_resolve, reject) => { rejectX = reject; });
+    const persisted: string[] = [];
+    store.configure({ accountOrders: {
+        updateProcessedFillsBatch: async (batch: Map<string, number>) => {
+            if (batch.has('X')) await xWrite;
+            for (const key of batch.keys()) persisted.push(key);
+        },
+        loadProcessedFills: () => new Map(),
+    } });
+
+    await store.persist('X', 1000, { mode: 'manual' });
+    const xFlush = store.flush('x', { throwOnError: true }).catch(() => {});
+    await Promise.resolve(); await Promise.resolve();
+    // X has been dequeued but its write has not failed yet.
+    await store.persist('K', 1001, { mode: 'manual' });
+    let kThrew = false;
+    const kFlush = store.flushKeys(['K'], 'k', { throwOnError: true })
+        .then(() => {}, () => { kThrew = true; });
+    rejectX!(new Error('injected X failure'));
+    await xFlush;
+    await kFlush;
+    check('K is durable', persisted.includes('K'), true);
+    check('K does not throw for X\'s failure', kThrew, false);
+    check('X still reports its own failure', store._flushFailures.has('X'), true);
+    stopTimers(store);
+}
+
+async function testDiscardCancelsInFlightBatch() {
+    console.log('\n[11] A rollback discards even a batch already in flight');
+    const { ProcessedFillStore } = require('../modules/order/processed_fill_store');
+    const store = new ProcessedFillStore({ batchMs: 100000, warn: () => {} });
+    let rejectWrite: ((err: Error) => void) | null = null;
+    const gate = new Promise<void>((_resolve, reject) => { rejectWrite = reject; });
+    store.configure({ accountOrders: {
+        updateProcessedFillsBatch: async () => { await gate; throw new Error('injected batch failure'); },
+        loadProcessedFills: () => new Map(),
+    } });
+    await store.persist('abandoned-key', 1000, { mode: 'manual' });
+    const flush = store.flush('batch-size').catch(() => {});
+    await Promise.resolve(); await Promise.resolve();
+    store.discard('abandoned-key');
+    rejectWrite!(new Error('injected batch failure'));
+    await flush;
+    check('failed in-flight batch does not resurrect the key', store.pendingWrites.has('abandoned-key'), false);
+    check('no stale failure is left for the abandoned key', store._flushFailures.has('abandoned-key'), false);
+    stopTimers(store);
+}
+
+async function testFlushKeysChecksItsOwnKeyWithoutWriter() {
+    console.log('\n[12] flushKeys checks durability of its keys even with no writer configured');
+    const { ProcessedFillStore } = require('../modules/order/processed_fill_store');
+    const store = new ProcessedFillStore({ warn: () => {} });
+    store._flushFailures.set('failed-key', new Error('injected failure'));
+    let threw = false;
+    try { await store.flushKeys(['failed-key'], 'check', { throwOnError: true }); } catch { threw = true; }
+    check('the failed key is reported', threw, true);
+    let otherThrew = false;
+    try { await store.flushKeys(['other-key'], 'check', { throwOnError: true }); } catch { otherThrew = true; }
+    check('an unrelated key is not reported', otherThrew, false);
 }
 
 async function testRollbackUsesOneLock() {
@@ -330,6 +400,9 @@ async function run() {
     await testConcurrentEntryCreditsOnce();
     await testDiscardDropsConcurrentQueuedWrite();
     await testConcurrentFlushFailureIsObservable();
+    await testUnrelatedFailureDoesNotRollbackSuccessfulKey();
+    await testDiscardCancelsInFlightBatch();
+    await testFlushKeysChecksItsOwnKeyWithoutWriter();
     await testRollbackUsesOneLock();
     await testSplitTrackerMaps();
     testIngestConsultsTheStore();

@@ -783,9 +783,14 @@ class Accountant {
         // Checks that this bot's committed ≤ expected proportional share, with
         // a wider tolerance than per-bot invariant to accommodate transient
         // over-allocation during mid-flight rebalances.
-        if (mgr.config?.preferredAccount && mgr.config.botKey) {
+        // Use the SAME resolver as every other fund path: startup can wire a
+        // shared account onto `manager.account` without a config
+        // `preferredAccount`, and keying off config alone skipped the only
+        // enforceable shared-account bound entirely.
+        const crossBotAccount = registryAccountKey(mgr);
+        if (crossBotAccount && mgr.config?.botKey) {
             try {
-                const account = mgr.config.preferredAccount;
+                const account = crossBotAccount;
                 const botName = mgr.config.botKey;
                 // isSharedAccount also falls back to active bots.json entries,
                 // so the guard is not lost when the registry is empty/stale.
@@ -2206,7 +2211,10 @@ class Accountant {
           if (fillKey && processedFillStore) {
               try {
                   if (persistenceMode === PROCESSED_FILL_PERSISTENCE_MODES.IMMEDIATE) {
-                      await processedFillStore.flush('fill-persist', { throwOnError: true });
+                      // Ask for durability of THIS key only. A whole-store
+                      // flush would roll this credit back on an unrelated
+                      // key's failure while this key was already persisted.
+                      await processedFillStore.flushKeys([fillKey], 'fill-persist', { throwOnError: true });
                   }
               } catch (err) {
                   // Roll back under ONE lock acquisition: a per-adjustment

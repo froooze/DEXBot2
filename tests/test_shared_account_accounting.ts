@@ -487,6 +487,42 @@ async function run() {
         'manager.account must resolve the shared registry key, not be treated as a solo bot');
     console.log('✓ SHARED-023 drift check uses the manager account fallback');
 
+    // --- 24. Allocation resolves the registry key via manager.account too
+    const allocMgr: any = new OrderManager({
+        assetA: 'IOB.XRP', assetB: 'BTS', startPrice: 100, incrementPercent: 1,
+        targetSpreadPercent: 2, coreOrders: { buy: 4, sell: 4 },
+        botFunds: { buy: '100%', sell: '100%' },
+        gridLimits: { FUND_INVARIANT_PERCENT_TOLERANCE: 0.1 },
+        botKey: 'botA',
+    });
+    allocMgr.account = 'shared';
+    (allocMgr.config as any).preferredAccount = undefined;
+    allocMgr.accountTotals = { buy: 1_000_000, buyFree: 1_000_000, sell: 100, sellFree: 100 };
+    allocMgr.funds = {
+        allocated: {}, available: { buy: 1_000_000, sell: 100 },
+        committed: { chain: { buy: 0, sell: 0 } }, total: {}, virtual: {},
+    };
+    allocMgr.applyBotFundsAllocation();
+    assert.strictEqual(allocMgr.funds.allocated.buy, 400_000,
+        'allocation must use the registry share when only manager.account is set');
+    console.log('✓ SHARED-024 allocation uses the manager account fallback');
+
+    // --- 25. INVARIANT 3 is not skipped when only manager.account is set
+    const crossBotLogs: Array<{ msg: string; level: string }> = [];
+    const crossBotMgr: any = invariantManager({
+        config: {
+            botKey: 'botA', assetA: 'IOB.XRP', assetB: 'BTS',
+            gridLimits: { FUND_INVARIANT_PERCENT_TOLERANCE: 0.1 },
+        },
+        account: 'shared',
+        funds: { committed: { chain: { buy: 950_000, sell: 10 } } },
+    }, crossBotLogs);
+    await new Accountant(crossBotMgr)._verifyFundInvariants(
+        crossBotMgr, 50_000, 90, 950_000, 10, 1_000_000, 100);
+    assert.ok(crossBotLogs.some((e) => e.msg.includes('over-allocation')),
+        'the cross-bot over-allocation bound must still fire for a manager-account key');
+    console.log('✓ SHARED-025 INVARIANT 3 uses the manager account fallback');
+
     console.log('\nAll shared-account accounting regression tests passed');
   } finally {
     fs.rmSync(TEMP_ROOT, { recursive: true, force: true });

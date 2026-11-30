@@ -897,6 +897,69 @@ async function main() {
         assert.strictEqual(mgr._counterDebt.size, 2);
     });
 
+    await run('Q-32 two degraded writers of one blockless trade share one debt', () => {
+        const mgr = makeManager();
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(44, {
+            historyId: undefined, block_num: undefined, price: 1267.00,
+        })), true, 'the first degraded writer records the obligation');
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(44, {
+            historyId: undefined, block_num: undefined, price: 1267.00,
+        })), false, 'the same trade spelling does not mint a second debt');
+        assert.strictEqual(mgr._counterDebt.size, 1, 'one trade owes one counter');
+    });
+
+    await run('Q-33 without a shared block, a chain writer never merges a degraded debt', () => {
+        const mgr = makeManager();
+        recordCounterDebt(mgr, fullFill(45, {
+            historyId: undefined, block_num: undefined, price: 1267.00,
+        }));
+        const degradedKey = String([...mgr._counterDebt.keys()][0]);
+        const chainKey = fillKeyOf({ orderId: '1.7.1045', blockNum: 2045, historyId: 'h-45' });
+        // Either ordering can be a distinct fill of this order, so identity is
+        // unprovable. A duplicate counter is the conservative side; merging
+        // would lose the second fill's counter entirely.
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(45, {
+            block_num: 2045, historyId: 'h-45', price: 1345.73,
+        })), true, 'no block is shared, so this is a separate obligation');
+        assert.strictEqual(mgr._counterDebt.size, 2);
+        assert.strictEqual(findCounterDebtKeyByStamp(mgr._counterDebt, degradedKey), degradedKey,
+            'the degraded debt keeps its own identity instead of being aliased away');
+        assert.strictEqual(findCounterDebtKeyByStamp(mgr._counterDebt, chainKey), chainKey,
+            'the chain stamp settles only its own debt');
+    });
+
+    await run('Q-34 a late blockless writer does not steal an earlier fill\'s debt', () => {
+        const mgr = makeManager();
+        recordCounterDebt(mgr, fullFill(46, { block_num: 2049, historyId: 'h-46a' }));
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(46, {
+            historyId: undefined, block_num: undefined, price: 1267.00,
+        })), true, 'a later fill seen without a block still owes its own counter');
+        assert.strictEqual(mgr._counterDebt.size, 2,
+            'joining on the order alone would lose the second fill\'s counter');
+    });
+
+    await run('Q-35 a blockless writer with several same-order debts mints a new debt', () => {
+        const mgr = makeManager();
+        recordCounterDebt(mgr, fullFill(47, { historyId: undefined, block_num: 2049 }));
+        recordCounterDebt(mgr, fullFill(47, { historyId: undefined, block_num: 2050 }));
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(47, {
+            historyId: undefined, block_num: undefined, price: 1267.00,
+        })), true, 'identity is ambiguous, so prefer a duplicate counter over a lost one');
+        assert.strictEqual(mgr._counterDebt.size, 3);
+    });
+
+    await run('Q-36 a chain writer never merges a blockless-plus-blockful mix', () => {
+        const mgr = makeManager();
+        recordCounterDebt(mgr, fullFill(48, { historyId: undefined, block_num: 2049 }));
+        recordCounterDebt(mgr, fullFill(48, {
+            historyId: undefined, block_num: undefined, price: 1267.00,
+        }));
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(48, {
+            block_num: 2050, historyId: 'h-48', price: 1345.73,
+        })), true, 'the chain fill is a distinct obligation');
+        assert.strictEqual(mgr._counterDebt.size, 3);
+    });
+
     await run('Q-31 cancel and skip decisions are single-sourced across the batch', () => {
         const fs = require('fs');
         const path = require('path');

@@ -50,6 +50,13 @@ export interface CounterFillInput {
  * writer. A later fill of the same order lives in a different block, so joining
  * on (order, block) does not merge distinct fills — unlike joining on the order
  * alone, which silently dropped a counter owed by a second trade.
+ *
+ * A writer with NO block cannot tell two trades of one order apart, so it must
+ * NEVER merge onto an existing debt of that order: either ordering can be a
+ * distinct fill, and merging would silently lose that fill's counter. A
+ * blockless degraded spelling and a chain-keyed spelling therefore stay two
+ * obligations until a shared block proves they are one trade. Duplicates are
+ * the conservative side; identical degraded spellings still dedupe by key.
  */
 function degradedKeysForTrade(debt: Map<string, CounterDebtEntry>, orderId: string, block: string): string[] {
     if (!orderId || !block) return [];

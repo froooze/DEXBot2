@@ -1757,7 +1757,13 @@ class OrderManager implements OrderManagerLike {
         if (!this.config.botFunds || !this.accountTotals) return;
         const { chainTotalBuy, chainTotalSell } = computeChainFundTotals(this.accountTotals, this.funds?.committed?.chain);
 
-        const account = this.config.preferredAccount;
+        // Same registry key as accounting and the drift check: the configured
+        // name first, then the manager's account (startup wires it directly).
+        // Using only preferredAccount here treated a shared bot as a solo bot
+        // and allocated the whole account to it.
+        const accountName = (this as unknown as OrderManagerLike).account;
+        const account = this.config?.preferredAccount
+            || (typeof accountName === 'string' && accountName ? accountName : undefined);
         const botName = this.config.botKey;
         // BUY is denominated in assetB, SELL in assetA. Pass the asset so two
         // bots on one account but different sell assets do not split funds.
