@@ -383,7 +383,10 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
                                 label: 'POST-RESET',
                                 logger: { log: bot._log.bind(bot) },
                                 replayMessage: (op: { order_id?: string }) => `[POST-RESET] Replay detected for orphan fill ${op.order_id}; skipping duplicate credit`,
-                                isPartial: partialIdx.has(i)
+                                // A deferred handoff may carry a residual verdict
+                                // proved in an earlier drain that held this fill's
+                                // siblings; keep it when the retry is drained alone.
+                                isPartial: partialIdx.has(i) || fill.isPartial === true
                             })) {
                                 requiresOpenOrdersSync = true;
                             }
@@ -435,8 +438,11 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
                                 // virtualize a slot that may still hold a
                                 // tradeable remainder. Batch order covers
                                 // multi-fill occurrences; a sole occurrence
-                                // falls back to fill-size evidence.
+                                // falls back to fill-size evidence, and a
+                                // verdict stamped by an earlier drain (e.g. a
+                                // totals-parked retry) is preserved as well.
                                 isPartial: partialIdx.has(i)
+                                    || fill.isPartial === true
                                     || (orderCounts.get(String(fillOp.order_id)) === 1
                                         && isResidualByFillSize(fill, gridOrder, bot.manager.assets) === true),
                             };

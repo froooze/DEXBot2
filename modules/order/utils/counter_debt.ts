@@ -45,6 +45,33 @@ export interface CounterFillInput {
 }
 
 /**
+ * Degraded debts for one chain order (oldest first). The open-orders sync sees
+ * an order disappear without a chain fill event and can only write a degraded
+ * key; the history writer later carries the full `orderId:block:historyId`
+ * triple. They describe the same trade, so the degraded entry is upgraded to
+ * the chain key instead of becoming a second obligation.
+ *
+ * Deliberately chain-key-format-specific: two DISTINCT chain-keyed full fills
+ * of the same order must NOT be merged (the dust-upgrade path can treat a fill
+ * as full while a chain residual remains and is later filled again).
+ */
+function degradedKeysForOrder(debt: Map<string, CounterDebtEntry>, orderId: string): string[] {
+    if (!orderId) return [];
+    const prefix = `degraded|${orderId}|`;
+    return [...debt.keys()].filter((key) => key.startsWith(prefix));
+}
+
+/** A full-identity debt for this chain order, if the history writer already won the race. */
+function chainKeyForOrder(debt: Map<string, CounterDebtEntry>, orderId: string): string | null {
+    if (!orderId) return null;
+    const prefix = `${orderId}:`;
+    for (const key of debt.keys()) {
+        if (key.startsWith(prefix)) return key;
+    }
+    return null;
+}
+
+/**
  * Enforce the ledger cap without ever evicting a debt selected into the
  * current plan. Deferred entries go first, then any unselected entry (Map
  * order = oldest first). A cycle cannot select hundreds of debts, so when
@@ -94,16 +121,43 @@ export function recordCounterDebt(manager: OrderManagerLike, fill: CounterFillIn
             blockNum: fill.blockNum ?? fill.block_num,
             historyId: fill.historyId
         });
-        // A degraded fill without the full chain triple gets a chain-derived
-        // fallback only. The GRID SLOT id must never enter a debt key: a
-        // regeneration reuses slot ids, which would mint a second obligation
-        // for the same trade (or collide with an unrelated fill at that slot).
-        const key = chainKey ?? `degraded|${String(fill.orderId ?? '')}|${String(fill.blockNum ?? fill.block_num ?? '')}|${String(fill.price ?? '')}`;
+        const orderId = fill.orderId != null ? String(fill.orderId) : '';
+        let key: string;
+        let prior: CounterDebtEntry | undefined;
+        if (chainKey) {
+            // Upgrade ONE degraded debt from the open-orders writer to the
+            // full chain identity rather than minting a second obligation.
+            // Preserve its age/attempts so the ranked quota does not reorder
+            // it. Any further degraded entries for this order stay owed: the
+            // conservative direction is a duplicate counter, not a lost one.
+            // Only migrate when no exact chain debt exists yet. If both are
+            // present they are distinct obligations (the dust-upgrade path can
+            // fully settle one fill while another is still owed); merging them
+            // would silently lose a counter.
+            const degraded = debt.has(chainKey) ? [] : degradedKeysForOrder(debt, orderId);
+            if (degraded.length > 0) {
+                prior = debt.get(degraded[0]);
+                debt.delete(degraded[0]);
+            } else {
+                prior = debt.get(chainKey);
+            }
+            key = chainKey;
+        } else {
+            // A degraded fill is already owed — possibly under a full chain
+            // key from the history writer. Never mint a second debt for it,
+            // even when the two writers resolved different prices.
+            if (chainKeyForOrder(debt, orderId) || degradedKeysForOrder(debt, orderId).length > 0) return false;
+            // A degraded fill without the full chain triple gets a chain-derived
+            // fallback only. The GRID SLOT id must never enter a debt key: a
+            // regeneration reuses slot ids, which would mint a second obligation
+            // for the same trade (or collide with an unrelated fill at that slot).
+            key = `degraded|${orderId}|${String(fill.blockNum ?? fill.block_num ?? '')}|${String(fill.price ?? '')}`;
+            prior = debt.get(key);
+        }
         // With a zero-width gap the fill and counter slots share a price,
         // which the direction rule blocks; step one rung across the pivot.
         const offset = gap > 0 ? gap : 1;
         const counterIdx = fill.type === ORDER_TYPES.SELL ? fillIdx - offset : fillIdx + offset;
-        const prior = debt.get(key);
         const entry: CounterDebtEntry = {
             fillKey: key,
             fillSide: String(fill.type),

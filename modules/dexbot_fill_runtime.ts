@@ -949,7 +949,11 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
             (Array.from(bot.manager.orders.values())).find((o) => o.orderId === fillOp.order_id);
         if (!gridOrder) {
             if (await processSweepOrphanFill(bot, fill, fillOp, processedFillKeys, {
-                context: 'BOOTSTRAP', label: 'BOOTSTRAP', isPartial: partialIdx.has(i)
+                context: 'BOOTSTRAP', label: 'BOOTSTRAP',
+                // A drain that parked this fill may have already proved it is a
+                // residual; the current batch can hold it alone (totals-parked
+                // retry), so batch order is not the only evidence.
+                isPartial: partialIdx.has(i) || fill.isPartial === true
             })) {
                 requiresOpenOrdersSync = true;
             }
@@ -983,6 +987,7 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
                 ...fill,
                 gridOrder,
                 isPartial: partialIdx.has(i)
+                    || fill.isPartial === true
                     || (sole && isResidualByFillSize(fill, gridOrder, bot.manager.assets) === true),
             });
 

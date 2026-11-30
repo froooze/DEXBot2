@@ -603,6 +603,154 @@ async function main() {
         assert.strictEqual(mgr._counterDebt.size, 0, 'a residual fill owes no counter');
     });
 
+    await run('Q-17 a fill seen by both fill writers shares ONE debt', () => {
+        // Open-orders sync sees the order disappear without a chain fill event
+        // (degraded key); the history writer carries the full chain triple.
+        const degradedFirst = makeManager();
+        assert.strictEqual(recordCounterDebt(degradedFirst, fullFill(33, {
+            historyId: undefined, block_num: undefined,
+        })), true, 'the open-orders writer records a degraded debt');
+        assert.ok(String([...degradedFirst._counterDebt.keys()][0]).startsWith('degraded|'));
+        assert.strictEqual(recordCounterDebt(degradedFirst, fullFill(33)), false,
+            'the chain-keyed delivery upgrades, rather than mints, the obligation');
+        assert.strictEqual(degradedFirst._counterDebt.size, 1, 'no second debt is minted');
+        assert.strictEqual([...degradedFirst._counterDebt.keys()][0],
+            fillKeyOf({ orderId: '1.7.1033', blockNum: 2033, historyId: 'h-33' }),
+            'the surviving debt carries the full chain identity');
+
+        const chainFirst = makeManager();
+        recordCounterDebt(chainFirst, fullFill(34));
+        assert.strictEqual(recordCounterDebt(chainFirst, fullFill(34, {
+            historyId: undefined, block_num: undefined, price: price(34) + 0.01,
+        })), false, 'a degraded re-delivery does not mint a second (price-unstable) debt');
+        assert.strictEqual(chainFirst._counterDebt.size, 1);
+    });
+
+    await run('Q-18 a previously selected unsettled debt stays evictable', async () => {
+        const mgr = makeManager();
+        const strategy = new StrategyEngine(mgr);
+        // Simulate debts selected by many past cycles with no confirmation:
+        // every entry carries selectedInCycle=true from its own plan.
+        for (let i = 0; i < 500; i++) {
+            mgr._counterDebt.set(`key-${i}`, {
+                fillKey: `key-${i}`, fillSide: ORDER_TYPES.SELL, fillSlotId: 'slot-30',
+                counterSide: ORDER_TYPES.BUY, counterSlotId: 'slot-26',
+                at: 1_000 + i, attempts: 0, selectedInCycle: true,
+            });
+        }
+        await plan(mgr, strategy);
+        const selected = [...mgr._counterDebt.values()].filter((e: any) => e.selectedInCycle === true);
+        assert.strictEqual(selected.length, GAP + 1,
+            'the new plan re-marks only its own selections, clearing stale flags');
+        // Selection clears defer reasons; worst case for reason-based eviction.
+        for (const e of mgr._counterDebt.values()) (e as any).lastDeferReason = undefined;
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(35)), true, 'a new fill still mints a debt');
+        assert.strictEqual(mgr._counterDebt.size, 500, 'the cap evicts a stale selected debt');
+        assert.ok(mgr._counterDebt.has('key-0'), 'still-in-flight debts of this plan survive');
+        assert.strictEqual(mgr._counterDebt.has('key-5'), false,
+            'the oldest no-longer-selected debt is evicted');
+    });
+
+    await run('Q-19 a bootstrap orphan keeps the residual verdict of an earlier drain', async () => {
+        const mgr = makeManager();
+        const fill = {
+            op: [FILL_PROCESSING.OPERATION_TYPE, {
+                // No chain order id: isUnknownFillOrderAdoptable returns false
+                // before touching the chain-orders module, so this test stays
+                // offline while still driving the shared orphan writer.
+                order_id: '', is_maker: true,
+                pays: { asset_id: '1.3.1', amount: 1_000_000 },
+                receives: { asset_id: '1.3.0', amount: 100_000_000 },
+            }],
+            id: 'h-bootstrap-orphan', block_num: 2400,
+            // Stamped by the live drain before the fill was totals-parked.
+            isPartial: true,
+        };
+        let handedOff: any[] = [];
+        const bot: any = {
+            _shuttingDown: false,
+            _incomingFillQueue: [fill],
+            accountId: '1.2.345',
+            manager: {
+                orders: mgr.orders, assets: mgr.assets,
+                _counterDebt: mgr._counterDebt, _metrics: mgr._metrics,
+                logger: mgr.logger, lockOrders: () => {}, unlockOrders: () => {},
+            },
+            _isNewFillKey: () => true,
+            _buildOrphanFillFallbackKey: () => 'orphan-fallback',
+            _applyReplaySafeOrphanFillAccounting: async () => ({ status: 'applied' }),
+            _applyReplaySafeTrackedFillAccounting: async () => ({ status: 'applied' }),
+            _flushProcessedFillPersistence: async () => {},
+            _log: () => {}, _warn: () => {},
+            _metrics: { fillsProcessed: 0, fillProcessingTimeMs: 0 },
+            _processFillsWithBatching: async (orders: any[]) => { handedOff = orders; return { aborted: false }; },
+        };
+        await processFillsWithBootstrapMode(bot, {} as any);
+        assert.strictEqual(mgr._counterDebt.size, 0,
+            'the orphan writer forwards the stamped verdict; a residual owes no counter');
+    });
+
+    await run('Q-20 every deferred handoff preserves the prior residual verdict', () => {
+        const fs = require('fs');
+        const path = require('path');
+        // Tests execute from dist/tests; source lives two levels up.
+        const srcRoot = path.join(__dirname, '..', '..', 'modules');
+        const fillSrc = fs.readFileSync(path.join(srcRoot, 'dexbot_fill_runtime.ts'), 'utf8');
+        const startupSrc = fs.readFileSync(path.join(srcRoot, 'dexbot_startup_runtime.ts'), 'utf8');
+        assert.ok(/context: 'BOOTSTRAP', label: 'BOOTSTRAP',[\s\S]{0,500}?isPartial: partialIdx\.has\(i\) \|\| fill\.isPartial === true/.test(fillSrc),
+            'bootstrap orphan sweep preserves a stamped verdict');
+        assert.ok(/context: 'POST-RESET',[\s\S]{0,600}?isPartial: partialIdx\.has\(i\) \|\| fill\.isPartial === true/.test(startupSrc),
+            'post-reset orphan sweep preserves a stamped verdict');
+        assert.ok(/isPartial: partialIdx\.has\(i\)\s*\|\| fill\.isPartial === true\s*\|\| \(sole/.test(fillSrc),
+            'bootstrap tracked handoff preserves a stamped verdict');
+        assert.ok(/isPartial: partialIdx\.has\(i\)\s*\|\| fill\.isPartial === true\s*\|\| \(orderCounts/.test(startupSrc),
+            'post-reset tracked handoff preserves a stamped verdict');
+    });
+
+    await run('Q-21 an EMPTY poll list does not suppress every debt settlement', async () => {
+        const mgr = makeManager();
+        mgr._counterDebt.set('key-a', {
+            fillKey: 'key-a', fillSide: ORDER_TYPES.SELL, fillSlotId: 'slot-31',
+            counterSide: ORDER_TYPES.BUY, counterSlotId: 'slot-6', at: 1, attempts: 0,
+        });
+        mgr._counterDebt.set('key-b', {
+            fillKey: 'key-b', fillSide: ORDER_TYPES.SELL, fillSlotId: 'slot-31',
+            counterSide: ORDER_TYPES.BUY, counterSlotId: 'slot-7', at: 2, attempts: 0,
+        });
+        const ctxA = { kind: 'create', orderId: '1.7.901', order: { id: 'slot-6', orderId: '1.7.901', metadata: { counterForFillKey: 'key-a' } } };
+        const ctxB = { kind: 'create', orderId: '1.7.902', order: { id: 'slot-7', orderId: '1.7.902', metadata: { counterForFillKey: 'key-b' } } };
+        const bot: any = {
+            accountId: '1.2.345',
+            manager: {
+                orders: mgr.orders, _counterDebt: mgr._counterDebt, _metrics: mgr._metrics,
+                logger: mgr.logger, syncFromOpenOrders: async () => {},
+            },
+        };
+        const chainOrders: any = {
+            batchReadOrders: async (ids: string[]) => new Map(ids.map((id) => [id, { id }])),
+        };
+        const adopted = await adoptPlacedBatchFromChain(bot, chainOrders, '[COUNTER-QUOTA] test', {
+            placedContexts: [ctxA, ctxB],
+            polledCreateIds: ['1.7.901', '1.7.902'],
+            // An empty confirmation list must NOT be treated as an authority
+            // that suppresses all settlement.
+            polledConfirmedContexts: [],
+        });
+        assert.strictEqual(adopted, true);
+        assert.strictEqual(mgr._counterDebt.size, 0, 'both debts settle via create-order alignment');
+    });
+
+    await run('Q-22 two distinct chain-keyed full fills of one order stay separate', () => {
+        const mgr = makeManager();
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(36, {
+            orderId: '1.7.1036', block_num: 2000, historyId: 'h-36a',
+        })), true);
+        assert.strictEqual(recordCounterDebt(mgr, fullFill(36, {
+            orderId: '1.7.1036', block_num: 2001, historyId: 'h-36b',
+        })), true, 'a later dust-residual fill is a distinct obligation');
+        assert.strictEqual(mgr._counterDebt.size, 2, 'order-level dedupe must not merge chain keys');
+    });
+
     console.log(`\nONE-FILL-ONE-COUNTER: ${passed} passed, ${failed} failed`);
     if (failed > 0) process.exit(1);
 }

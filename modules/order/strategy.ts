@@ -102,6 +102,14 @@ function resolveCounterQuota(
         return { ...owed, buySlots: windows.buy, sellSlots: windows.sell };
     }
     const maxBatch = Math.max(1, Math.floor(gapSlots) + 1);
+    // `selectedInCycle` protects a stamped op for the CURRENT plan only. A
+    // debt whose counter never confirmed keeps the flag from the cycle that
+    // selected it; without this reset it would stay selected forever, the cap
+    // could never evict it, and the ledger would grow without bound once many
+    // cycles had selected their entries. Clear first, then re-mark the debts
+    // selected below — eviction interleaved with this synchronous pass still
+    // sees the in-flight stamps of the current plan.
+    for (const entry of debt.values()) entry.selectedInCycle = false;
     const ranked = [...debt.values()].sort((a, b) => a.at - b.at || a.fillKey.localeCompare(b.fillKey));
     // One rail scan: reuse the exact slot picked for each debt during
     // projection instead of scanning the rail a second time.

@@ -2436,7 +2436,11 @@ function latestQueuedFillEvidence(bot: BotLike): { price: number; type: string }
         const orderId = fillOp?.order_id || fill?.orderId;
         let type: unknown = null;
         let price: number | null = null;
-        if (fillOp?.pays && fillOp?.receives && assets?.assetA && assets?.assetB) {
+        // A degraded fill can carry `pays` without `receives`. The helper
+        // resolves the traded side from `pays` alone and returns a null price
+        // in that case; gating on `receives` used to discard that chain-derived
+        // side and fall back to a possibly-retyped slot label.
+        if (fillOp?.pays && assets?.assetA && assets?.assetB) {
             try {
                 const pays = fillOp.pays as { asset_id?: unknown; amount?: unknown };
                 const receives = fillOp.receives as { asset_id?: unknown; amount?: unknown };
@@ -6526,7 +6530,9 @@ async function defaultAdoptionNodeFailover(): Promise<boolean> {
  *   to `polledCreateIds`; only these may settle a counter debt on that path
  * @param {unknown[]} [opts.counterContexts] - unfiltered op contexts aligned
  *   with `operation_results`; used ONLY for debt settlement so an earlier
- *   phantom removal cannot shift the result-index mapping
+ *   phantom removal cannot shift the result-index mapping. Must contain the
+ *   SAME object references as `polledConfirmedContexts` (not clones): both the
+ *   poll-id Map and the confirmation filter are keyed by context identity.
  * @returns {Promise<boolean>} true if master was adopted from the chain
  */
 /**
@@ -6566,9 +6572,15 @@ function filterConfirmedCounterContexts(
     // Production passes the exact poll-confirmed contexts. A caller supplying
     // only the ids (older seams) gets the historical alignment: ids in create
     // context order.
-    const polledContexts = Array.isArray(polledConfirmedContexts)
+    // An EMPTY poll list is not the same as "no poll": `Array.isArray([])` is
+    // true, and treating it as an authority would skip both the live-id proof
+    // and every op-result id, leaving every debt owed with no explanation.
+    // Fall back to the historical create-order alignment instead.
+    const polledContexts = Array.isArray(polledConfirmedContexts) && polledConfirmedContexts.length > 0
         ? polledConfirmedContexts
-        : (Array.isArray(polledCreateIds) ? contexts.filter((c) => (c as { kind?: string } | null)?.kind === 'create') : null);
+        : (Array.isArray(polledCreateIds) && polledCreateIds.length > 0
+            ? contexts.filter((c) => (c as { kind?: string } | null)?.kind === 'create')
+            : null);
     if (polledContexts && Array.isArray(polledCreateIds)) {
         for (let i = 0; i < polledContexts.length; i++) {
             const id = polledCreateIds[i];
