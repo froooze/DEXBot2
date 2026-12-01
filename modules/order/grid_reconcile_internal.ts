@@ -1022,10 +1022,33 @@ function _prepareStartupUpdatePlan(plan: StartupUpdatePlan, manager: OrderManage
 
 async function _finalizeStartupUpdate({ manager, preparedUpdate }: { manager: OrderManagerLike; preparedUpdate: PreparedStartupUpdate }): Promise<void> {
     const { plan, parsedChain } = preparedUpdate;
-    if (parsedChain?.size != null && parsedChain.size > 0 && manager.accountant) {
-        const parsedSize = parsedChain.size;
+    // Pair guard (shared accounts): only credit orders that actually belong to
+    // this bot's market pair, analogous to the foreign-pair fill skip. A chain
+    // order whose sell_price assets are not both in this bot's pair is another
+    // bot's/market's order and must never inflate this bot's optimistic free
+    // balance (one-sided credit with no offsetting debit).
+    const assetAId = manager?.assets?.assetA?.id;
+    const assetBId = manager?.assets?.assetB?.id;
+    const baseId = plan?.chainOrderObj?.sell_price?.base?.asset_id;
+    const quoteId = plan?.chainOrderObj?.sell_price?.quote?.asset_id;
+    const foreignPair = !!(assetAId && assetBId && typeof baseId === 'string' && typeof quoteId === 'string' &&
+        (baseId !== assetAId && baseId !== assetBId || quoteId !== assetAId && quoteId !== assetBId));
+    if (foreignPair) {
+        manager.logger?.log?.(
+            `[RECOVERY] Skipping startup-align credit for foreign-pair chain order ${plan?.chainOrderId ?? ''}`,
+            'debug'
+        );
+    }
+    const creditedSize = (!foreignPair && parsedChain?.size != null && parsedChain.size > 0 && manager.accountant)
+        ? parsedChain.size
+        : 0;
+    if (creditedSize > 0 && manager.accountant) {
+        // Credit-then-commit is intentional: synchronizeWithChain('createOrder')
+        // commits the slot (VIRTUAL -> ACTIVE/PARTIAL) via
+        // updateOptimisticFreeBalance, which debits this same free balance.
+        // Reversing the order would commit funds that are not there.
         await manager._fundLock.acquire(async () => {
-            await manager.accountant.addToChainFree(plan.gridOrder.type, parsedSize, 'startup-align');
+            await manager.accountant.addToChainFree(plan.gridOrder.type, creditedSize, 'startup-align');
         });
     }
 
@@ -1040,15 +1063,45 @@ async function _finalizeStartupUpdate({ manager, preparedUpdate }: { manager: Or
     const deferredFeeFloat = rawDeferredFee !== null ? blockchainToFloat(rawDeferredFee, BTS_PRECISION) : null;
 
     const btsFeeData = getAssetFees('BTS');
-    await manager._applySync({
-        gridOrderId: plan.gridOrder.id,
-        chainOrderId: plan.chainOrderId,
-        isPartialPlacement: false,
-        expectedType: plan.gridOrder.type,
-        fee: btsFeeData.updateFee,
-        skipAccounting: false,
-        deferredFee: deferredFeeFloat,
-    }, 'createOrder');
+    const lastFilledBefore = manager._lastFilledAt ?? null;
+    try {
+        await manager._applySync({
+            gridOrderId: plan.gridOrder.id,
+            chainOrderId: plan.chainOrderId,
+            isPartialPlacement: false,
+            expectedType: plan.gridOrder.type,
+            fee: btsFeeData.updateFee,
+            skipAccounting: false,
+            deferredFee: deferredFeeFloat,
+        }, 'createOrder');
+    } catch (err) {
+        await rollbackStartupAlignCredit(manager, plan.gridOrder.type, creditedSize, getErrorMessage(err));
+        throw err;
+    }
+
+    // A rejected linkage (_applyOrderUpdate returns false on fatal validation)
+    // does not throw, but it also never commits the slot. Leaving the credit
+    // in place is exactly the persistent one-sided residue recovery cannot
+    // repair, because recalibration skips recently-assigned slots and free
+    // balances are never rebuilt. Verify the outcome, not the attempt.
+    const linked = Array.from(manager.orders.values()).some((o) =>
+        o?.id === plan.gridOrder.id && o.orderId === plan.chainOrderId
+        && (o.state === ORDER_STATES.ACTIVE || o.state === ORDER_STATES.PARTIAL));
+    const fillAbsorbedSlot = (manager._lastFilledAt ?? null) !== lastFilledBefore;
+    if (!linked && !fillAbsorbedSlot) {
+        await rollbackStartupAlignCredit(manager, plan.gridOrder.type, creditedSize, 'createOrder linkage not applied');
+    }
+}
+
+async function rollbackStartupAlignCredit(manager: OrderManagerLike, type: string, size: number, reason: string): Promise<void> {
+    if (!(size > 0) || !manager.accountant) return;
+    await manager._fundLock.acquire(async () => {
+        await manager.accountant.addToChainFree(type, -size, 'startup-align-rollback');
+    });
+    manager.logger?.log?.(
+        `[RECOVERY] Rolled back ${Format.formatSizeByOrderType(size, type, manager.assets)} startup-align credit (${reason})`,
+        'warn'
+    );
 }
 
 async function _executeStartupUpdateBatch({

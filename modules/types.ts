@@ -677,6 +677,14 @@ export interface BotMetrics extends UnknownRecord {
   counterOrdersPlacedCount: number;
   /** Current number of unsatisfied counter debts (in-memory ledger size). */
   counterDebtSlotsCount: number;
+  /** Fills skipped at the orphan-credit seam because their assets belong to another bot's market. */
+  foreignFillSkippedCount: number;
+  /** Unmatched chain orders adopted (price-updated or cancelled) in the same startup-reconcile pass. */
+  unmatchedResolvedInSamePassCount: number;
+  /** UPDATE targets found missing by the batch-level pre-broadcast existence guard. */
+  cowUpdateTargetGuardMissingCount: number;
+  /** UPDATE targets found missing by the per-chunk pre-broadcast size-drift check. */
+  cowUpdateTargetChunkMissingCount: number;
 }
 
 /** One unsatisfied counter obligation, keyed by the originating fill id. */
@@ -1240,6 +1248,8 @@ export interface OrderManagerLike {
   _pauseRecalcLogging: boolean;
   _throwOnIllegalState: boolean;
   _fillBatchInFlight: number;
+  /** Manager mirror of the bot-owned incoming fill queue length (fund-invariant lag guard). */
+  _fillQueuePendingCount?: number;
   // Consecutive blocked-cycle counter for the grid-update gate. Owned by
   // `noteGridUpdateBlockers` (order/utils/system.ts); read/written only there.
   // A cycle count, not a timing window — never a TIMING entry (INV-TIME-001).
@@ -1247,6 +1257,8 @@ export interface OrderManagerLike {
   // Consecutive unreadable-pipeline cycles at the fund-invariant guard.
   // Cycle count, not a timing window (INV-TIME-001).
   _fundInvariantUnreadableCycles?: number;
+  /** Consecutive queued-fill cycles at the fund-invariant guard (INV-TIME-001). */
+  _fundInvariantQueuedCycles?: number;
   _fillProcessingLock: ManagerLock;
   _syncLock: ManagerLock;
   _divergenceLock: ManagerLock;

@@ -546,6 +546,7 @@ function makeSweepBot({ genesis }: { genesis: any }) {
         _lastFilledSellPrice: null,
         lastFillPivotSource: null,
         _pendingFillCrawls: [],
+        _metrics: { foreignFillSkippedCount: 0 },
         _gridDirty: false,
         logger: { log: (msg: string, level?: string) => logs.push({ msg, level }) },
         _markGridDirty() { this._gridDirty = true; },
@@ -691,6 +692,33 @@ async function testSweepOrphanAccountingErrorParksAndReleasesClaim() {
     console.log('  ✓ error parks, releases both claims and keeps the pivot');
 }
 
+async function testSweepOrphanSkipsForeignPairFill() {
+    console.log('\n[GD-13] a sibling bot\'s fill is skipped at the credit seam (shared account)');
+    const { processSweepOrphanFill } = require('../modules/dexbot_fill_runtime');
+    const bot = makeSweepBot({ genesis: buildGenesisFromPriceLevels(REVIVE_LADDER[4], 0.3, 2, REVIVE_LADDER) });
+    // XRP pays / BTS receives on an XLM/BTS bot: positive proof of a foreign
+    // market. The legacy path would credit only BTS with no pays-side debit.
+    const fill = {
+        id: '1.11.1403073238',
+        block_num: 116573649,
+        op: [77, {
+            order_id: '1.7.576755828',
+            pays: { amount: 19151, asset_id: '1.3.5537' },
+            receives: { amount: 343548962, asset_id: '1.3.0' },
+        }],
+    };
+    const requiresSync = await processSweepOrphanFill(bot, fill, fill.op[1], new Set(), {
+        context: 'TEST', label: 'TEST',
+        chainOrders: { batchReadOrders: async () => new Map() },
+    });
+    assert.strictEqual(requiresSync, false, 'a foreign fill must not request an open-orders sync');
+    assert.strictEqual(bot._credited.length, 0, 'no proceeds may be credited for a foreign market');
+    assert.strictEqual(bot.manager._lastFilledPrice, null, 'a foreign fill must not arm the pivot');
+    assert.strictEqual(bot.manager._orphanFillsCreditedAt, undefined, 'no orphan buffer may be stamped');
+    assert.strictEqual(bot.manager._metrics.foreignFillSkippedCount, 1, 'the skip must be counted');
+    console.log('  ✓ foreign-pair fill skipped without credit, pivot or buffer');
+}
+
 async function main() {
     console.log('=== Grid fill discipline (buy lower / sell higher, no stale top-up) ===');
     await testPlacementPredicate();
@@ -706,6 +734,7 @@ async function main() {
     await testSweepOrphanFillAttributesBeforeCrediting();
     await testSweepOrphanReplayDoesNotRearmGeometry();
     await testSweepOrphanAccountingErrorParksAndReleasesClaim();
+    await testSweepOrphanSkipsForeignPairFill();
     console.log('\nAll grid fill-discipline tests passed ✔');
 }
 

@@ -237,6 +237,10 @@ export function createDefaultBotMetrics(): BotMetrics {
         duplicateOrphanCancelUnverifiedCount: 0,
         counterOrdersOwedCount: 0,
         counterOrdersPlacedCount: 0,
-        counterDebtSlotsCount: 0
+        counterDebtSlotsCount: 0,
+        foreignFillSkippedCount: 0,
+        unmatchedResolvedInSamePassCount: 0,
+        cowUpdateTargetGuardMissingCount: 0,
+        cowUpdateTargetChunkMissingCount: 0
     };
 }

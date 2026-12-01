@@ -401,6 +401,42 @@ async function testLEDGER090_BothSidesAndFlipReset() {
     console.log('✓ LEDGER-090 passed');
 }
 
+async function testINV110_QueuedFillDefersThenEscalates() {
+    console.log('\n[INV-110] un-credited queued fills defer the CRITICAL, then escalation forces it...');
+    const limit: number = Number(FILL_PROCESSING.GRID_BLOCKED_ESCALATE_CYCLES) || 12;
+    const args: [number, number, number, number, number, number] = [300000, 414.84, 3100, 74.1, 303100, 563.3516];
+    const logs: Array<{ msg: string; level?: string }> = [];
+    const mgr: any = {
+        assets: { assetA: { precision: 4 }, assetB: { precision: 4 } },
+        accountTotals: { sell: 563.3516, sellFree: 414.84, buy: 303100, buyFree: 300000 },
+        config: { gridLimits: { FUND_INVARIANT_PERCENT_TOLERANCE: 0.1 } },
+        _fillBatchInFlight: 0,
+        // The manager-owned mirror of the bot queue: readFillPipelineState
+        // receives the manager, not the bot, at this call site.
+        _fillQueuePendingCount: 1,
+        _orphanFillsCreditedAt: null,
+        _fundDriftLedger: null,
+        logger: { level: 'debug', log: (msg: string, level?: string) => logs.push({ msg: String(msg), level }) },
+    };
+    const accountant = new Accountant(mgr);
+    accountant._attemptFundRecovery = async () => false;
+
+    for (let cycle = 1; cycle < limit; cycle++) {
+        await accountant._verifyFundInvariants(mgr, ...args);
+        assert.strictEqual(mgr._fundDriftLedger, null, `cycle ${cycle} must still defer the CRITICAL`);
+    }
+    assert.strictEqual(mgr._fundInvariantQueuedCycles, limit - 1, 'each queued cycle must be counted');
+    await accountant._verifyFundInvariants(mgr, ...args);
+    assert(logs.some((l) => l.msg.includes('Fill queue still pending') && l.level === 'error'),
+        'the bounded escalation must be observable at error level');
+    assert(mgr._fundDriftLedger, 'the forced check must run the CRITICAL guard');
+
+    mgr._fillQueuePendingCount = 0;
+    await accountant._verifyFundInvariants(mgr, ...args);
+    assert.strictEqual(mgr._fundInvariantQueuedCycles, 0, 'a settled queue clears the streak');
+    console.log('✓ INV-110 passed');
+}
+
 async function runAllTests() {
     console.log('=== Fund-Drift Heal Test Suite ===\n');
     await testHEAL010_FlagOffRefuses();
@@ -416,6 +452,7 @@ async function runAllTests() {
     await testLEDGER080_AccumulatesSameSideDirection();
     await testLEDGER090_BothSidesAndFlipReset();
     await testINV100_UnreadablePipelineDefersThenEscalates();
+    await testINV110_QueuedFillDefersThenEscalates();
     console.log('\n=== All fund-drift heal tests passed! ===');
 }
 

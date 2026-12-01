@@ -210,7 +210,7 @@ These docs fall into three tiers:
 - **Categories**: Core infrastructure, order management, COW rebalancing, fees/accounting, integration, edge cases, and more
 - **Architectural Patterns**: COW rebalancing, RMS divergence, fund invariants, and the grid-price invariant with doc cross-references
 
-### 🧭 [Evolution Report](EVOLUTION.md)
+### 📜 [Evolution Report](EVOLUTION.md)
 *Project timeline and major architecture phases.*
 - **Coverage**: Historical milestones from bootstrap through the current stable release; per-release detail lives in [CHANGELOG.md](../CHANGELOG.md)
 - **Focus**: Architecture evolution, release history, and test growth
@@ -225,7 +225,7 @@ These docs fall into three tiers:
 *Release notes and documentation history.*
 - **Scope**: Versioned notes per release
 
-### 📐 [DEXBot2 vs the Power-Law Liquidity Curve](DEXBOT2_VS_POWER_LAW_CURVE.md)
+### 📏 [DEXBot2 vs the Power-Law Liquidity Curve](DEXBOT2_VS_POWER_LAW_CURVE.md)
 *Design proposal comparing DEXBot2's weight + range allocation with AMM liquidity curves.*
 - **Scope**: Constant-product, weighted-geometric-mean, and Reciprocal-CES curves vs the bot's order-book allocation
 - **Audience**: Protocol designers evaluating an AMM that reproduces DEXBot2's allocation

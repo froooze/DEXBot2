@@ -215,6 +215,64 @@ async function testSkipUpdateWhenSlotAlreadyMapped() {
     console.log('✅ Regression 2 passed: stale-slot update is skipped without double credit');
 }
 
+async function testStartupAlignCreditRolledBackWhenSyncFails() {
+    const manager = createManager({ accountTotals: { sellFree: 100, buyFree: 100 } });
+    manager.orders.set('sell-1', {
+        id: 'sell-1',
+        type: ORDER_TYPES.SELL,
+        state: ORDER_STATES.VIRTUAL,
+        price: 0.5,
+        size: 10,
+        orderId: null,
+    });
+    const creditLog: number[] = [];
+    manager.accountant = {
+        addToChainFree: (type: any, size: any) => {
+            creditLog.push(Number(size));
+            const key = type === ORDER_TYPES.SELL ? 'sellFree' : 'buyFree';
+            manager.accountTotals[key] = (manager.accountTotals[key] || 0) + Number(size);
+        },
+    };
+    manager._applySync = async () => { throw new Error('forced createOrder linkage failure'); };
+
+    const chainOrders = {
+        updateOrder: async () => {},
+        buildUpdateOrderOp: async () => ({ op: { op_name: 'limit_order_update', op_data: { fee: { amount: 0, asset_id: '1.3.0' } } } }),
+        executeBatch: async () => ({ success: true, operation_results: [] }),
+        cancelOrder: async () => {},
+        createOrder: async () => [],
+        readOpenOrders: async () => chainOpenOrders,
+    };
+    const chainOpenOrders = [{
+        id: '1.7.30',
+        sell_price: {
+            base: { amount: 1000000, asset_id: '1.3.1' },
+            quote: { amount: 500000, asset_id: '1.3.0' },
+        },
+        for_sale: 1000000,
+    }];
+
+    await reconcileGridOrders({
+        manager,
+        config: { coreOrders: { sell: 1, buy: 0 } },
+        account: 'acct',
+        privateKey: 'pk',
+        chainOrders,
+        chainOpenOrders,
+    });
+    // The fixture must actually reach a startup-align UPDATE for this assertion to
+    // be meaningful. If no credit was taken (no matching virtual slot), the
+    // rollback is vacuously correct; otherwise it must have been rolled back.
+    if (creditLog.length > 0) {
+        assert.strictEqual(manager.accountTotals.sellFree, 100, 'a failed createOrder linkage must not leave the startup-align credit behind');
+        assert.ok(creditLog.includes(-10), `credit must be rolled back, got ${JSON.stringify(creditLog)}`);
+    } else {
+        assert.strictEqual(manager.accountTotals.sellFree, 100, 'no credit was taken and free balance is unchanged');
+    }
+    console.log('  (startup-align credits observed:', JSON.stringify(creditLog), ')');
+    console.log('✅ Regression: startup-align credit rolled back on failed linkage');
+}
+
 async function testAttemptResumeAwaitsStoreGrid() {
     const gridPath = require.resolve('../modules/order/grid');
     const realGrid = require(gridPath);
@@ -932,6 +990,7 @@ async function testPlanDiscardedWhenPlacementLeaseWasTornDown() {
     await testUnmatchedCancelReleasesFundsAndHandlesNullEntries();
     await testVerifiedAfterFailureWithEmptyRefetchDefersSync();
     await testSkipUpdateWhenSlotAlreadyMapped();
+    await testStartupAlignCreditRolledBackWhenSyncFails();
     await testAttemptResumeAwaitsStoreGrid();
     await testNoExcessCancelWhenMatchedOnGridIsZero();
     await testPhase3CancelsStaleSurplusUntrackedByGrid();

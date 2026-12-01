@@ -4394,7 +4394,9 @@ function managerOwnedCounters(bot: BotLike): Partial<BotMetrics> {
         duplicateOrphanCancelUnverifiedCount: mgr.duplicateOrphanCancelUnverifiedCount ?? bot._metrics.duplicateOrphanCancelUnverifiedCount,
         counterOrdersOwedCount: mgr.counterOrdersOwedCount ?? bot._metrics.counterOrdersOwedCount,
         counterOrdersPlacedCount: mgr.counterOrdersPlacedCount ?? bot._metrics.counterOrdersPlacedCount,
-        counterDebtSlotsCount: mgr.counterDebtSlotsCount ?? bot._metrics.counterDebtSlotsCount
+        counterDebtSlotsCount: mgr.counterDebtSlotsCount ?? bot._metrics.counterDebtSlotsCount,
+        foreignFillSkippedCount: mgr.foreignFillSkippedCount ?? bot._metrics.foreignFillSkippedCount,
+        unmatchedResolvedInSamePassCount: mgr.unmatchedResolvedInSamePassCount ?? bot._metrics.unmatchedResolvedInSamePassCount
     };
 }
 

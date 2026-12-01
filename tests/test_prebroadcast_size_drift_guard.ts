@@ -121,19 +121,20 @@ async function main() {
         );
         console.log('  ✓ Cumulative same-order deltas detected as drift');
 
-        // ── order gone from chain → detected as stale, not size drift ────────
-        // An order missing on chain has no for_sale to re-size, so it must
-        // route to stale-order cleanup (matching the chain's stale-order
-        // message) rather than the size-drift repair path.
+        // ── order gone from chain → size-drift repair, not stale cleanup ────
+        // The COW catch router classifies by what the batch PLANNED (§9.13/C3
+        // and its marker-less addendum): a vanished UPDATE/size-update target
+        // must reach the single in-place repair owner. The chain wording alone
+        // no longer routes to destructive stale cleanup.
         const goneResult = await chainOrders.findOverReducingUpdateOpError([
             makeUpdateOp('1.7.9999', -100),
         ]);
         assert.ok(goneResult instanceof Error, 'an order missing on chain must be treated as drift');
         assert.ok(
             /object 1\.7\.9999 does not exist/.test(goneResult.message),
-            'missing-order error must route to stale-order cleanup, got: ' + goneResult.message
+            'missing-order error must be recognisable by the repair router, got: ' + goneResult.message
         );
-        console.log('  ✓ Missing on-chain order detected as stale (not size drift)');
+        console.log('  ✓ Missing on-chain order detected as gone UPDATE target (in-place repair)');
 
         // ── stale base size → rejected pre-broadcast (live max_amount assert) ─
         // Chain order shrank to 700, but the op was built from the stale 1000

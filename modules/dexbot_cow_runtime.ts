@@ -4264,6 +4264,10 @@ async function runPreBroadcastGuards(bot: BotLike, cowResult: CowResult): Promis
                     missing.push(...stillMissing);
                 }
                 if (missing.length > 0) {
+                    if (bot._metrics) {
+                        bot._metrics.cowUpdateTargetGuardMissingCount =
+                            (bot._metrics.cowUpdateTargetGuardMissingCount || 0) + missing.length;
+                    }
                     bot.manager.logger.log(
                         `[COW] Rejecting UPDATE batch pre-broadcast: ${missing.length} target(s) missing on chain ` +
                         `(${missing.slice(0, 8).join(', ')}${missing.length > 8 ? ', …' : ''}); ` +
@@ -6416,6 +6420,17 @@ async function updateOrdersOnChainBatchCOWBody(
         const goneUpdateTarget = [...goneOrderIds].some((id) => updateTargetIds.has(id));
         if (/Cannot deduct all or more from order than order contains/.test(errMsg)
             || preBroadcastSizeDrift || goneUpdateTarget) {
+            // Phase-tagged observability for the two vanished-target gates.
+            // The batch-level guard above counts its own refusals; this counts
+            // targets lost between that guard and the wire (or rejected by the
+            // chain), so the accepted TOCTOU residual stays measurable.
+            if (bot._metrics && (preBroadcastSizeDrift || goneUpdateTarget)) {
+                const missed = preBroadcastSizeDrift
+                    ? Math.max(1, goneOrderIds.size)
+                    : [...goneOrderIds].filter((id) => updateTargetIds.has(id)).length;
+                bot._metrics.cowUpdateTargetChunkMissingCount =
+                    (bot._metrics.cowUpdateTargetChunkMissingCount || 0) + missed;
+            }
             return await bot._recoverBatchSizeDrift(err, opContexts) as JsonObj;
         }
 

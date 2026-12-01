@@ -388,6 +388,27 @@ async function runCoreTests() {
         manager.accountant._performStateRecovery = originalRecovery;
     }
 
+    // Test: a "successful" recovery without fund-drift proof must not claim
+    // success or clear the persistence ledger (the H-BTS 747 residue shape).
+    console.log(' - Testing honest recovery success gating...');
+    {
+        const manager = await createManager();
+        const logs: Array<{ msg: string; level?: string }> = [];
+        manager.logger = { level: 'debug', log: (msg: string, level?: string) => logs.push({ msg: String(msg), level }) };
+        manager.accountant._performStateRecovery = async () => ({ isValid: true, reason: null });
+        (manager as any).checkFundDriftAfterFills = () => ({ isValid: true, reason: 'Skipped: missing assets or totals' });
+        const ledger = { side: 'sell', direction: 'tracked-high', count: 3, firstAt: Date.now() - 120000, lastAt: Date.now() };
+        manager._fundDriftLedger = ledger as any;
+        manager._recoveryState = { attemptCount: 1, lastAttemptAt: Date.now() - 61000, inFlight: false, lastFailureAt: 0, structuralResyncRequested: false } as any;
+
+        const result = await manager.accountant._attemptFundRecovery(manager, 'unit-test');
+        assert.strictEqual(result, true, 'persistence-only recovery still completes');
+        assert.strictEqual(manager._fundDriftLedger, ledger, 'an unproven recovery must keep the drift ledger');
+        assert.strictEqual((manager._recoveryState as any).attemptCount, 2, 'an unproven recovery keeps the attempt budget');
+        assert(!logs.some((l) => l.msg.includes('State recovery succeeded')), 'must not claim a fund proof it never obtained');
+        assert(logs.some((l) => l.msg.includes('without fund-drift proof')), 'the missing proof must be observable');
+    }
+
     // Test: recovery exhaustion is re-armed by a genuinely new fill, not by replays
     // Mutation: remove `this.rearmRecoveryAfterNewFill(fillKey)` in
     // processFillAccounting's `return true` path → the first assertion below fails.

@@ -443,6 +443,41 @@ async function testTwoOfEightPartialChunkIncident() {
     console.log('✓ OPSCAP-011 passed');
 }
 
+/**
+ * OPSCAP-012: last-chunk failure (3/4). The XLM-BTS 2026-12-01 04:12 incident
+ * lost a target on chunk 4 after three chunks had already landed; no later
+ * chunks exist to abort. Same production branch as OPSCAP-011, different
+ * boundary — pins that `chunksAborted=0` and the partial marker is still set.
+ */
+async function testThreeOfFourLastChunkIncident() {
+    console.log('[OPSCAP-012] reproduce the 3-of-4 last-chunk failure (test-only seam)...');
+    const bot = makeBot({ maxOps: 2 }); // 2 ops per chunk => 8 ops = 4 chunks
+    const broadcastSizes: number[] = [];
+    executeBatchImpl = async (account: any, key: any, ops: any) => {
+        broadcastSizes.push(ops.length);
+        if (ops[0]?.op_data?.testMarker === 6) {
+            throw new Error('object 1.7.999999 does not exist: limit_order_update delta=123 targets an order missing on chain (detected pre-broadcast size-drift)');
+        }
+        return makeResult(ops);
+    };
+
+    const { operations, opContexts } = makeOps(8);
+    await assert.rejects(
+        () => bot._executeChunkedWithRetryOnUncertain(operations, opContexts),
+        (err: any) => {
+            assert.match(err.message, /detected pre-broadcast size-drift/, 'the repair router marker must survive');
+            assert.strictEqual(err.partialOnChainState, true, 'three chunks already landed');
+            assert.strictEqual(err.chunksTotal, 4, 'four chunks total');
+            assert.strictEqual(err.chunksFailed, 1, 'the fourth chunk failed');
+            assert.strictEqual(err.chunksAborted, 0, 'no chunks remain after the last one');
+            assert.strictEqual(err.broadcastedOperationCount, 6, 'three chunks (6 ops) landed');
+            return true;
+        }
+    );
+    assert.deepStrictEqual(broadcastSizes, [2, 2, 2, 2], 'all four chunks were attempted');
+    console.log('✓ OPSCAP-012 passed');
+}
+
 async function testHardAbortLogUsesChunkedFields() {
     console.log('[OPSCAP-007] Partial-state log summary uses chunk fields (not stale groups fields)...');
     const { formatPartialBroadcastSummary } = require('../modules/dexbot_cow_runtime');
@@ -485,6 +520,7 @@ async function main() {
     await testPairModePartialNotDowngraded();
     await testLaterChunkPartialMarkersAccumulate();
     await testTwoOfEightPartialChunkIncident();
+    await testThreeOfFourLastChunkIncident();
     console.log('All COW ops-per-broadcast tests passed');
 }
 

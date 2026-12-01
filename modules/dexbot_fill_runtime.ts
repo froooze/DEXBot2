@@ -215,12 +215,31 @@ interface SweepOrphanFillOptions {
 }
 
 /**
+ * Positive proof that a fill belongs to another bot's market on a shared
+ * account. Deliberately reads ONLY the fill's own pays/receives asset ids —
+ * no chain RPC and no reliance on `isUnknownFillOrderAdoptable`, whose `false`
+ * also means "read failed", "out of grid" or "no slot" (all cases that must
+ * keep the legacy proceeds credit). No asset ids => unknown => NOT foreign.
+ */
+function isForeignPairFillForBot(bot: BotLike, fillOp: FillOpLike): boolean {
+    const assetAId = bot.manager?.assets?.assetA?.id;
+    const assetBId = bot.manager?.assets?.assetB?.id;
+    if (!assetAId || !assetBId) return false;
+    const pays = fillOp?.pays as { asset_id?: unknown } | undefined;
+    const receives = fillOp?.receives as { asset_id?: unknown } | undefined;
+    const paysId = pays && typeof pays === 'object' ? pays.asset_id : undefined;
+    const receivesId = receives && typeof receives === 'object' ? receives.asset_id : undefined;
+    if (typeof paysId !== 'string' || typeof receivesId !== 'string') return false;
+    const inPair = (id: string) => id === assetAId || id === assetBId;
+    return !inPair(paysId) || !inPair(receivesId);
+}
+
+/**
  * Whether an unknown fill's order plausibly belongs to THIS bot's grid and
- * should be adopted before its proceeds are credited. The by-id chain read
- * confirms the order is still live; the asset and price checks (inside the
- * grid's slot price extremes expanded by a 1.25 factor) filter out foreign
- * orders on shared accounts or other markets, which keep the legacy
- * credit-as-orphan path.
+ * should be adopted before its proceeds are credited. A `false` here also
+ * covers read failures, out-of-grid prices and unavailable slots — all cases
+ * that must still take the legacy proceeds-credit path. Foreign-pair fills are
+ * rejected earlier by `isForeignPairFillForBot`.
  * @param {import('./dexbot_class.js').DEXBot} bot
  * @param {unknown} fillOp - Fill operation ({order_id, ...})
  * @returns {Promise<boolean>} True when the order is live and in-grid-range
@@ -318,6 +337,27 @@ async function processSweepOrphanFill(bot: BotLike, fill: unknown, fillOp: FillO
         return false;
     }
 
+    // A shared account fans every fill out to every bot. Positive proof that
+    // the traded pair is not ours means another bot owns the fill: crediting
+    // only the `receives` leg here would leak proceeds into our ledger with no
+    // offsetting `pays` debit (§3's orphan-proceeds cascade, now cross-bot).
+    // Release both claims exactly like the adoption deferral so a later
+    // legitimate fill is not refused by a key we consumed for a foreign one.
+    if (isForeignPairFillForBot(bot, fillOp)) {
+        if (orphanFillKey) {
+            processedFillKeys.delete(orphanFillKey);
+            bot._recentlyQueuedFills?.delete?.(orphanFillKey);
+        }
+        if (bot.manager?._metrics) {
+            bot.manager._metrics.foreignFillSkippedCount = (bot.manager._metrics.foreignFillSkippedCount || 0) + 1;
+        }
+        bot.manager?.logger?.log?.(
+            `[${opts.label}] Skipping foreign-pair fill ${fillOp?.order_id ?? '?'}: pays/receives do not belong to this bot's market`,
+            'debug'
+        );
+        return false;
+    }
+
     if (await isUnknownFillOrderAdoptable(bot, fillOp)) {
         (opts.logger ?? bot.manager.logger).log?.(
             `[${opts.label}] Unknown order ${fillOp.order_id} is LIVE on-chain inside grid range — deferring proceeds credit to adoption sync`,
@@ -399,6 +439,15 @@ async function processSweepOrphanFill(bot: BotLike, fill: unknown, fillOp: FillO
     // handed to it, so register the orphan key here as well.
     if (accountingResult.status === 'applied' && orphanFillKey) {
         opts.bookedFillKeys?.add(orphanFillKey);
+    }
+    // Only a real credit widens the fund-invariant tolerance. A replay
+    // (duplicate) or an uncredited delivery (error/missing_key) must not keep
+    // the ×5 buffer alive — it used to be stamped unconditionally by the
+    // caller, which let a single duplicated orphan mask drift for a whole
+    // fill cycle. A parked retry re-enters this helper and stamps when it
+    // finally books.
+    if (accountingResult.status === 'applied' && bot.manager) {
+        bot.manager._orphanFillsCreditedAt = Date.now();
     }
     (opts.logger ?? bot.manager.logger).log?.(
         `[${opts.label}] Processing funds for unknown order ${fillOp.order_id} (not in grid but crediting proceeds)`,
@@ -754,6 +803,9 @@ function createFillCallback(bot: BotLike, chainOrders: ChainOrdersLike) {
             }
             bot._markGridActivity?.('fill queued');
             bot._incomingFillQueue.push(...fills);
+            // Mirror onto the manager so the fund-invariant reader (which only
+            // receives the manager) can defer while these fills are uncredited.
+            if (bot.manager) bot.manager._fillQueuePendingCount = bot._incomingFillQueue.length;
             bot._consumeFillQueue(chainOrders).catch((err) => {
                 bot._warn(`Fill queue consume failed: ${getErrorMessage(err)}`);
             });
@@ -1485,6 +1537,7 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
     if (bot._incomingFillQueue.length === 0) {
         // Settled: retire the deferred-retry counter so the deferral log
         // cadence cannot stay elevated after the queue drained elsewhere.
+        if (bot.manager) bot.manager._fillQueuePendingCount = 0;
         bot._deferredFillRetryWaits = 0;
         resetFailureWatchdogIfSet();
         return;
@@ -1612,6 +1665,7 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
                 bot._metrics.maxQueueDepth = Math.max(bot._metrics.maxQueueDepth, bot._incomingFillQueue.length);
 
                 const allFills = bot._incomingFillQueue.splice(0);
+                if (bot.manager) bot.manager._fillQueuePendingCount = 0;
                 // One classification for the whole batch: the loop below must
                 // honour the same self-cancel/stale decisions the verdict used,
                 // even after earlier fills awaited RPCs.
@@ -1667,7 +1721,8 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
                             })) {
                                 requiresOpenOrdersSync = true;
                             }
-                            bot.manager._orphanFillsCreditedAt = Date.now();
+                            // The orphan credit stamp is owned by
+                            // processSweepOrphanFill and only set on `applied`.
                             continue;
                         }
 

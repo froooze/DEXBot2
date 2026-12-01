@@ -773,6 +773,37 @@ class Accountant {
                   }
                   return;
               }
+              // A chain-balance refresh can observe a fill before this bot's
+              // consumer has credited it. Comparing that fresh blockchainTotal
+              // against the not-yet-debited local ledger produces a spurious
+              // CRITICAL whose drift is exactly the un-ingested fill size.
+              // Defer while queued/deferred fills remain, with the same bounded
+              // escalation as the unreadable case so a permanently stuck queue
+              // cannot disable the guard forever. No new timing window: this
+              // is a cycle count, and the wake is the normal fill consumer.
+              const queuedHolder = mgr as OrderManagerLike & { _fundInvariantQueuedCycles?: number };
+              if (fillPipeline.queued > 0 || fillPipeline.deferred) {
+                  const prev = Number(queuedHolder._fundInvariantQueuedCycles);
+                  const cycles = (Number.isFinite(prev) && prev > 0 ? prev : 0) + 1;
+                  queuedHolder._fundInvariantQueuedCycles = cycles;
+                  const rawLimit = Number(FILL_PROCESSING.GRID_BLOCKED_ESCALATE_CYCLES);
+                  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 12;
+                  if (cycles < limit) {
+                      if (mgr.logger?.level === 'debug') {
+                          mgr.logger.log(
+                              `[INVARIANT] ${fillPipeline.queued} fill(s) queued / deferred=${fillPipeline.deferred}; ` +
+                              `deferring fund-invariant check (${cycles}/${limit}) until the ledger absorbs them`, 'debug'
+                          );
+                      }
+                      return;
+                  }
+                  mgr.logger?.log(
+                      `[INVARIANT] Fill queue still pending after ${cycles} cycles: forcing fund-invariant check so the CRITICAL guard cannot stay disabled.`,
+                      'error'
+                  );
+              } else {
+                  queuedHolder._fundInvariantQueuedCycles = 0;
+              }
           }
           const buyPrecision = mgr.assets?.assetB?.precision;
           const sellPrecision = mgr.assets?.assetA?.precision;
@@ -1483,9 +1514,7 @@ class Accountant {
               }
 
               if (validation.isValid) {
-                  mgr.logger?.log?.('[RECOVERY] State recovery succeeded', 'info');
                   state.structuralResyncRequested = false;
-                  mgr._fundDriftLedger = null;
                   // A recovery that actually re-validated the fund invariant
                   // closes the episode. isValid alone is not enough: a manager
                   // without checkFundDriftAfterFills, or a "Skipped: ..." drift
@@ -1501,18 +1530,29 @@ class Accountant {
                   // gate — each clean validation is fresh evidence that closes
                   // the episode (still once per fill cycle via _recoveryAttempted).
                   let fundsValidated = false;
+                  let driftReason = '';
                   try {
                       if (typeof mgr.checkFundDriftAfterFills === 'function') {
                           const drift = mgr.checkFundDriftAfterFills() as { isValid?: unknown; reason?: unknown } | null | undefined;
-                          const reason = String(drift?.reason ?? '');
-                          fundsValidated = drift?.isValid === true && !reason.startsWith('Skipped:');
+                          driftReason = String(drift?.reason ?? '');
+                          fundsValidated = drift?.isValid === true && !driftReason.startsWith('Skipped:');
                       }
                   } catch {
                       fundsValidated = false;
                   }
                   if (fundsValidated) {
+                      // Only a proven clean fund state clears the drift ledger:
+                      // it is the persistence evidence the trust-chain heal uses
+                      // (§9.13/F2: a partial/healed-by-ignore result is not a heal).
+                      mgr._fundDriftLedger = null;
                       state.attemptCount = 0;
                       state.lastFailureAt = 0;
+                      mgr.logger?.log?.('[RECOVERY] State recovery succeeded', 'info');
+                  } else {
+                      mgr.logger?.log?.(
+                          `[RECOVERY] State recovery completed without fund-drift proof (${driftReason || 'drift check unavailable'}); ` +
+                          `keeping the episode open until a clean validation is observed`, 'warn'
+                      );
                   }
                   return true;
               }

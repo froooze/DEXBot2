@@ -455,6 +455,13 @@ export async function reconcileGridOrders({
 
         const plannedCancels: StartupCancelPlan[] = [];
         const cancelledDuplicateIds = new Set<string>();
+        // "Unmatched" here is a PRE-adoption observation: the order is about to
+        // be price-updated onto the regenerated ladder by _reconcileStartupSide
+        // in this same reconcile pass. Logging it at WARN (40 lines per rebuild)
+        // made the §7 counter measure resolved transients as orphans. Collect
+        // the diagnostics, then emit them after Phase 1 when the outcome is
+        // known: resolved -> debug, genuinely unresolved -> warn.
+        const unmatchedDiagnostics: Array<{ orderId: string; message: string }> = [];
         const activeGridOrders = (Array.from(manager.orders.values())).filter((o) => o && o.orderId && isOrderPlaced(o));
         // Update-first policy: unmatched chain orders are NEVER cancelled here.
         // They flow into _reconcileStartupSide below, which price-updates them onto
@@ -511,14 +518,17 @@ export async function reconcileGridOrders({
                     releaseUntrackedFunds: true,
                 });
             } else if (nearest) {
-                logger?.log?.(
-                    `${desc}; nearest active same-side grid ${nearest.gridOrder.id} ` +
+                unmatchedDiagnostics.push({
+                    orderId: p.orderId,
+                    message: `${desc}; nearest active same-side grid ${nearest.gridOrder.id} ` +
                     `(orderId=${nearest.gridOrder.orderId}, price=${Format.formatPrice6(nearest.gridOrder.price)}, ` +
                     `diff=${Format.formatPrice6(nearest.priceDiff)}, slotEqual=${nearest.isEqual})`,
-                    'warn'
-                );
+                });
             } else {
-                logger?.log?.(`${desc}; no active same-side grid order exists`, 'warn');
+                unmatchedDiagnostics.push({
+                    orderId: p.orderId,
+                    message: `${desc}; no active same-side grid order exists`,
+                });
             }
         }
 
@@ -569,6 +579,32 @@ export async function reconcileGridOrders({
             plannedCancels,
             planOnly: true,
         });
+
+        const resolvedInPass = new Set<string>([
+            ...plannedUpdates.map((u) => u.chainOrderId),
+            ...plannedCancels.map((c) => c.chainOrderId),
+        ]);
+        let resolvedCount = 0;
+        for (const diagnostic of unmatchedDiagnostics) {
+            if (resolvedInPass.has(diagnostic.orderId)) {
+                resolvedCount++;
+                logger?.log?.(`${diagnostic.message} (adopted in this reconcile pass)`, 'debug');
+            } else {
+                logger?.log?.(diagnostic.message, 'warn');
+            }
+        }
+        if (manager._metrics && resolvedCount > 0) {
+            manager._metrics.unmatchedResolvedInSamePassCount =
+                (manager._metrics.unmatchedResolvedInSamePassCount || 0) + resolvedCount;
+        }
+        if (unmatchedDiagnostics.length > 0) {
+            logger?.log?.(
+                `Startup reconcile: ${resolvedCount}/${unmatchedDiagnostics.length} unmatched chain order(s) ` +
+                `adopted in this pass` +
+                (resolvedCount < unmatchedDiagnostics.length ? ' — unresolved entries above' : ''),
+                resolvedCount === unmatchedDiagnostics.length ? 'debug' : 'warn'
+            );
+        }
 
         return { plannedCreates, plannedUpdates, plannedCancels, chainSellCount: sellResult.chainCount, chainBuyCount: buyResult.chainCount };
     });

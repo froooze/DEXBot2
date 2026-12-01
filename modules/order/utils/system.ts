@@ -2335,6 +2335,9 @@ type FillPipelineFields = Pick<PipelineSourceLike, '_incomingFillQueue' | '_defe
     manager?: unknown;
     _pendingFillCrawls?: unknown;
     _fillBatchInFlight?: unknown;
+    // Manager-scoped mirror of the bot's queue length. The fund invariant is
+    // evaluated with the manager, so it cannot see the bot-owned queue directly.
+    _fillQueuePendingCount?: unknown;
 };
 
 /** Pipeline state the fill blockers are derived from. `ok: false` means UNREADABLE, not settled. */
@@ -2386,9 +2389,14 @@ export function readFillPipelineState(source: unknown): FillPipelineState {
         if (inFlightRaw !== undefined && inFlightRaw !== null && !Number.isFinite(inFlight)) {
             return { ...settled, ok: false, error: '_fillBatchInFlight is not a number' };
         }
+        const mirrorRaw = mgr._fillQueuePendingCount;
+        if (mirrorRaw !== undefined && mirrorRaw !== null && !Number.isFinite(Number(mirrorRaw))) {
+            return { ...settled, ok: false, error: '_fillQueuePendingCount is not a number' };
+        }
+        const mirror = Number.isFinite(Number(mirrorRaw)) && Number(mirrorRaw) > 0 ? Number(mirrorRaw) : 0;
         return {
             ok: true,
-            queued: Array.isArray(queue) ? queue.length : 0,
+            queued: Math.max(Array.isArray(queue) ? queue.length : 0, mirror),
             deferred: outer._deferredFillsPending === true,
             inFlight: Number.isFinite(inFlight) && inFlight > 0 ? inFlight : 0,
             owed: Array.isArray(crawls) ? crawls.length : 0,

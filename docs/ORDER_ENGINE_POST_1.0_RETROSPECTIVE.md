@@ -18,6 +18,10 @@
 > records the LAST-FILL-GUARD audit-side defect and the post-1.0 residuals; §9.16
 > records the fill-authoritative counter policy that supersedes the refusal machinery
 > described in §9.12/§9.13/§9.15 (as design intent — the amending change is in flight).
+Extended for the v1.7.4 → v1.8.0 regression arc (commit `efa313bd`, 2026-12-01):
+cross-bot fill-credit leak skip, honest fund-recovery gating, startup-align credit
+rollback, queued-fill deferral, COW phase-tagged vanished-target counters, unmatched-
+warning downgrade, and heal enabled for solo accounts (see `CHANGELOG.md` / `EVOLUTION.md`).
 >
 > **Section numbering:** Part II deliberately keeps its original `§0`–`§8` numbers because
 > source-code comments and tests cite them (e.g. `… §2 fix #1`, `… §3 lineage`); §9 is a
@@ -587,7 +591,7 @@ npm run analysis:grid-check -- --bot-key <bot-key> --account 1.2.xxxxx --hours 1
 Pairs-checked base excludes cross-pair unless flagged; strict sat-level detection (`detectViolations`, `aggregateByOrder`).
 
 **Targets (replay the windows in the 4 docs):**
-- Regeneration unchanged center → `0` `Unmatched chain order`; recovery `rms_structural_grid_resync` not promote AMA.
+- Regeneration unchanged center → `0` `Unmatched chain order` resolved (unresolved only); recovery `rms_structural_grid_resync` not promote AMA. (Note: the warning is now emitted only for IDs still unmatched after Phase 2; the pre-adoption diagnostic is debug-level. `unmatchedResolvedInSamePassCount` tracks the resolved count.)
 - Shifted center → every live order adopted or immediate cancel (no silent unmanaged); startup reconcile replays: bot-A `<order-8>` 07:00 and `<order-9>` 6× loop must stay managed, no `ORPHAN-FILL`.
 - Boundary re-derivation persists: bot-A `00:28–07:00` must not repeat `[BOUNDARY-EVIDENCE]` for unchanged chain.
 - `NO_FEASIBLE_BOUNDARY` bot-C `04:27:48` resumes on next sync tick (bounded, not hours) with WARN.
