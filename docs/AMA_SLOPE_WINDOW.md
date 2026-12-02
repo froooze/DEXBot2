@@ -8,7 +8,8 @@ Related: `docs/GRID_RECALCULATION.md` §4, `market_adapter/README.md`,
 
 - `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS`: **20 → 16** (Huber window).
 - `MARKET_ADAPTER.AMA_SLOPE_PERSIST_ENABLED`: **false → true**; gate length
-  `AMA_SLOPE_PERSIST_BARS = 3`.
+  `AMA_SLOPE_PERSIST_BARS = 4` (initially 3, raised to 4 on 2026-12-02 after
+  fill-model sweep evidence showed fewer slope resets and lower churn).
 
 No estimator change. The canonical slope stays `computeHuberWindowSlopePct`
 (Huber-robust regression of `ln(AMA)`).
@@ -71,7 +72,7 @@ node dist/analysis/trend_detection/backtest_ama_slope_huber.js \
 ```
 (`none` == production; see `analysis/trend_detection/huber_scale_variants.ts`.)
 
-## EMA on the slope — default alpha 0.2
+## EMA on the slope — default alpha 0.25
 
 The published `slopePct` (and therefore the offset channel and the grid-reset
 delta) is now a recursive EMA over the per-bar Huber slope, not the raw Huber
@@ -86,10 +87,11 @@ ema[i] = ema[i-1] + alpha * (huberSlope[i] - ema[i-1])
 definition, embedded verbatim into the DW research chart via
 `embedFunctionSources`. `alpha = 1` reproduces raw Huber bit-for-bit.
 
-Default `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA = 0.2` adds
-`(1-alpha)/alpha ≈ 4` bars of lag and, on the sparse 12-month pool sample, cuts
-the worst bar-to-bar slope jump by ~60% (0.076 → 0.032 %/bar) without changing
-the slope distribution's median or p90. Range `[2/101, 1]`: `2/101` is the
+Default `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA = 0.25` adds
+`(1-alpha)/alpha ≈ 3` bars of lag. At the previous 0.2 default it cut the worst
+bar-to-bar slope jump by ~60% (0.076 → 0.032 %/bar) without changing the slope
+distribution's median or p90; 0.25 is lighter (measured ~0.8 bar less lag on
+the 1h pool). Range `[2/101, 1]`: `2/101` is the
 100-bar variance-equivalent alpha (`2/(N+1)`), `1` disables smoothing.
 Override per deployment in `dexbot bot` → General Settings → `7) AMA-Slope`
 (key `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` in
@@ -105,12 +107,12 @@ direction-aware, so this normally costs at most one recenter. Rollback: set
 `amaSlope.emaAlpha: 1` (or the global constant to `1`) — no schema change.
 
 **Operational sign-off — slower reversal response.** Smoothing is bought with
-lag: at the default `alpha = 0.2` the EMA mean lag is `(1-alpha)/alpha ≈ 4`
+lag: at the default `alpha = 0.25` the EMA mean lag is `(1-alpha)/alpha ≈ 3`
 bars. The slope-delta reset then still needs `AMA_SLOPE_PERSIST_BARS`
-consecutive confirming bars (default `3`), so a genuine trend reversal needs
+consecutive confirming bars (default `4`), so a genuine trend reversal needs
 roughly **7 confirming bars** before the grid recenters, versus about `3` on
-raw Huber. Sparse pools trade fewer bars per day, so that delay can be material
-in wall-clock time. Enabling the default (any `alpha < 1`) on live bots is an
+ungated raw Huber. Sparse pools trade fewer bars per day, so that delay can be
+material in wall-clock time. Enabling the default (any `alpha < 1`) on live bots is an
 explicit operational decision: accept the slower reversal in exchange for
 one-trade spike suppression, or tune `amaSlope.emaAlpha` toward `1` and/or
 `amaSlope.persistBars` down where fast recentering matters more. Setting

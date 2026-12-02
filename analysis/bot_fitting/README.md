@@ -54,7 +54,7 @@ Both simulators port the live bot lifecycle end to end:
   - Trigger B: slope-delta reset (`|slope − baseline| ≥
     AMA_SLOPE_DELTA_THRESHOLD_PERCENT/100 × DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT`
     over the `DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS` Huber average-slope series with
-    the production EMA applied (default alpha `0.2`, `1` = raw Huber), baseline
+    the production EMA applied (default alpha `0.25`, `1` = raw Huber), baseline
     re-seeded every reset) plus the slope-ratio grid price offset
     (`direction × min(|slope|/maxSlopePct,1) × targetSpread/2`, applied to the
     placement center). Both are gated behind `--asymmetric-bounds`, mirroring

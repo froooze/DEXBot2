@@ -293,7 +293,7 @@ directly as a percent-per-bar threshold (the same unit as the slope value
 described below — no averaging is implied by the unit).
 
 **Persistence gate.** The slope-delta trigger is gated by default: it fires only
-after `AMA_SLOPE_PERSIST_BARS` (default `3`) consecutive bars cross the threshold
+after `AMA_SLOPE_PERSIST_BARS` (default `4`) consecutive bars cross the threshold
 in the same direction, so a 1–2 bar excursion is ignored. A sustained move is
 confirmed K bars after onset — up to K−1 bars later than the ungated trigger;
 the independent price/Drift trigger is unaffected.
@@ -312,14 +312,15 @@ is a **Huber-robust linear regression of `ln(AMA)` over the lookback window**
 function is bounded, so one outlier bar cannot drag it, which is what a plain
 mean (and the older two-point endpoint difference it is equivalent to) would do.
 A recursive EMA is then applied to those per-bar values
-(`computeAmaSlopeEmaSeries`, default alpha `0.2` via
+(`computeAmaSlopeEmaSeries`, default alpha `0.25` via
 `DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` / `amaSlope.emaAlpha`; `1` = raw Huber),
 trimming sparse-trade spikes at ~`(1-alpha)/alpha` bars of extra lag. The
 TradingView grid-reset replay and range band use the same shaped series.
-Operationally, that lag (~4 bars at the default) adds to the slope-delta
-persistence gate (`AMA_SLOPE_PERSIST_BARS`, default 3): a real reversal needs
-roughly 7 confirming bars to recenter instead of 3. Enabling the EMA on live
-bots therefore requires explicit sign-off on the slower reversal response; see
+Operationally, that lag (~3 bars at the default) adds to the slope-delta
+persistence gate (`AMA_SLOPE_PERSIST_BARS`, default 4): a real reversal needs
+roughly 7 confirming bars to recenter instead of 3 on ungated raw Huber.
+Enabling the EMA on live bots therefore requires explicit sign-off on the slower
+reversal response; see
 `docs/AMA_SLOPE_WINDOW.md` for the trade-off and rollback (`emaAlpha: 1`).
 The window, EMA alpha, max slope and max asymmetry are editable in General
 Settings → `7) AMA-Slope` and per bot in `bots.json` (editor section `7`);

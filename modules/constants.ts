@@ -1511,15 +1511,16 @@ let MARKET_ADAPTER = {
 
     // DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA: Recursive EMA applied to the per-bar
     // Huber AMA slope (not to price). 1 = off (raw Huber), lower = heavier
-    // smoothing; mean lag is (1-alpha)/alpha bars (0.2 ~= 4 bars). Default 0.2
-    // cuts the worst bar-to-bar slope jumps on sparse pools by ~60% at ~4 bars
-    // of extra lag. The range matches the DW research slider: MIN is the
-    // 100-bar variance-equivalent alpha 2/(100+1), MAX 1 disables the EMA.
+    // smoothing; mean lag is (1-alpha)/alpha bars (0.25 ~= 3 bars). Default 0.25
+    // is a lighter smoothing than the previous 0.2 (~1 bar less signal lag) and
+    // sits between the old 0.2 default and raw Huber. The range matches the DW
+    // research slider: MIN is the 100-bar variance-equivalent alpha 2/(100+1),
+    // MAX 1 disables the EMA.
     // Overridable per deployment in General Settings → 7) AMA-Slope
     // (`MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` in general.settings.json),
     // per market/bot via `amaSlope.emaAlpha`, or per bot in bots.json; the bot
     // entry wins.
-    DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA: 0.2,
+    DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA: 0.25,
     DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN: 2 / 101,
     DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MAX: 1,
 
@@ -1564,8 +1565,9 @@ let MARKET_ADAPTER = {
     // AMA_SLOPE_PERSIST_BARS: consecutive confirming bars required before the
     // slope-delta grid reset (trigger B) fires once enabled. 1 = legacy behavior
     // (no persistence). Filters short-lived slope excursions without adding trend
-    // latency.
-    AMA_SLOPE_PERSIST_BARS: 3,
+    // latency. Raised 3 -> 4 after fill-model sweeps showed fewer slope resets
+    // and lower churn with the slope signal itself unchanged.
+    AMA_SLOPE_PERSIST_BARS: 4,
 
     // DYNAMIC_WEIGHT_ALPHA: Blend between AMA trend and Kalman trend.
     // 0 = pure Kalman, 1 = pure AMA.

@@ -73,8 +73,8 @@ These docs fall into three tiers:
 - **Trigger Execution**: How `profiles/recalculate.<botKey>.trigger` is consumed under the fill-processing lock
 
 ### 📉 [AMA-Slope Window](AMA_SLOPE_WINDOW.md)
-*Why the Huber slope window is 16h and gated by a 3-bar persistence check.*
-- **Decision**: `DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS` 20 → 16, `AMA_SLOPE_PERSIST_ENABLED` false → true (`AMA_SLOPE_PERSIST_BARS = 3`)
+*Why the Huber slope window is 16h and gated by a 4-bar persistence check.*
+- **Decision**: `DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS` 20 → 16, `AMA_SLOPE_PERSIST_ENABLED` false → true (`AMA_SLOPE_PERSIST_BARS` initially 3, raised to 4 on 2026-12-02)
 - **Rationale**: shorter, more responsive window plus the persistence gate cuts slope-reset churn (~35%) and whipsaw without changing the estimator
 - **Evidence**: measured reset/lag/whipsaw table from a live 1h pool via `backtest_ama_slope_huber.ts`
 

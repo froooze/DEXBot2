@@ -551,7 +551,7 @@ Typical fields:
     "trend": "UP",
     "slopePct": 0.04,
     "slopeOffset": 0.16,
-    "emaAlpha": 0.2
+    "emaAlpha": 0.25
   },
   "gridPriceOffsetPct": 0.8,
   "amaSlopeDeltaPercent": 0.015,
@@ -825,10 +825,10 @@ Main override knobs live in `profiles/market_adapter_settings.json`:
 | `gain` | Output amplitude |
 | `amaSlopePercentMode` | Slope override units: `perBar` for percent per bar, or `window`/unset for legacy cumulative percent over the lookback |
 | `amaSlope.lookbackBars` | AMA slope lookback; slope is averaged per bar over this window (default 16) |
-| `amaSlope.persistBars` | Slope-delta persistence gate: consecutive confirming bars required before the slope reset fires (default `MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS`, 3). `1` = legacy fire-on-first-crossing; `0` = disable. Negative/absent values fall through to the global flag |
+| `amaSlope.persistBars` | Slope-delta persistence gate: consecutive confirming bars required before the slope reset fires (default `MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS`, 4). `1` = legacy fire-on-first-crossing; `0` = disable. Negative/absent values fall through to the global flag |
 | `amaSlope.persistEnabled` | Per-bot tri-state override of the master switch: `false` disables the gate for this bot/market even when `AMA_SLOPE_PERSIST_ENABLED` is on, `true` forces it on, unset follows the global flag |
 | `amaSlope.neutralZonePct` | Dead band around flat average AMA slope |
-| `amaSlope.emaAlpha` | Recursive EMA alpha applied to the per-bar Huber AMA slope (default `0.2`; `1` = off, `2/101` ≈ 0.0198 = strongest). Adds `(1-alpha)/alpha` bars of lag, e.g. ~4 bars at the default. Unitless — not converted by `amaSlopePercentMode`. Also settable via `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` in general settings |
+| `amaSlope.emaAlpha` | Recursive EMA alpha applied to the per-bar Huber AMA slope (default `0.25`; `1` = off, `2/101` ≈ 0.0198 = strongest). Adds `(1-alpha)/alpha` bars of lag, e.g. ~3 bars at the default. Unitless — not converted by `amaSlopePercentMode`. Also settable via `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` in general settings |
 | `amaSlope.maxSlopePct` | Average AMA slope saturation |
 | `amaSlopeDeltaThresholdPercent` | Average AMA slope delta threshold for slope-based resets |
 | `minOutputThreshold` | Minimum trend output before directional shift applies |

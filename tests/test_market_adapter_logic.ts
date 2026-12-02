@@ -329,7 +329,11 @@ assert.strictEqual(resolveMaxAsymmetryFactorFromGeneralSettings({ MARKET_ADAPTER
 // advanced market_adapter_settings.json file); absent fields fall through.
 {
     const globals = {
-        amaSlope: { lookbackBars: 16, emaAlpha: 0.2, maxSlopePct: 0.1 },
+        amaSlope: {
+            lookbackBars: 16,
+            emaAlpha: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA,
+            maxSlopePct: 0.1,
+        },
         asymmetricBounds: { maxAsymmetryFactor: 0.33 },
     };
     const bot = {
@@ -345,7 +349,8 @@ assert.strictEqual(resolveMaxAsymmetryFactorFromGeneralSettings({ MARKET_ADAPTER
 
     const fallback = resolveBotCfg({ name: 'ama-slope-default-test' }, globals);
     assert.strictEqual(fallback.amaSlope.lookbackBars, 16, 'absent bot lookback should fall back');
-    assert.strictEqual(fallback.amaSlope.emaAlpha, 0.2, 'absent bot EMA should fall back');
+    assert.strictEqual(fallback.amaSlope.emaAlpha, MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA,
+        'absent bot EMA should fall back to the centralized default');
     assert.strictEqual(fallback.asymmetricBounds.maxAsymmetryFactor, 0.33, 'absent bot max asymmetry should fall back');
 }
 

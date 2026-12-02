@@ -348,9 +348,13 @@ function hysteresis(series: Num[], hiMult: number, loMult: number): Num[] {
 const candidates: Candidate[] = [
     { name: 'raw_huber', note: 'EMA off (alpha=1); baseline',
       apply: (_d, raw) => raw, synth: (x) => x.slice() },
-    { name: 'ema_020', note: 'CURRENT production EMA alpha=0.2',
-      apply: (d) => computeAmaSlopeEmaSeries(d.ama, d.erPeriod, d.lookbackBars, d.emaAlpha),
+    { name: 'ema_020', note: 'previous production EMA alpha=0.2',
+      apply: (d) => computeAmaSlopeEmaSeries(d.ama, d.erPeriod, d.lookbackBars, 0.2),
       synth: (x) => emaOfSeries(x, 0.2) },
+    { name: 'ema_025', note: 'CURRENT production EMA alpha from constant',
+      apply: (d) => computeAmaSlopeEmaSeries(d.ama, d.erPeriod, d.lookbackBars,
+          MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA),
+      synth: (x) => emaOfSeries(x, MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA) },
     { name: 'ema_050', note: 'lighter EMA alpha=0.5',
       apply: (d) => computeAmaSlopeEmaSeries(d.ama, d.erPeriod, d.lookbackBars, 0.5),
       synth: (x) => emaOfSeries(x, 0.5) },
@@ -552,13 +556,13 @@ function resetComparison(d: ChartData): ResetResult[] {
         alpha: number;
         estimator?: ((values: unknown, index: number, bars: unknown) => number | null) | null;
     }> = [
-        { label: 'current (huber + EMA0.2)', alpha: d.emaAlpha },
-        { label: 'taper0.9 + EMA0.2', alpha: d.emaAlpha,
+        { label: `applied EMA (alpha ${d.emaAlpha})`, alpha: d.emaAlpha },
+        { label: `taper0.9 + EMA(${d.emaAlpha})`, alpha: d.emaAlpha,
             estimator: (v, i, b) => ewHuberAt(v as unknown[], i, b, 0.9) },
-        { label: 'taper0.8 + EMA0.2', alpha: d.emaAlpha,
+        { label: `taper0.8 + EMA(${d.emaAlpha})`, alpha: d.emaAlpha,
             estimator: (v, i, b) => ewHuberAt(v as unknown[], i, b, 0.8) },
-        { label: 'huber df-scale + EMA0.2', alpha: d.emaAlpha, estimator: createHuberEstimator('df') },
-        { label: 'huber M-scale + EMA0.2', alpha: d.emaAlpha, estimator: createHuberEstimator('mscale') },
+        { label: `huber df-scale + EMA(${d.emaAlpha})`, alpha: d.emaAlpha, estimator: createHuberEstimator('df') },
+        { label: `huber M-scale + EMA(${d.emaAlpha})`, alpha: d.emaAlpha, estimator: createHuberEstimator('mscale') },
         { label: 'current estimator + EMA0.1', alpha: 0.1 },
     ];
     const liveBars = Math.max(1, d.ama.length - d.warmupBars);

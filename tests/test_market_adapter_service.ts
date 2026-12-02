@@ -5501,8 +5501,10 @@ async function testDynamicWeightChartParityMatchesLiveService() {
 
     // Non-default EMA alpha must reach the service, be published, and change
     // the slope the parity model computes (config layering is covered elsewhere).
-    assert.strictEqual(dw.amaSlope.emaAlpha, 0.2, 'default EMA alpha should be reported in the persisted payload');
-    assert.strictEqual(result.weights.meta.amaSlope.emaAlpha, 0.2, 'default EMA alpha should be reported in service metadata');
+    assert.strictEqual(dw.amaSlope.emaAlpha, MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA,
+        'default EMA alpha should be reported in the persisted payload');
+    assert.strictEqual(result.weights.meta.amaSlope.emaAlpha, MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA,
+        'default EMA alpha should be reported in service metadata');
     const emaCfg = { ...cfg, amaSlope: { ...cfg.amaSlope, emaAlpha: 0.05 } };
     const emaInputs = buildDynamicWeightParityInputs(candles, emaCfg, botAma);
     assert.strictEqual(emaInputs.emaAlpha, 0.05, 'parity model should honour a non-default EMA alpha');
