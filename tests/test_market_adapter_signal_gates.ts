@@ -399,7 +399,7 @@ function testDynamicWeightChartWiresEmaThroughCopyPasteReset() {
     }, 'Dynamic Weight Test');
     assert.ok(
         html.includes('amaSlopeEmaAlpha:  currentAmaSlopeEmaAlpha,'),
-        'copy should serialize the applied EMA alpha at full precision (2/101 must not round to 0.020)'
+        'copy should serialize the applied EMA alpha at full precision (the log-scale minimum must not round at 3 decimals)'
     );
     assert.ok(
         html.includes('if (p.amaSlopeEmaAlpha != null)'),

@@ -265,8 +265,8 @@ Optional per-bot overrides stored in this bot's `bots.json` entry. Leaving a fie
 
 | Parameter | Type | Description |
 | :--- | :--- | :--- |
-| **`amaSlope.lookbackBars`** | number | `lb` — Huber slope window, `8`–`100` bars (default `16`) |
-| **`amaSlope.emaAlpha`** | number | `ema` — recursive EMA on the slope, `2/101`–`1`; `1` = off (default `0.25`) |
+| **`amaSlope.lookbackBars`** | number | `lb` — Huber slope window, `8`–`48` bars (default `16`) |
+| **`amaSlope.emaAlpha`** | number | `ema` — recursive EMA on the slope, `2/49`–`1`; `1` = off (default `0.25`) |
 | **`amaSlope.maxSlopePct`** | number | `maxS%` — per-bar slope that saturates the offset; minimum `0.05`, no upper cap (default `0.1`) |
 | **`asymmetricBounds.maxAsymmetryFactor`** | number | `maxAsym` — grid range tilt, `0`–`0.65`; values above the ceiling are capped with a warning (default `0.33`) |
 
@@ -321,8 +321,8 @@ Grouped exactly as `dexbot bot` → `6) General settings` shows them:
 
 | Setting | Default | Description |
 | :--- | :--- | :--- |
-| AMA-Slope Lookback Bars | `16` | `lb` — slope window, `8`–`100` bars (same range as the dynamic-weight research chart) |
-| AMA-Slope EMA alpha | `0.25` | `ema` — `2/101`–`1`; `1` disables smoothing |
+| AMA-Slope Lookback Bars | `16` | `lb` — slope window, `8`–`48` bars (same range as the dynamic-weight research chart) |
+| AMA-Slope EMA alpha | `0.25` | `ema` — `2/49`–`1`; `1` disables smoothing |
 | AMA Max Slope %/bar | `0.1` | `maxS%` — minimum `0.05`, no upper cap |
 | Max Asymmetry Factor | `0.33` | `maxAsym` — grid range tilt; hard ceiling `0.65`, above which input is capped with a warning |
 

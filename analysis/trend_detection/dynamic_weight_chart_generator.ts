@@ -136,9 +136,10 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
     const REGI_MIN = 0,       REGI_MAX = 2;
     // AMA slope EMA: range and default come from MARKET_ADAPTER so the chart
     // and the live adapter always start from the same value. Left = off (1),
-    // right = the 100-bar variance-equivalent alpha 2/(100+1).
+    // right = the variance-equivalent alpha 2/(N+1) at the lb slider's ceiling.
     const EMA_MIN = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN;
     const EMA_MAX = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MAX;
+    const EMA_EQ_BARS = Math.round(2 / EMA_MIN - 1);
     const SLIDER_RANGES = {
         alpha:                  [0, 1],
         dispWeight:             [0, 1],
@@ -210,7 +211,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
     const regimeInitSlider = Math.round(defaultRegimeSensitivity * 100);
 
     // Log mapping for the EMA alpha slider; low values (heavy smoothing) get
-    // more resolution. Left = 1.00 (off), right = 100-bar equivalent alpha.
+    // more resolution. Left = 1.00 (off), right = the lb ceiling's equivalent alpha.
     const EMA_LOG_MIN_N = Math.log(EMA_MIN);
     const EMA_LOG_MAX_N = Math.log(EMA_MAX);
     const clampedEma = Math.min(Math.max(
@@ -450,7 +451,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
                 <div class="group-sep"></div>
                 <div class="ctrl nz"><label for="nz-slider">nz%</label><input type="range" id="nz-slider" min="0" max="100" value="${Math.round(defaultNeutralZone * 100)}" title="Neutral Zone %"><span class="val" id="nz-value">${defaultNeutralZone.toFixed(2)}</span></div>
                 <div class="ctrl lb"><label for="lb-slider">lb</label><input type="range" id="lb-slider" min="0" max="1000" value="${lbInitSlider}" title="Lookback Bars (${LB_MIN}-${LB_MAX})"><span class="val" id="lb-value">${lookbackBars}</span></div>
-                <div class="ctrl sema"><label for="ema-slider">ema</label><input type="range" id="ema-slider" min="0" max="1000" value="${emaInitSlider}" title="Stateful AMA slope EMA alpha (log scale): left = 1.00 off, right = ${EMA_MIN.toFixed(3)} = 100-bar equivalent (alpha = 2/(N+1)). Applied to both the plotted slope and the AMA offset channel."><span class="val" id="ema-value">${clampedEma >= EMA_MAX - 1e-9 ? 'off' : clampedEma.toFixed(3)}</span></div>
+                <div class="ctrl sema"><label for="ema-slider">ema</label><input type="range" id="ema-slider" min="0" max="1000" value="${emaInitSlider}" title="Stateful AMA slope EMA alpha (log scale): left = 1.00 off, right = ${EMA_MIN.toFixed(3)} = ${EMA_EQ_BARS}-bar equivalent (alpha = 2/(N+1)). Applied to both the plotted slope and the AMA offset channel."><span class="val" id="ema-value">${clampedEma >= EMA_MAX - 1e-9 ? 'off' : clampedEma.toFixed(3)}</span></div>
                 <div class="ctrl ms-ama"><label for="ama-ms-slider">amaS%</label><input type="range" id="ama-ms-slider" min="0" max="1000" value="${amaMsInitSlider}" title="AMA Max Slope % per bar (${AMA_MS_MIN}-${AMA_MS_MAX})"><span class="val" id="ama-ms-value">${defaultAmaMaxSlopePct.toFixed(4)}</span></div>
                 <div class="ctrl clip"><label for="clip-slider">clip%</label><input type="range" id="clip-slider" min="0" max="${CLIP_PCT_MAX}" value="${Math.min(defaultClipPct, CLIP_PCT_MAX)}" title="Outlier Clip %"><span class="val" id="clip-value">${Math.min(defaultClipPct, CLIP_PCT_MAX)}%</span></div>
 
@@ -1486,7 +1487,7 @@ function applyParams(p, btn) {
                     kalmanSmoothSpanPct: currentKalmanSmoothSpanPct,
                     signalConfirmBars: currentSignalConfirmBars,
                     clipPct:           currentClipPct,
-                    // Keep full precision: 2/101 rounds to 0.020 at 3 decimals.
+                    // Keep full precision: the log-scale minimum rounds at 3 decimals.
                     amaSlopeEmaAlpha:  currentAmaSlopeEmaAlpha,
                     neutralZonePct:    +currentNz.toFixed(3),
                     regimeSensitivity: +currentRegimeSensitivity.toFixed(2),

@@ -283,7 +283,7 @@ for pool/pair charts, which carry no grid-sim data), and both average with the
 chart's selected slope model (see Notes). The replay uses the
 canonical `simulateGridResetSeries()` from
 `analysis/tradingview/grid_reset_sim.ts`, embedded verbatim via
-`embedFunctionSources` — not a hand copy of the adapter logic. The page now also resolves the EMA alpha through the same config chain, clamped to the centralized `[2/101, 1]` range the live service uses, and feeds the **canonical `computeAmaSlopeEmaSeries`** into both the replay and the `Scale` band, so the plotted resets and tilt match the slope the live adapter publishes (the clip threshold remains on raw Huber by design).
+`embedFunctionSources` — not a hand copy of the adapter logic. The page now also resolves the EMA alpha through the same config chain, clamped to the centralized `[2/49, 1]` range the live service uses, and feeds the **canonical `computeAmaSlopeEmaSeries`** into both the replay and the `Scale` band, so the plotted resets and tilt match the slope the live adapter publishes (the clip threshold remains on raw Huber by design).
 
 ## Notes
 

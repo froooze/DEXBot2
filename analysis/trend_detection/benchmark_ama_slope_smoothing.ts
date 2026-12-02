@@ -361,9 +361,10 @@ const candidates: Candidate[] = [
     { name: 'ema_010', note: 'heavier EMA alpha=0.1',
       apply: (d) => computeAmaSlopeEmaSeries(d.ama, d.erPeriod, d.lookbackBars, 0.1),
       synth: (x) => emaOfSeries(x, 0.1) },
-    { name: 'ema_002', note: 'heaviest allowed EMA alpha=2/101',
-      apply: (d) => computeAmaSlopeEmaSeries(d.ama, d.erPeriod, d.lookbackBars, 2 / 101),
-      synth: (x) => emaOfSeries(x, 2 / 101) },
+    { name: 'ema_min', note: `heaviest allowed EMA alpha from constant (${MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN.toFixed(4)})`,
+      apply: (d) => computeAmaSlopeEmaSeries(d.ama, d.erPeriod, d.lookbackBars,
+          MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN),
+      synth: (x) => emaOfSeries(x, MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN) },
     { name: 'ema2_020', note: 'two cascaded EMA(0.2) stages',
       apply: (_d, raw) => emaOfSeries(emaOfSeries(raw, 0.2), 0.2),
       synth: (x) => emaOfSeries(emaOfSeries(x, 0.2), 0.2) },
@@ -484,8 +485,9 @@ function metrics(series: Num[], raw: Num[], truth: Num[], truthHalf: number): Me
     const wobble = deltaCount > 0 ? sumAbsDelta / deltaCount : 0;
     const roughness = secondCount > 0 ? secondSq / secondCount : 0;
     const meanSlope = finite > 0 ? sumSigned / finite : 0;
-    // Wide enough that the heaviest allowed EMA (alpha=2/101, ~49-bar group
-    // delay) does not hit the search cap and report a censored lag.
+    // Wide enough that the heaviest allowed EMA (alpha at the centralized
+    // minimum, ~24-bar group delay) does not hit the search cap and report a
+    // censored lag.
     const maxLag = Math.max(1, truthHalf * 4);
     const xc = crossCorrelationLag(series, truth, maxLag);
 
