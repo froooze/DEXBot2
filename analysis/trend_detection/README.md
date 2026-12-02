@@ -40,6 +40,15 @@ This folder contains the chart generators and re-export shims used by the analys
   Run `--help` for the full option list (AMA preset/overrides, reset thresholds,
   confirmation gate, whipsaw definition, `--scale-mode`, JSON output path).
 
+  `--slope-ema-alpha <a>` (alias `--ema-alpha`) pins the EMA applied to the
+  per-bar Huber slope in the reset replay. Default is the centralized
+  `DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` (0.25); `1` disables smoothing (raw
+  Huber), and values are clamped to `[2/49, 1]` exactly as in live config and
+  `backtest_bot_fitting`. The applied value is printed in the run header and
+  stored in the JSON `meta`, so two sweeps with different alphas are comparable.
+  This backtest previously always replayed α=1 (the `simulateGridResetSeries`
+  default) regardless of the production setting.
+
   `--scale-mode none|df|mscale` swaps the Huber robust-scale estimate (production
   is `none`); see `huber_scale_variants.ts` and `docs/AMA_SLOPE_WINDOW.md` for
   why the plug-in scale is kept.
@@ -51,7 +60,7 @@ This folder contains the chart generators and re-export shims used by the analys
 - `benchmark_ama_slope_smoothing.ts` — compares candidate smoothers for the
   per-bar Huber slope on the AMA data embedded in `dw_pool_*` research charts
   (no candle download needed). Every candidate sees the same canonical Huber
-  slope; only the smoothing stage differs: current EMA (α=0.2), other EMA
+  slope; only the smoothing stage differs: current EMA (α=0.25), other EMA
   alphas, double EMA, trailing median, KAMA on the slope, KAMA stacked on the
   EMA, an exponential taper inside the Huber IRLS fit, a scalar Kalman filter
   and a trend hysteresis latch. Reports **lag** (parabolic-interpolated

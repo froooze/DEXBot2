@@ -34,7 +34,8 @@
  *
  * Usage:
  *   node dist/analysis/trend_detection/backtest_ama_slope_huber.js \
- *     --data market_adapter/data/lp/<market-pair> [--lookback 8:28:2]
+ *     --data market_adapter/data/lp/<market-pair> [--lookback 8:28:2] \
+ *     [--slope-ema-alpha 0.25]   # 1 = raw Huber (EMA off)
  */
 
 import fs from 'node:fs';
@@ -44,6 +45,7 @@ import { calculateAMA, getAmaWarmupBars } from '../../market_adapter/core/strate
 import { computeAmaSlopeClipThreshold } from '../../market_adapter/core/strategies/dynamic_weight_series.js';
 import { createHuberEstimator, type HuberScaleMode, type HuberEstimator } from './huber_scale_variants.js';
 import { simulateGridResetSeries, GRID_RESET_BOOTSTRAP } from '../tradingview/grid_reset_sim.js';
+import { normalizeAmaSlopeEmaAlpha } from '../../market_adapter/core/config_normalizers.js';
 import { range, median, percentile, fmtNum as fmt, loadCandleSeries } from '../math_utils.js';
 import { parseListOrRange } from '../bot_fitting/shared_utils.js';
 import { printHelpHeader, helpRow } from '../analyze_args.js';
@@ -89,6 +91,7 @@ function parseArgs() {
         slopeThresholdFactor: MA.AMA_SLOPE_DELTA_THRESHOLD_PERCENT,
         slopeEnabled: true,
         slopePersistBars: MA.AMA_SLOPE_PERSIST_BARS,
+        slopeEmaAlpha: MA.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA,
         confirmFraction: 0.25,
         whipsawBars: 3,
         scaleMode: 'none' as HuberScaleMode,
@@ -113,6 +116,8 @@ function parseArgs() {
             case '--price-threshold': out.priceThresholdPct = Number(val); i++; break;
             case '--slope-threshold-factor': out.slopeThresholdFactor = Number(val); i++; break;
             case '--slope-persist': out.slopePersistBars = Math.max(1, Math.round(Number(val))); i++; break;
+            case '--slope-ema-alpha':
+            case '--ema-alpha': out.slopeEmaAlpha = Number(val); i++; break;
             case '--confirm': out.confirmFraction = Number(val); i++; break;
             case '--scale-mode':
                 if (val !== 'none' && val !== 'df' && val !== 'mscale') throw new Error(`--scale-mode must be none|df|mscale (got '${val}')`);
@@ -125,6 +130,10 @@ function parseArgs() {
     }
 
     if (!out.dataPath) throw new Error('--data <path-to-lp-candles.json|dir> is required');
+    // Same clamp/normalization as live config and the bot-fitting backtest, so
+    // an invalid alpha falls back to the centralized default instead of silently
+    // replaying a different smoother than the bot would use.
+    out.slopeEmaAlpha = normalizeAmaSlopeEmaAlpha(out.slopeEmaAlpha);
     if (!Array.isArray(out.lookbacks) || out.lookbacks.length === 0 || out.lookbacks.some((v) => !Number.isFinite(v) || v < 2)) {
         throw new Error('--lookback must resolve to a non-empty list of bars >= 2');
     }
@@ -142,6 +151,7 @@ function printHelp() {
     console.log(helpRow('--price-threshold <pct>', `Drift reset threshold (default: ${MA.AMA_DELTA_THRESHOLD_PERCENT})`, 29));
     console.log(helpRow('--slope-threshold-factor <n>', `% of max slope for the slope reset (default: ${MA.AMA_SLOPE_DELTA_THRESHOLD_PERCENT})`, 29));
     console.log(helpRow('--slope-persist <bars>', `Bars the slope delta must persist before resetting (default: ${MA.AMA_SLOPE_PERSIST_BARS})`, 29));
+    console.log(helpRow('--slope-ema-alpha <a>', `EMA on the Huber slope; 1 = off (default: ${MA.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA}, range ${MA.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN.toFixed(3)}..1)`, 29));
     console.log(helpRow('--no-slope', 'Disable the slope-delta reset (drift only)', 29));
     console.log(helpRow('--confirm <frac>', 'Slope confirmation size as a fraction of max slope (default: 0.25)', 29));
     console.log(helpRow('--scale-mode <mode>', 'Huber scale estimate: none (production) | df | mscale (default: none)', 29));
@@ -258,6 +268,7 @@ function analyzeLookback(
         maxSlopeOffset,
         clipPercentile: 0,
         slopePersistBars: cfg.slopePersistBars,
+        emaAlpha: cfg.slopeEmaAlpha,
         slopeEstimator: estimator,
     });
 
@@ -485,7 +496,7 @@ function run() {
     console.log(`  AMA:        ${amaDef.name} (er=${amaDef.er}, fast=${amaDef.fast}, slow=${amaDef.slow}), warmup ${warmupBars} bars`);
     console.log(`  Lookbacks:  ${cfg.lookbacks.join(', ')} bars (${cfg.lookbacks.length} windows)`);
     console.log(`  Resets:     drift >= ${cfg.priceThresholdPct}% | slope delta >= ${fmt((cfg.slopeThresholdFactor / 100) * MA.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT, 4)}%/bar` +
-        ` (${cfg.slopeThresholdFactor}% of max ${MA.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT})${cfg.slopeEnabled ? '' : ' [OFF]'} | persist K=${cfg.slopePersistBars}`);
+        ` (${cfg.slopeThresholdFactor}% of max ${MA.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT})${cfg.slopeEnabled ? '' : ' [OFF]'} | persist K=${cfg.slopePersistBars} | ema a=${cfg.slopeEmaAlpha}${cfg.slopeEmaAlpha === 1 ? ' (off)' : ''}`);
     console.log(`  Reference:  centred Huber slope, half-window ${truthHalf} bars`);
     console.log(`  Huber:      scale mode = ${cfg.scaleMode}`);
     console.log(`  Confirm:    |slope| >= ${cfg.confirmFraction} x each window's mean |slope| (per-window gate)`);
@@ -589,6 +600,7 @@ function run() {
             warmupBars,
             lookbacks: cfg.lookbacks,
             slopePersistBars: cfg.slopePersistBars,
+            slopeEmaAlpha: cfg.slopeEmaAlpha,
             huberScaleMode: cfg.scaleMode,
             resetConfig: {
                 priceDeltaThresholdPercent: cfg.priceThresholdPct,
