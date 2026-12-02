@@ -267,6 +267,7 @@ Optional per-bot overrides stored in this bot's `bots.json` entry. Leaving a fie
 | :--- | :--- | :--- |
 | **`amaSlope.lookbackBars`** | number | `lb` — Huber slope window, `8`–`48` bars (default `16`) |
 | **`amaSlope.emaAlpha`** | number | `ema` — recursive EMA on the slope, `2/49`–`1`; `1` = off (default `0.25`) |
+| **`amaSlope.persistBars`** | number | `persist` — consecutive confirming bars before a slope-triggered reset, `0`–`10`; `0`/`1` = no persistence (default `4`). The price/Drift trigger is not gated |
 | **`amaSlope.maxSlopePct`** | number | `maxS%` — per-bar slope that saturates the offset; minimum `0.05`, no upper cap (default `0.1`) |
 | **`asymmetricBounds.maxAsymmetryFactor`** | number | `maxAsym` — grid range tilt, `0`–`0.65`; values above the ceiling are capped with a warning (default `0.33`) |
 

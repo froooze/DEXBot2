@@ -1174,7 +1174,7 @@ interface BotDraft extends UnknownRecord {
     startPrice?: number | string;
     targetSpreadPercent?: number;
     /** Optional per-bot AMA-Slope signal settings; absent = global/default. */
-    amaSlope?: { lookbackBars?: number; emaAlpha?: number; maxSlopePct?: number };
+    amaSlope?: { lookbackBars?: number; emaAlpha?: number; maxSlopePct?: number; persistBars?: number };
     /** Per-bot grid range asymmetry; absent = global/default. */
     asymmetricBounds?: { maxAsymmetryFactor?: number; [key: string]: unknown };
     weightDistribution: { sell: number; buy: number };
@@ -1415,7 +1415,7 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
                  const val = dim ? COLORS.gray : COLORS.orange;
                  const r = dim ? '' : COLORS.reset;
                  // (no boolean repeated here — see 6) Adapter)
-                 console.log(`${sec}7) AMA-Slope:${r} ${val}lb:${r} ${data.amaSlope?.lookbackBars ?? globalAma.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS}, ${val}ema:${r} ${data.amaSlope?.emaAlpha ?? globalAma.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA}, ${val}maxS%:${r} ${data.amaSlope?.maxSlopePct ?? globalAma.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT}, ${val}maxAsym:${r} ${data.asymmetricBounds?.maxAsymmetryFactor ?? globalAma.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR}`);
+                 console.log(`${sec}7) AMA-Slope:${r} ${val}lb:${r} ${data.amaSlope?.lookbackBars ?? globalAma.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS}, ${val}ema:${r} ${data.amaSlope?.emaAlpha ?? globalAma.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA}, ${val}persist:${r} ${data.amaSlope?.persistBars ?? globalAma.AMA_SLOPE_PERSIST_BARS}, ${val}maxS%:${r} ${data.amaSlope?.maxSlopePct ?? globalAma.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT}, ${val}maxAsym:${r} ${data.asymmetricBounds?.maxAsymmetryFactor ?? globalAma.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR}`);
              }
              console.log('--------------------------------------------------');
              console.log(`${COLORS.greenBold}S) Save & Exit${COLORS.reset}`);
@@ -1572,6 +1572,8 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
                 // Per-bot AMA-Slope signal shape. Saved into this bot's entry
                 // in profiles/bots.json and applied last by the runtime, so it
                 // overrides both general settings and market_adapter_settings.
+                // `persistBars` is the slope-delta gate K; the global constant
+                // stays its default and General Settings has no second K knob.
                 const botAma = data.amaSlope || {};
                 const lb = await askIntegerInRange(
                     'AMA-Slope Lookback Bars',
@@ -1587,6 +1589,13 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
                     MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MAX
                 );
                 if (ema === '\x1b') break;
+                const k = await askIntegerInRange(
+                    'AMA-Slope persist bars (0/1 = no persistence)',
+                    botAma.persistBars ?? Number(globalAma.AMA_SLOPE_PERSIST_BARS),
+                    MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS_MIN,
+                    MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS_MAX
+                );
+                if (k === '\x1b') break;
                 const mp = await askNumberWithBounds(
                     'AMA Max Slope %/bar (minimum only)',
                     botAma.maxSlopePct ?? Number(globalAma.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT),
@@ -1602,8 +1611,8 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
                 );
                 if (asym === '\x1b') break;
                 if (typeof lb !== 'number' || typeof ema !== 'number'
-                    || typeof mp !== 'number' || typeof asym !== 'number') break;
-                data.amaSlope = { ...botAma, lookbackBars: lb, emaAlpha: ema, maxSlopePct: mp };
+                    || typeof k !== 'number' || typeof mp !== 'number' || typeof asym !== 'number') break;
+                data.amaSlope = { ...botAma, lookbackBars: lb, emaAlpha: ema, maxSlopePct: mp, persistBars: k };
                 data.asymmetricBounds = { ...(data.asymmetricBounds || {}), maxAsymmetryFactor: asym };
                 showMenu = true;
                 break;

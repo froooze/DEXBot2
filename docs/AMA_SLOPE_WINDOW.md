@@ -98,7 +98,10 @@ Override per deployment in `dexbot bot` → General Settings → `7) AMA-Slope`
 (key `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` in
 `profiles/general.settings.json`), per market/bot via `amaSlope.emaAlpha` in
 `profiles/market_adapter_settings.json`, or per bot in that bot's `bots.json`
-entry (editor section `7`), which wins over the earlier layers.
+entry (editor section `7`), which wins over the earlier layers. The slope gate
+length follows the same layering: `amaSlope.persistBars` in that bot's editor
+section `7` (`persist`, `0`–`10`, default from `AMA_SLOPE_PERSIST_BARS`), with `0`/`1`
+restoring fire-on-first-crossing; the global constant remains the only default.
 
 The clip threshold is intentionally still derived from the raw slope history,
 so adding EMA does not create a clip-feedback loop. Because the reset baseline

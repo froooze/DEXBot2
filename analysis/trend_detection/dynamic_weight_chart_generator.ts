@@ -114,9 +114,9 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
     const GAIN_MIN = 0.5,     GAIN_MAX = 2.0;
     const AMA_MS_MIN = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN;
     // The editor checks only a minimum for amaS% (no upper cap), so the
-    // research slider's 0.12 bound is a floor, not a clamp: widen the axis to
+    // research slider's 0.2 bound is a floor, not a clamp: widen the axis to
     // any configured value instead of silently replaying a smaller slope.
-    const AMA_MS_MAX_FLOOR = 0.12;
+    const AMA_MS_MAX_FLOOR = 0.2;
     const configuredAmaMs = Number(
         data.amaMaxSlopePct ?? amaWeightConfig.amaMaxSlopePct ?? ma.amaMaxSlopePct
         ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT

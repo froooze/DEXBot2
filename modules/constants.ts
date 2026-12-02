@@ -1569,6 +1569,15 @@ let MARKET_ADAPTER = {
     // and lower churn with the slope signal itself unchanged.
     AMA_SLOPE_PERSIST_BARS: 4,
 
+    // AMA_SLOPE_PERSIST_BARS_MIN/MAX: bounds for the per-bot `persist` prompt
+    // in `dexbot bot` → 7) AMA-Slope. 0 disables the gate and 1 is the same
+    // effective behavior (legacy fire-on-first-crossing); >= 2 is the
+    // confirmation length. Cap at 10 — beyond that a 1h pool waits well over
+    // half a day to commit a reversal, and K=5 already scored worse on LP
+    // than K=4. The prompt itself checks integer and range.
+    AMA_SLOPE_PERSIST_BARS_MIN: 0,
+    AMA_SLOPE_PERSIST_BARS_MAX: 10,
+
     // DYNAMIC_WEIGHT_ALPHA: Blend between AMA trend and Kalman trend.
     // 0 = pure Kalman, 1 = pure AMA.
     // Higher values trust AMA more, lower values trust Kalman more.
