@@ -1918,6 +1918,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             // the Range tilt reads through resolveSlopeLookbackBars(), so both
             // consumers sample the identical window.
             const asOverride = amaSlopeOverride();
+            const gridSimSlopeFactorPct = Number(gridSimCfg.slopeDeltaThresholdFactorPct);
             const cfg = Object.assign({}, gridSimCfg, {
                 warmupBars: warmupBars,
                 // Same averaging model AND EMA alpha as the band above, so the
@@ -1930,6 +1931,9 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                     lookbackBars: asOverride.lookbackBars,
                     slopePersistBars: asOverride.slopePersistBars,
                     maxSlopePct: asOverride.maxSlopePct,
+                    ...(Number.isFinite(gridSimSlopeFactorPct) && gridSimSlopeFactorPct > 0
+                        ? { slopeDeltaThresholdPercent: (gridSimSlopeFactorPct / 100) * asOverride.maxSlopePct }
+                        : {}),
                 } : {}),
             });
             return simulateGridResetSeries(baseAma, cfg);
@@ -2013,21 +2017,30 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             const asOverride = amaSlopeOverride();
             const maxSlope = asOverride ? asOverride.maxSlopePct
                 : (Number(slopeCfg.maxSlopePct) > 0 ? Number(slopeCfg.maxSlopePct) : ${MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT});
-            const neutral = Number(slopeCfg.neutralZonePct) >= 0 ? Number(slopeCfg.neutralZonePct) : 0;
-            const maxSlopeOffset = Number(slopeCfg.maxSlopeOffset) > 0 ? Number(slopeCfg.maxSlopeOffset) : ${MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP};
+            const neutral = Number.isFinite(Number(gridSimCfg?.neutralZonePct))
+                ? Number(gridSimCfg.neutralZonePct)
+                : (Number(slopeCfg.neutralZonePct) >= 0 ? Number(slopeCfg.neutralZonePct) : 0);
+            const maxSlopeOffset = gridSimPositiveNumber(
+                gridSimCfg?.maxSlopeOffset,
+                Number(slopeCfg.maxSlopeOffset) > 0 ? Number(slopeCfg.maxSlopeOffset) : ${MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP}
+            );
             const maxAsym = asOverride ? asOverride.maxAsymmetryFactor
                 : gridCfg && Number(gridCfg.maxAsymmetryFactor) > 0
                     ? Number(gridCfg.maxAsymmetryFactor)
-                    : (Number(slopeCfg.maxAsymmetryFactor) > 0 ? Number(slopeCfg.maxAsymmetryFactor) : ${MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR});
+                    : (Number(gridSimCfg?.maxAsymmetryFactor) > 0
+                        ? Number(gridSimCfg.maxAsymmetryFactor)
+                        : (Number(slopeCfg.maxAsymmetryFactor) > 0 ? Number(slopeCfg.maxAsymmetryFactor) : ${MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR}));
             const inc = gridCfg && Number(gridCfg.incrementPercent) > 0 ? Number(gridCfg.incrementPercent) : null;
-            const minSlots = Math.floor(Number(gridCfg && gridCfg.minScaleSlots) > 0 ? Number(gridCfg.minScaleSlots) : (Number(slopeCfg.minScaleSlots) || 0));
+            const minSlots = Math.floor(Number(gridCfg && gridCfg.minScaleSlots) > 0 ? Number(gridCfg.minScaleSlots) : (Number(gridSimCfg?.minScaleSlots) > 0 ? Number(gridSimCfg.minScaleSlots) : (Number(slopeCfg.minScaleSlots) || 0)));
             // User x-range span (slider ${RANGE_SPAN_MIN}x–${RANGE_SPAN_MAX}x, default ${RANGE_SPAN_DEFAULT}x): the only
             // width input — symmetric base min = center/span, max = center*span.
             const span = Math.min(${RANGE_SPAN_MAX}, Math.max(${RANGE_SPAN_MIN}, Number(currentRangeSpan) > 0 ? Number(currentRangeSpan) : ${RANGE_SPAN_DEFAULT}));
             // Canonical grid pipeline (ama_slope_model): adaptive percentile
             // clip over the AMA history, then offset + trend — the same numbers
             // the live grid build feeds into applyAsymmetricBounds.
-            const clipPct = Number(slopeCfg.clipPercentile) >= 0 ? Number(slopeCfg.clipPercentile) : 10;
+            const clipPct = Number.isFinite(Number(gridSimCfg?.clipPercentile))
+                ? Number(gridSimCfg.clipPercentile)
+                : (Number(slopeCfg.clipPercentile) >= 0 ? Number(slopeCfg.clipPercentile) : 10);
             const clipEr = resolveSlopeErPeriod();
             const clipThreshold = computeAmaSlopeClipThreshold(baseAma, clipEr, lookback, clipPct);
             const slopeScaling = !!currentRangeScaleEnabled;
@@ -2049,8 +2062,11 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             const bandPersistBars = Math.max(1, Math.round(asOverride.slopePersistBars));
             const gridSimSlopeDeltaThr = Number(gridSimCfg && gridSimCfg.slopeDeltaThresholdPercent);
             const gridSimSlopeArmed = !!(gridSimCfg && gridSimCfg.slopeEnabled === true && Number.isFinite(gridSimSlopeDeltaThr) && gridSimSlopeDeltaThr > 0);
+            const gridSimSlopeFactor = Number(gridSimCfg && gridSimCfg.slopeDeltaThresholdFactorPct);
             const bandSlopeDeltaThr = gridSimSlopeArmed
-                ? gridSimSlopeDeltaThr
+                ? (Number.isFinite(gridSimSlopeFactor) && gridSimSlopeFactor > 0
+                    ? (gridSimSlopeFactor / 100) * maxSlope
+                    : gridSimSlopeDeltaThr)
                 : (!gridSimCfg ? (${MARKET_ADAPTER.AMA_SLOPE_DELTA_THRESHOLD_PERCENT} / 100) * maxSlope : NaN);
             const bandPersistGate = bandPersistBars > 1 && Number.isFinite(bandSlopeDeltaThr) && bandSlopeDeltaThr > 0;
             const bandPersistSeries = (Array.isArray(persistedSlopeSeries) && persistedSlopeSeries.length === n)
@@ -4186,7 +4202,11 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             const asOverride = amaSlopeOverride();
             const st = currentSimStats;
             const priceThr = gridSimCfg.priceDeltaThresholdPercent;
-            const slopeThr = gridSimCfg.slopeDeltaThresholdPercent;
+            const gridSimSlopeFactorPct = Number(gridSimCfg.slopeDeltaThresholdFactorPct);
+            const baseSlopeThr = gridSimCfg.slopeDeltaThresholdPercent;
+            const slopeThr = (asOverride && Number.isFinite(gridSimSlopeFactorPct) && gridSimSlopeFactorPct > 0)
+                ? (gridSimSlopeFactorPct / 100) * asOverride.maxSlopePct
+                : baseSlopeThr;
             panel.style.display = 'block';
             let html = '<div style="color:#c084fc">sim grid resets: ' + st.resets + ' <span style="color:#f59e0b">\u03941 ' + st.priceResets + '</span> <span style="color:#22d3ee">\u0394s ' + st.slopeResets + '</span></div>';
             html += '<div style="color:#e8eef5">AMA \u0394 ' + (Number.isFinite(priceThr) ? Number(priceThr).toFixed(2) + '%' : '-') + ' <span style="color:#8b949e">(' + fmtSimSource(gridSimCfg.priceSource) + ')</span></div>';

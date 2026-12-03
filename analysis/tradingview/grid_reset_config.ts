@@ -155,6 +155,12 @@ function resolveGridResetSimConfig({ botKey, bot, ama, overrides }: {
         ],
         opts.slopeDeltaThresholdPercent,
     );
+    const slopeExplicitPerBar = Number.isFinite(Number(botCfg?.amaSlopeDeltaThresholdPercent))
+        && Number(botCfg.amaSlopeDeltaThresholdPercent) > 0;
+    const rawSlopeFactor = Number((botCfg?.amaSlope as Record<string, unknown> | undefined)?.deltaThresholdPct);
+    const slopeDeltaThresholdFactorPct = slopeExplicitPerBar
+        ? null
+        : (Number.isFinite(rawSlopeFactor) && rawSlopeFactor > 0 ? rawSlopeFactor : null);
     if (!(Number.isFinite(slopeDeltaThresholdPercent) && slopeDeltaThresholdPercent > 0)) {
         notes.push('No positive AMA-Slope Δ threshold resolved (factor/maxSlopePct missing); slope resets are disabled.');
     }
@@ -240,6 +246,7 @@ function resolveGridResetSimConfig({ botKey, bot, ama, overrides }: {
         priceDeltaThresholdPercent,
         priceSource,
         slopeDeltaThresholdPercent,
+        slopeDeltaThresholdFactorPct,
         slopeSource,
         slopeEnabled,
         dynamicWeightEnabled,
@@ -287,6 +294,7 @@ function toGridSimPayload(cfg: Record<string, unknown> | null) {
         priceDeltaThresholdPercent: Number.isFinite(cfg.priceDeltaThresholdPercent) ? cfg.priceDeltaThresholdPercent : null,
         priceSource: cfg.priceSource ?? SOURCE_CONSTANTS,
         slopeDeltaThresholdPercent: Number.isFinite(cfg.slopeDeltaThresholdPercent) ? cfg.slopeDeltaThresholdPercent : null,
+        slopeDeltaThresholdFactorPct: Number.isFinite(cfg.slopeDeltaThresholdFactorPct) ? cfg.slopeDeltaThresholdFactorPct : null,
         slopeSource: cfg.slopeSource ?? SOURCE_CONSTANTS,
         slopeEnabled: cfg.slopeEnabled === true,
         dynamicWeightEnabled: cfg.dynamicWeightEnabled === true,

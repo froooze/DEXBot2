@@ -30,6 +30,7 @@ const gridSim = {
     enabled: true,
     priceDeltaThresholdPercent: 1,
     slopeDeltaThresholdPercent: 0.008,
+    slopeDeltaThresholdFactorPct: 10,
     slopeEnabled: true,
     lookbackBars: 12,
     emaAlpha: 0.1,
@@ -172,6 +173,18 @@ check('range band always uses sim accepted slope so AMA-price 1% rule re-seeds t
         'comment should document AMA-price re-seed + slope persistence overlay');
     assert.ok(html.includes('1% AMA-price reset steps are the standard'),
         'range band should center on replay accepted center to reflect 1% price steps');
+});
+
+check('slope delta threshold follows 8%-of-max factor from config/constants', () => {
+    const html = render();
+    assert.ok(html.includes('const gridSimSlopeFactor = Number(gridSimCfg && gridSimCfg.slopeDeltaThresholdFactorPct);'),
+        'band should read the slope threshold factor from gridSim config');
+    assert.ok(html.includes('(gridSimSlopeFactor / 100) * maxSlope'),
+        'armed band threshold should be recomputed as factor% of maxS knob');
+    assert.ok(html.includes('slopeDeltaThresholdPercent: (gridSimSlopeFactorPct / 100) * asOverride.maxSlopePct'),
+        'grid sim replay should recompute threshold when maxS knob changes');
+    assert.ok(html.includes('const slopeThr = (asOverride && Number.isFinite(gridSimSlopeFactorPct) && gridSimSlopeFactorPct > 0)'),
+        'panel should display the effective knob-adjusted slope threshold');
 });
 
 console.log(`AMA-Slope row tests: ${passed} passed, ${failed} failed`);
