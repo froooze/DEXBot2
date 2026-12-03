@@ -207,6 +207,10 @@ Indicator on/off state is not a generation-time flag: `SMA`, `VWMA`, `AMA`, `Ran
 | `--no-update-marker` | Suppress the update marker even when the candle file has stamped meta | — |
 | `--quiet` | Suppress progress logs | — |
 
+## AMA-Slope Knobs
+
+`AMA-Slope` (next to `Volume`) shows five knobs: `lb` (8–48), `ema` (log 1→0.041, left=off), `persist` (0–10), `maxS` (log 0.05–0.2), `maxAsym` (0.20–0.60). Blue ticks/reset use shipped `MARKET_ADAPTER` code defaults; sliders seed from resolved bot config and persist per chart. While on, it enables AMA/Range/Scale and overrides range tilt + grid-sim replay; `persist` also previews trigger-B delay on the range band (full replay semantics when grid-sim is armed, slope-only fallback otherwise).
+
 ## Grid-Reset Simulation
 
 Bot charts (`--bot-key <key>`, i.e. bots with `gridPrice: "ama"`) additionally
@@ -244,6 +248,7 @@ Resolved through the same chain the running adapter uses, by
    `AMA-Slope Δ`, applied to `amaSlope.deltaThresholdPct` by
    `applyRuntimeDefaultsFromGeneralSettings`)
 3. `profiles/market_adapter_settings.json` → `globals` → `pairs[].marketAdapterSettings` → `pairs[].botOverrides[<botName>]`
+4. the bot's own `profiles/bots.json` entry (last word for `amaSlope.lookbackBars` / `emaAlpha` / `maxSlopePct` / `persistBars` / `persistEnabled`, and `asymmetricBounds.maxAsymmetryFactor` / `minScaleSlots`)
 
 The effective numbers come from the production resolvers themselves
 (`applyRuntimeDefaultsFromGeneralSettings`, `resolveBotCfg`,

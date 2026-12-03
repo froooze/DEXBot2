@@ -354,6 +354,32 @@ assert.strictEqual(resolveMaxAsymmetryFactorFromGeneralSettings({ MARKET_ADAPTER
     assert.strictEqual(fallback.asymmetricBounds.maxAsymmetryFactor, 0.33, 'absent bot max asymmetry should fall back');
 }
 
+// The bot editor writes the persistence gate and the grid slot floor into
+// bots.json; both must reach the cfg the live service (and the TV replay)
+// resolve, rather than silently falling back to the global constants.
+{
+    const globals = {
+        amaSlope: { lookbackBars: 16, emaAlpha: 0.25, maxSlopePct: 0.1, persistBars: 4 },
+        asymmetricBounds: { maxAsymmetryFactor: 0.33, minScaleSlots: 10 },
+    };
+    const bot = {
+        name: 'ama-slope-gate-test',
+        amaSlope: { persistBars: 3, persistEnabled: false },
+        asymmetricBounds: { minScaleSlots: 7 },
+    };
+    const cfg = resolveBotCfg(bot, globals);
+    assert.strictEqual(cfg.amaSlope.persistBars, 3, 'bots.json persistBars should win');
+    assert.strictEqual(cfg.amaSlope.persistEnabled, false, 'bots.json persistEnabled:false should win');
+    assert.strictEqual(cfg.asymmetricBounds.minScaleSlots, 7, 'bots.json minScaleSlots should win');
+    assert.strictEqual(cfg.asymmetricBounds.maxAsymmetryFactor, 0.33, 'sibling asymmetricBounds fields must survive');
+
+    const legacy = resolveBotCfg({ name: 'ama-slope-gate-legacy', amaSlope: { persistBars: 0 } }, globals);
+    assert.strictEqual(legacy.amaSlope.persistBars, 0, 'persistBars:0 should be carried (service maps it to legacy 1)');
+
+    const fallback = resolveBotCfg({ name: 'ama-slope-gate-fallback', amaSlope: { persistBars: -2 } }, globals);
+    assert.strictEqual(fallback.amaSlope.persistBars, 4, 'invalid persistBars should fall through');
+}
+
 // Bot AMA config behavior
 assert.deepStrictEqual(
     DEFAULT_AMA,

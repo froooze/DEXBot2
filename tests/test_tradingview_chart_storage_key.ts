@@ -150,8 +150,12 @@ check('slope window: the band and the reset replay resolve one shared lookback',
         'the replay must still derive warmupBars from gridSimCfg',
     );
     assert.ok(
-        !/Object\.assign\(\{\}, gridSimCfg, \{[^}]*lookbackBars:/.test(html),
-        'the replay must keep its own already-resolved lookbackBars, never an override',
+        html.includes('lookbackBars: asOverride.lookbackBars'),
+        'the replay may take lookbackBars only through the explicit AMA-Slope override',
+    );
+    assert.ok(
+        !/Object\.assign\(\{\}, gridSimCfg, \{\s*lookbackBars:/.test(html),
+        'the replay must keep its own already-resolved lookbackBars absent an override',
     );
     assert.ok(
         html.includes('slopeEstimator: resolveChartSlopeEstimator()'),
@@ -295,7 +299,8 @@ check('slope model: chart alpha resolver clamps to the centralized bounds', () =
     // Evaluate the real page resolver with controlled config sources so an
     // unnormalized payload cannot silently diverge from the runtime's clamp.
     const resolve = new Function('gridSimCfg', 'payload',
-        `const GRID_SIM_EMA_ALPHA_BOUNDS = ${boundsMatch![1]}; ${resolverMatch![0]}; return resolveSlopeEmaAlpha();`);
+        `const GRID_SIM_EMA_ALPHA_BOUNDS = ${boundsMatch![1]}; function amaSlopeOverride() { return null; } `
+        + `${resolverMatch![0]}; return resolveSlopeEmaAlpha();`);
     const min = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN;
     const max = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MAX;
     assert.strictEqual(resolve(null, { rangeSlope: { emaAlpha: 0.01 } }), min,
@@ -356,7 +361,8 @@ check('slope window: the chart resolver clamps to the centralized lookback bound
     const resolverMatch = /function resolveSlopeLookbackBars\(\) \{[\s\S]*?\n        \}/.exec(html);
     assert.ok(boundsMatch && resolverMatch, 'bounds const and lookback resolver must be embedded');
     const resolve = new Function('gridSimCfg', 'payload',
-        `const GRID_SIM_LOOKBACK_BARS_BOUNDS = ${boundsMatch![1]}; ${resolverMatch![0]}; return resolveSlopeLookbackBars();`);
+        `const GRID_SIM_LOOKBACK_BARS_BOUNDS = ${boundsMatch![1]}; function amaSlopeOverride() { return null; } `
+        + `${resolverMatch![0]}; return resolveSlopeLookbackBars();`);
     const min = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN;
     const max = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX;
     assert.strictEqual(resolve({ lookbackBars: 500 }, {}), max,

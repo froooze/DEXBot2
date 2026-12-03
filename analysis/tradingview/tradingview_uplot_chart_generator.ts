@@ -1,7 +1,7 @@
 'use strict';
 
 import fs from 'node:fs';
-import { MARKET_ADAPTER } from '../../modules/constants.js';
+import { MARKET_ADAPTER, MARKET_ADAPTER_CODE_DEFAULTS } from '../../modules/constants.js';
 import { escapeHtml, serializeJsonForScript, UPLOT_SHARED_SCRIPT, embedFunctionSources, uplotInlineTags } from '../chart_utils.js';
 import { cursorCSS, uplotBgCSS } from '../chart_css.js';
 import { zoomResetScript, formatTimeLabelFn } from '../chart_ui.js';
@@ -55,6 +55,26 @@ interface AmaDefaultsInput {
 }
 
 const RANGE_SPAN_DEFAULT = 1.55;
+
+// AMA-Slope control row. Bounds are interpolated into the generated page and
+// reused by state hydration and both compute paths so the sliders cannot drift
+// from the selector markup. lb/EMA/maxS mirror the centralized DW chart range;
+// persist follows the bot editor; maxAsym is the chart exploration window,
+// capped by the production ceiling.
+const AS_LOOKBACK_MIN = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN;
+const AS_LOOKBACK_MAX = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX;
+const AS_EMA_MIN = Number(MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN.toFixed(3));
+const AS_EMA_MAX = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MAX;
+// Log-mapped slider: position 0 = alpha 1 (off), 1000 = alpha AS_EMA_MIN.
+const AS_EMA_STEPS = 1000;
+const AS_PERSIST_MIN = MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS_MIN;
+const AS_PERSIST_MAX = MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS_MAX;
+const AS_MAX_S_MIN = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN;
+const AS_MAX_S_MAX = 0.2;
+// Log-mapped maxS slider: position 0 = 0.05 %/bar, 1000 = 0.2 %/bar.
+const AS_MAX_S_STEPS = 1000;
+const AS_ASYM_MIN = 0.2;
+const AS_ASYM_MAX = Math.min(0.6, MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR_MAX);
 
 function inferBaseIntervalSeconds(candles: unknown, fallback: number = 3600): number {
     if (!Array.isArray(candles) || candles.length < 2) return fallback;
@@ -231,6 +251,52 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         clipPercentile: MARKET_ADAPTER.DYNAMIC_WEIGHT_CLIP_PERCENTILE,
         emaAlpha: defaultEmaAlpha,
     };
+    // Slider seeds follow the resolved bot config (gridSim), falling back to
+    // the constants for pool/pair charts. Clamped to the control's own bounds
+    // so a hand-edited deployment value cannot put the thumb outside the row.
+    const clampKnob = (raw: unknown, min: number, max: number, fallback: number): number => {
+        const n = Number(raw);
+        return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+    };
+    const gridSimDefaults = data.gridSim && typeof data.gridSim === 'object'
+        ? data.gridSim as Record<string, unknown>
+        : null;
+    const amaSlopeKnobs = {
+        lb: clampKnob(gridSimDefaults?.lookbackBars ?? rangeSlope.lookbackBars, AS_LOOKBACK_MIN, AS_LOOKBACK_MAX, MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS),
+        ema: clampKnob(gridSimDefaults?.emaAlpha ?? defaultEmaAlpha, AS_EMA_MIN, AS_EMA_MAX, defaultEmaAlpha),
+        persist: clampKnob(gridSimDefaults?.slopePersistBars ?? MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS, AS_PERSIST_MIN, AS_PERSIST_MAX, MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS),
+        maxS: clampKnob(gridSimDefaults?.maxSlopePct ?? rangeSlope.maxSlopePct, AS_MAX_S_MIN, AS_MAX_S_MAX, rangeSlope.maxSlopePct),
+        maxAsym: clampKnob(
+            data.grid?.maxAsymmetryFactor ?? gridSimDefaults?.maxAsymmetryFactor ?? rangeSlope.maxAsymmetryFactor,
+            AS_ASYM_MIN, AS_ASYM_MAX, rangeSlope.maxAsymmetryFactor,
+        ),
+    };
+    // The blue "default" markers and the reset button use the SHIPPED constants
+    // (a pre-general-settings snapshot), never the deployment or bot config;
+    // the per-bot resolved config merely seeds the current slider positions.
+    const codeDefaultEma = normalizeAmaSlopeEmaAlpha(MARKET_ADAPTER_CODE_DEFAULTS.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA);
+    const amaSlopeDefaults = {
+        lb: clampKnob(MARKET_ADAPTER_CODE_DEFAULTS.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS, AS_LOOKBACK_MIN, AS_LOOKBACK_MAX, MARKET_ADAPTER_CODE_DEFAULTS.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS),
+        ema: clampKnob(codeDefaultEma, AS_EMA_MIN, AS_EMA_MAX, codeDefaultEma),
+        persist: clampKnob(MARKET_ADAPTER_CODE_DEFAULTS.AMA_SLOPE_PERSIST_BARS, AS_PERSIST_MIN, AS_PERSIST_MAX, MARKET_ADAPTER_CODE_DEFAULTS.AMA_SLOPE_PERSIST_BARS),
+        maxS: clampKnob(MARKET_ADAPTER_CODE_DEFAULTS.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT, AS_MAX_S_MIN, AS_MAX_S_MAX, MARKET_ADAPTER_CODE_DEFAULTS.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT),
+        maxAsym: clampKnob(MARKET_ADAPTER_CODE_DEFAULTS.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR, AS_ASYM_MIN, AS_ASYM_MAX, MARKET_ADAPTER_CODE_DEFAULTS.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR),
+    };
+    // Same log map the in-page control uses: alpha 1 -> slider 0, alpha min ->
+    // slider 1000, with equal distance per decade instead of per alpha unit.
+    const asEmaToSlider = (alpha: number): number => {
+        const a = Math.max(AS_EMA_MIN, Math.min(AS_EMA_MAX, alpha));
+        return Math.round(Math.log(AS_EMA_MAX / a) / Math.log(AS_EMA_MAX / AS_EMA_MIN) * AS_EMA_STEPS);
+    };
+    const asMaxSToSlider = (value: number): number => {
+        const v = Math.max(AS_MAX_S_MIN, Math.min(AS_MAX_S_MAX, value));
+        return Math.round(Math.log(v / AS_MAX_S_MIN) / Math.log(AS_MAX_S_MAX / AS_MAX_S_MIN) * AS_MAX_S_STEPS);
+    };
+    const asTickPct = (value: number, min: number, max: number): number =>
+        Math.max(0, Math.min(100, (value - min) / (max - min) * 100));
+    // Thumb centre travels from 8px to (width - 8px), not 0..100% of the track.
+    const asTickLeft = (pct: number): string =>
+        `calc(8px + ${pct.toFixed(3)}% - ${(pct * 0.16).toFixed(3)}px)`;
     // Slider bounds for the x-range around AMA live in RANGE_SPAN_MIN/MAX above
     // and are interpolated into the generated page; the clamps here and there
     // must not drift apart.
@@ -277,6 +343,8 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 : rangeSlope.minScaleSlots,
         } : null,
         rangeSlope,
+        amaSlopeKnobs,
+        amaSlopeDefaults,
         // Grid-reset simulation: thresholds already resolved through the live
         // adapter's config chain (analysis/tradingview/grid_reset_config.ts).
         // Only present for AMA-grid bots, so pool/pair charts stay untouched.
@@ -334,6 +402,8 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         updateMarkerTsSec: Number(data.updateMarkerTsSec) > 0 ? Number(data.updateMarkerTsSec) : null,
         updateMarkerNewBars: Number(data.updateMarkerNewBars) || null,
         rangeSlope,
+        amaSlopeKnobs,
+        amaSlopeDefaults,
         gridSim: defaults.gridSim,
         gridSimEnabled: defaults.gridSimEnabled,
         defaultPairMode,
@@ -590,6 +660,11 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             color: #fff;
         }
         .indicator .tag { font-size: 10px; color: #8290a2; text-transform: uppercase; letter-spacing: 0.5px; }
+        .ama-slope-knob .tag { border:1px solid #263241; border-radius:8px; padding:5px 8px; background:rgba(24,30,39,0.85); color:#d7e0ea; font-weight:700; }
+        .as-slider-wrap { position:relative; display:inline-flex; align-items:center; }
+        .as-default-tick { position:absolute; bottom:-4px; width:2px; height:6px; border-radius:1px; background:#5ea1ff; pointer-events:none; transform:translateX(-1px); }
+        .as-val { font-size:11px; color:#8b949e; width:44px; display:inline-block; text-align:right; }
+        .as-val.is-default { color:#5ea1ff; font-weight:700; }
         #chart-shell { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
         #price-chart { position: relative; flex: 1 1 auto; min-height: 0; }
         #volume-chart { position: relative; flex: 0 0 19%; min-height: 0; border-top: 1px solid #263241; }
@@ -639,6 +714,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 <div class="toolbar-row primary-toolbar-row">
                 <div class="group">
                     <div class="indicator"><label><input type="checkbox" id="volume-toggle" checked> Volume</label> <button type="button" class="reset-btn" id="volume-unit-toggle" data-volume-mode="base" title="Volume units: base asset — click for quote asset">${escapeHtml(defaultPairMode === 'inverse' ? assetLabelB : assetLabelA)}</button></div>
+                    <div class="indicator"><button type="button" class="scale-toggle ama-slope-toggle" id="ama-slope-toggle" aria-pressed="false" title="Show the AMA-Slope knobs: lookback, EMA, persist gate, max slope and max asymmetry. They steer the range tilt and the grid-reset replay.">AMA-Slope</button></div>
                     <div class="indicator">
                         <span class="tag">pair</span>
                         <button type="button" class="pair-toggle${defaultPairMode === 'inverse' ? ' is-inverse' : ''}" id="pair-toggle" aria-label="Swap pair orientation" title="Swap pair orientation" data-pair-mode="${escapeHtml(defaultPairMode)}">
@@ -719,6 +795,51 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                         <span id="ama-init-offset-val" style="font-size:11px;color:#8b949e;width:32px;display:inline-block;text-align:right">0%</span>
                     </div>
                 </div>
+                </div>
+                <div class="toolbar-row ama-slope-row" id="ama-slope-row" style="display:none">
+                    <div class="group">
+                        <div class="indicator"><button type="button" class="reset-btn" id="ama-slope-reset" title="Restore the centralized AMA-Slope defaults (constants only) for all five knobs">reset</button></div>
+                        <div class="indicator ama-slope-knob" title="Lookback bars for the Huber slope (${AS_LOOKBACK_MIN}-${AS_LOOKBACK_MAX}); blue tick = constants default">
+                            <span class="tag">lb</span>
+                            <span class="as-slider-wrap">
+                                <input type="range" id="as-lb" min="${AS_LOOKBACK_MIN}" max="${AS_LOOKBACK_MAX}" step="1" value="${amaSlopeKnobs.lb}" style="width:90px;vertical-align:middle">
+                                <span class="as-default-tick" style="left:${asTickLeft(asTickPct(amaSlopeDefaults.lb, AS_LOOKBACK_MIN, AS_LOOKBACK_MAX))}" title="default ${amaSlopeDefaults.lb}"></span>
+                            </span>
+                            <span class="as-val" id="as-lb-val" data-default="${amaSlopeDefaults.lb}">${amaSlopeKnobs.lb}</span>
+                        </div>
+                        <div class="indicator ama-slope-knob" title="Slope EMA alpha, logarithmic: left = 1 (off), right = ${AS_EMA_MIN} (heaviest); blue tick = constants default">
+                            <span class="tag">ema</span>
+                            <span class="as-slider-wrap">
+                                <input type="range" id="as-ema" min="0" max="${AS_EMA_STEPS}" step="1" value="${asEmaToSlider(amaSlopeKnobs.ema)}" style="width:90px;vertical-align:middle">
+                                <span class="as-default-tick" style="left:${asTickLeft(asEmaToSlider(amaSlopeDefaults.ema) / AS_EMA_STEPS * 100)}" title="default ${amaSlopeDefaults.ema >= 1 ? 'off' : amaSlopeDefaults.ema.toFixed(3)}"></span>
+                            </span>
+                            <span class="as-val" id="as-ema-val" data-default="${amaSlopeDefaults.ema}">${amaSlopeKnobs.ema >= 1 ? 'off' : amaSlopeKnobs.ema.toFixed(3)}</span>
+                        </div>
+                        <div class="indicator ama-slope-knob" title="Consecutive confirming bars before a slope reset (${AS_PERSIST_MIN}-${AS_PERSIST_MAX}; 0/1 = first crossing); blue tick = constants default">
+                            <span class="tag">persist</span>
+                            <span class="as-slider-wrap">
+                                <input type="range" id="as-persist" min="${AS_PERSIST_MIN}" max="${AS_PERSIST_MAX}" step="1" value="${amaSlopeKnobs.persist}" style="width:90px;vertical-align:middle">
+                                <span class="as-default-tick" style="left:${asTickLeft(asTickPct(amaSlopeDefaults.persist, AS_PERSIST_MIN, AS_PERSIST_MAX))}" title="default ${amaSlopeDefaults.persist}"></span>
+                            </span>
+                            <span class="as-val" id="as-persist-val" data-default="${amaSlopeDefaults.persist}">${amaSlopeKnobs.persist}</span>
+                        </div>
+                        <div class="indicator ama-slope-knob" title="Max slope %/bar used to scale the tilt, logarithmic (${AS_MAX_S_MIN}-${AS_MAX_S_MAX}); blue tick = constants default">
+                            <span class="tag">maxS</span>
+                            <span class="as-slider-wrap">
+                                <input type="range" id="as-max-s" min="0" max="${AS_MAX_S_STEPS}" step="1" value="${asMaxSToSlider(amaSlopeKnobs.maxS)}" style="width:90px;vertical-align:middle">
+                                <span class="as-default-tick" style="left:${asTickLeft(asMaxSToSlider(amaSlopeDefaults.maxS) / AS_MAX_S_STEPS * 100)}" title="default ${amaSlopeDefaults.maxS.toFixed(3)}"></span>
+                            </span>
+                            <span class="as-val" id="as-max-s-val" data-default="${amaSlopeDefaults.maxS}">${amaSlopeKnobs.maxS.toFixed(3)}</span>
+                        </div>
+                        <div class="indicator ama-slope-knob" title="Max asymmetry factor for the tilted range (${AS_ASYM_MIN.toFixed(3)}-${AS_ASYM_MAX.toFixed(3)}); blue tick = constants default">
+                            <span class="tag">maxAsym</span>
+                            <span class="as-slider-wrap">
+                                <input type="range" id="as-max-asym" min="${AS_ASYM_MIN}" max="${AS_ASYM_MAX}" step="0.001" value="${amaSlopeKnobs.maxAsym}" style="width:90px;vertical-align:middle">
+                                <span class="as-default-tick" style="left:${asTickLeft(asTickPct(amaSlopeDefaults.maxAsym, AS_ASYM_MIN, AS_ASYM_MAX))}" title="default ${amaSlopeDefaults.maxAsym.toFixed(3)}"></span>
+                            </span>
+                            <span class="as-val" id="as-max-asym-val" data-default="${amaSlopeDefaults.maxAsym}">${amaSlopeKnobs.maxAsym.toFixed(3)}</span>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -827,6 +948,45 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         // the toggle, the series and the panel together.
         const gridSimCfg = payload.gridSim || null;
         let currentGridSimEnabled = gridSimCfg ? (state.gridSimEnabled ?? !!payload.gridSimEnabled) : false;
+        // AMA-Slope row: per-chart overrides seeded from the resolved bot
+        // config (payload.amaSlopeKnobs), clamped to the selector's own bounds.
+        const asKnobs = payload.amaSlopeKnobs || {};
+        const asDefaults = payload.amaSlopeDefaults || {};
+        const asNum = (raw, fallback) => Number.isFinite(Number(raw)) ? Number(raw) : fallback;
+        let currentAmaSlopePanelVisible = state.amaSlopePanelVisible === true;
+        let currentAmaSlopeLb = Math.round(clamp(asNum(state.amaSlopeLb, asNum(asKnobs.lb, ${MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS})), ${AS_LOOKBACK_MIN}, ${AS_LOOKBACK_MAX}));
+        let currentAmaSlopeEma = clamp(asNum(state.amaSlopeEma, asNum(asKnobs.ema, ${JSON.stringify(defaultEmaAlpha)})), ${AS_EMA_MIN}, ${AS_EMA_MAX});
+        let currentAmaSlopePersist = Math.round(clamp(asNum(state.amaSlopePersist, asNum(asKnobs.persist, ${MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS})), ${AS_PERSIST_MIN}, ${AS_PERSIST_MAX}));
+        let currentAmaSlopeMaxS = clamp(asNum(state.amaSlopeMaxS, asNum(asKnobs.maxS, ${JSON.stringify(rangeSlope.maxSlopePct)})), ${AS_MAX_S_MIN}, ${AS_MAX_S_MAX});
+        let currentAmaSlopeMaxAsym = clamp(asNum(state.amaSlopeMaxAsym, asNum(asKnobs.maxAsym, ${JSON.stringify(rangeSlope.maxAsymmetryFactor)})), ${AS_ASYM_MIN}, ${AS_ASYM_MAX});
+        // Logarithmic EMA slider: position 0 = alpha 1 (off), ${AS_EMA_STEPS} = ${AS_EMA_MIN}.
+        function asEmaToSlider(alpha) {
+            const a = Math.max(${AS_EMA_MIN}, Math.min(${AS_EMA_MAX}, Number(alpha) || ${AS_EMA_MAX}));
+            return Math.round(Math.log(${AS_EMA_MAX} / a) / Math.log(${AS_EMA_MAX} / ${AS_EMA_MIN}) * ${AS_EMA_STEPS});
+        }
+        function asSliderToEma(pos) {
+            const t = Math.max(0, Math.min(${AS_EMA_STEPS}, Number(pos) || 0)) / ${AS_EMA_STEPS};
+            return Math.max(${AS_EMA_MIN}, Math.min(${AS_EMA_MAX}, ${AS_EMA_MAX} * Math.pow(${AS_EMA_MIN} / ${AS_EMA_MAX}, t)));
+        }
+        // maxS uses the same log treatment: equal distance per decade between
+        // ${AS_MAX_S_MIN} and ${AS_MAX_S_MAX} %/bar.
+        function asMaxSToSlider(value) {
+            const v = Math.max(${AS_MAX_S_MIN}, Math.min(${AS_MAX_S_MAX}, Number(value) || ${AS_MAX_S_MIN}));
+            return Math.round(Math.log(v / ${AS_MAX_S_MIN}) / Math.log(${AS_MAX_S_MAX} / ${AS_MAX_S_MIN}) * ${AS_MAX_S_STEPS});
+        }
+        function asSliderToMaxS(pos) {
+            const t = Math.max(0, Math.min(${AS_MAX_S_STEPS}, Number(pos) || 0)) / ${AS_MAX_S_STEPS};
+            return Math.max(${AS_MAX_S_MIN}, Math.min(${AS_MAX_S_MAX}, ${AS_MAX_S_MIN} * Math.pow(${AS_MAX_S_MAX} / ${AS_MAX_S_MIN}, t)));
+        }
+        function resetAmaSlopeKnobs() {
+            // Shipped constants only (pre-general-settings snapshot): the bot
+            // config seeds the current values, but reset returns to code defaults.
+            currentAmaSlopeLb = Math.round(clamp(asNum(asDefaults.lb, ${JSON.stringify(amaSlopeDefaults.lb)}), ${AS_LOOKBACK_MIN}, ${AS_LOOKBACK_MAX}));
+            currentAmaSlopeEma = clamp(asNum(asDefaults.ema, ${JSON.stringify(amaSlopeDefaults.ema)}), ${AS_EMA_MIN}, ${AS_EMA_MAX});
+            currentAmaSlopePersist = Math.round(clamp(asNum(asDefaults.persist, ${JSON.stringify(amaSlopeDefaults.persist)}), ${AS_PERSIST_MIN}, ${AS_PERSIST_MAX}));
+            currentAmaSlopeMaxS = clamp(asNum(asDefaults.maxS, ${JSON.stringify(amaSlopeDefaults.maxS)}), ${AS_MAX_S_MIN}, ${AS_MAX_S_MAX});
+            currentAmaSlopeMaxAsym = clamp(asNum(asDefaults.maxAsym, ${JSON.stringify(amaSlopeDefaults.maxAsym)}), ${AS_ASYM_MIN}, ${AS_ASYM_MAX});
+        }
         let currentVolumeVisible = state.volumeVisible ?? true;
         let currentVolumeMode = state.volumeMode === 'quote' ? 'quote' : 'base';
         // Static per generation: the overlay (levels, reserve/ceiling lines,
@@ -1187,6 +1347,12 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                     rangeSpan: currentRangeSpan,
                     ordersVisible: currentOrdersVisible,
                     gridSimEnabled: currentGridSimEnabled,
+                    amaSlopePanelVisible: currentAmaSlopePanelVisible,
+                    amaSlopeLb: currentAmaSlopeLb,
+                    amaSlopeEma: currentAmaSlopeEma,
+                    amaSlopePersist: currentAmaSlopePersist,
+                    amaSlopeMaxS: currentAmaSlopeMaxS,
+                    amaSlopeMaxAsym: currentAmaSlopeMaxAsym,
                     volumeVisible: currentVolumeVisible,
                     volumeMode: currentVolumeMode,
                     amaInitOffset: currentAmaInitOffset,
@@ -1640,8 +1806,20 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         // replayed \u0394s trigger disagree about how far back to measure the
         // slope. The replay's already-resolved value wins; the constant is the
         // fallback for charts that carry no grid-sim data (pool/pair charts).
+        // The AMA-Slope row overrides the resolved bot config only while the
+        // button is on; with it off, gridSimCfg/rangeSlope stay authoritative.
+        function amaSlopeOverride() {
+            return currentAmaSlopePanelVisible ? {
+                lookbackBars: currentAmaSlopeLb,
+                emaAlpha: currentAmaSlopeEma,
+                slopePersistBars: currentAmaSlopePersist,
+                maxSlopePct: currentAmaSlopeMaxS,
+                maxAsymmetryFactor: currentAmaSlopeMaxAsym,
+            } : null;
+        }
         function resolveSlopeLookbackBars() {
-            const fromGridSim = Number(gridSimCfg && gridSimCfg.lookbackBars);
+            const override = amaSlopeOverride();
+            const fromGridSim = override ? override.lookbackBars : Number(gridSimCfg && gridSimCfg.lookbackBars);
             const fromConstants = Number(payload.rangeSlope && payload.rangeSlope.lookbackBars);
             const value = Number.isFinite(fromGridSim) && fromGridSim > 0 ? fromGridSim : fromConstants;
             const bars = Number.isFinite(value) && value > 0
@@ -1657,7 +1835,8 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         // embedded replay uses), so an unnormalized payload cannot plot an
         // alpha the bot would have replaced at read time.
         function resolveSlopeEmaAlpha() {
-            const fromGridSim = Number(gridSimCfg && gridSimCfg.emaAlpha);
+            const override = amaSlopeOverride();
+            const fromGridSim = override ? override.emaAlpha : Number(gridSimCfg && gridSimCfg.emaAlpha);
             const fromRangeSlope = Number(payload.rangeSlope && payload.rangeSlope.emaAlpha);
             const value = Number.isFinite(fromGridSim) && fromGridSim > 0 ? fromGridSim : fromRangeSlope;
             return Number.isFinite(value) && value > 0
@@ -1734,13 +1913,20 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             // comes straight from gridSimCfg, i.e. from the same resolved value
             // the Range tilt reads through resolveSlopeLookbackBars(), so both
             // consumers sample the identical window.
+            const asOverride = amaSlopeOverride();
             const cfg = Object.assign({}, gridSimCfg, {
                 warmupBars: warmupBars,
                 // Same averaging model AND EMA alpha as the band above, so the
                 // replayed Δs trigger and the plotted tilt keep measuring one
-                // quantity — the one the live adapter publishes.
+                // quantity — the one the live adapter publishes. The AMA-Slope
+                // row re-points all three replay knobs together.
                 emaAlpha: resolveSlopeEmaAlpha(),
                 slopeEstimator: resolveChartSlopeEstimator(),
+                ...(asOverride ? {
+                    lookbackBars: asOverride.lookbackBars,
+                    slopePersistBars: asOverride.slopePersistBars,
+                    maxSlopePct: asOverride.maxSlopePct,
+                } : {}),
             });
             return simulateGridResetSeries(baseAma, cfg);
         }
@@ -1764,10 +1950,12 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 ? Number(gridCfg.incrementPercent)
                 : (Number(gridSimCfg.incrementPercent) > 0 ? Number(gridSimCfg.incrementPercent) : null);
             const minSlots = Math.floor(Number(gridCfg && gridCfg.minScaleSlots) > 0 ? Number(gridCfg.minScaleSlots) : (Number(gridSimCfg.minScaleSlots) || 0));
-            const maxAsym = gridCfg && Number(gridCfg.maxAsymmetryFactor) > 0
-                ? Number(gridCfg.maxAsymmetryFactor)
-                : (Number(gridSimCfg.maxAsymmetryFactor) > 0 ? Number(gridSimCfg.maxAsymmetryFactor) : 0.33);
-            const maxSlopeOffset = gridSimPositiveNumber(gridSimCfg.maxSlopeOffset, 0.5);
+            const asOverride = amaSlopeOverride();
+            const maxAsym = asOverride ? asOverride.maxAsymmetryFactor
+                : gridCfg && Number(gridCfg.maxAsymmetryFactor) > 0
+                    ? Number(gridCfg.maxAsymmetryFactor)
+                    : (Number(gridSimCfg.maxAsymmetryFactor) > 0 ? Number(gridSimCfg.maxAsymmetryFactor) : ${MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR});
+            const maxSlopeOffset = gridSimPositiveNumber(gridSimCfg.maxSlopeOffset, ${MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP});
             const span = Math.min(${RANGE_SPAN_MAX}, Math.max(${RANGE_SPAN_MIN}, Number(currentRangeSpan) > 0 ? Number(currentRangeSpan) : ${RANGE_SPAN_DEFAULT}));
             // Absolute bot bounds are fixed price levels; relative ("Nx") bounds
             // travel with the accepted center. Each side resolves independently so
@@ -1810,7 +1998,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             }
             return { upper, lower };
         }
-        function computeRangeBand(baseAma) {
+        function computeRangeBand(baseAma, persistedSlopeSeries) {
             const n = Array.isArray(baseAma) ? baseAma.length : 0;
             const upper = new Array(n).fill(null);
             const lower = new Array(n).fill(null);
@@ -1818,12 +2006,15 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             const slopeCfg = payload.rangeSlope || {};
             const gridCfg = payload.grid || null;
             const lookback = resolveSlopeLookbackBars();
-            const maxSlope = Number(slopeCfg.maxSlopePct) > 0 ? Number(slopeCfg.maxSlopePct) : 0.1;
+            const asOverride = amaSlopeOverride();
+            const maxSlope = asOverride ? asOverride.maxSlopePct
+                : (Number(slopeCfg.maxSlopePct) > 0 ? Number(slopeCfg.maxSlopePct) : ${MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT});
             const neutral = Number(slopeCfg.neutralZonePct) >= 0 ? Number(slopeCfg.neutralZonePct) : 0;
-            const maxSlopeOffset = Number(slopeCfg.maxSlopeOffset) > 0 ? Number(slopeCfg.maxSlopeOffset) : 0.5;
-            const maxAsym = gridCfg && Number(gridCfg.maxAsymmetryFactor) > 0
-                ? Number(gridCfg.maxAsymmetryFactor)
-                : (Number(slopeCfg.maxAsymmetryFactor) > 0 ? Number(slopeCfg.maxAsymmetryFactor) : 0.33);
+            const maxSlopeOffset = Number(slopeCfg.maxSlopeOffset) > 0 ? Number(slopeCfg.maxSlopeOffset) : ${MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP};
+            const maxAsym = asOverride ? asOverride.maxAsymmetryFactor
+                : gridCfg && Number(gridCfg.maxAsymmetryFactor) > 0
+                    ? Number(gridCfg.maxAsymmetryFactor)
+                    : (Number(slopeCfg.maxAsymmetryFactor) > 0 ? Number(slopeCfg.maxAsymmetryFactor) : ${MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR});
             const inc = gridCfg && Number(gridCfg.incrementPercent) > 0 ? Number(gridCfg.incrementPercent) : null;
             const minSlots = Math.floor(Number(gridCfg && gridCfg.minScaleSlots) > 0 ? Number(gridCfg.minScaleSlots) : (Number(slopeCfg.minScaleSlots) || 0));
             // User x-range span (slider ${RANGE_SPAN_MIN}x–${RANGE_SPAN_MAX}x, default ${RANGE_SPAN_DEFAULT}x): the only
@@ -1841,6 +2032,28 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             // Same canonical Huber -> EMA series the live adapter and the replay
             // use. The clip threshold above stays on raw Huber by design.
             const bandSlopeSeries = computeAmaSlopeEmaSeries(baseAma, clipEr, lookback, resolveSlopeEmaAlpha(), bandSlopeEstimator);
+            // Live preview for the AMA-Slope persist knob: when the panel is
+            // active, gate the slope used for tilt the same way trigger B gates
+            // resets. Prefer the replay's acceptedSlopePct (full semantics,
+            // including price-trigger recentering) when a grid-sim series is
+            // available; fall back to a slope-only confirmation gate only for
+            // pool charts with no gridSimCfg. When a grid-sim config is present,
+            // honor its slope arm (slopeEnabled + positive threshold); a disabled
+            // slope trigger must not preview a fake persist delay.
+            const bandPersistBars = asOverride ? Math.max(1, Math.round(asOverride.slopePersistBars)) : 1;
+            const gridSimSlopeDeltaThr = Number(gridSimCfg && gridSimCfg.slopeDeltaThresholdPercent);
+            const gridSimSlopeArmed = !!(gridSimCfg && gridSimCfg.slopeEnabled === true && Number.isFinite(gridSimSlopeDeltaThr) && gridSimSlopeDeltaThr > 0);
+            const bandSlopeDeltaThr = gridSimSlopeArmed
+                ? gridSimSlopeDeltaThr
+                : (!gridSimCfg ? (${MARKET_ADAPTER.AMA_SLOPE_DELTA_THRESHOLD_PERCENT} / 100) * maxSlope : NaN);
+            const bandPersistGate = !!(asOverride && bandPersistBars > 1 && Number.isFinite(bandSlopeDeltaThr) && bandSlopeDeltaThr > 0);
+            const bandPersistSeries = (bandPersistGate && Array.isArray(persistedSlopeSeries) && persistedSlopeSeries.length === n)
+                ? persistedSlopeSeries
+                : null;
+            let bandAcceptedSlope = 0;
+            let bandSlopePersistCount = 0;
+            let bandSlopePersistDir = 0;
+            let bandSlopeInitialized = false;
             for (let i = 0; i < n; i++) {
                 const ama = baseAma[i];
                 if (!Number.isFinite(ama) || ama <= 0) continue;
@@ -1848,7 +2061,34 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 // delta-s trigger measure one quantity. Pre-warmup bars stay null.
                 const slopePct = bandSlopeSeries[i];
                 if (slopePct == null || !Number.isFinite(slopePct)) continue;
-                const csp = Math.max(-clipThreshold, Math.min(clipThreshold, slopePct));
+                let useSlope = slopePct;
+                if (bandPersistGate) {
+                    const persisted = bandPersistSeries ? bandPersistSeries[i] : null;
+                    if (Number.isFinite(persisted)) {
+                        useSlope = persisted;
+                    } else if (!bandPersistSeries) {
+                        // Pool/no-gridSim fallback: slope-only confirmation gate.
+                        // Full price-trigger recentering is unavailable here, but
+                        // pool charts have no grid-sim price trigger config either.
+                        if (!bandSlopeInitialized) { bandAcceptedSlope = slopePct; bandSlopeInitialized = true; }
+                        const slopeDelta = slopePct - bandAcceptedSlope;
+                        if (Math.abs(slopeDelta) >= bandSlopeDeltaThr) {
+                            const pDir = slopeDelta > 0 ? 1 : -1;
+                            if (pDir === bandSlopePersistDir) bandSlopePersistCount++;
+                            else { bandSlopePersistDir = pDir; bandSlopePersistCount = 1; }
+                            if (bandSlopePersistCount >= bandPersistBars) {
+                                bandAcceptedSlope = slopePct;
+                                bandSlopePersistCount = 0;
+                                bandSlopePersistDir = 0;
+                            }
+                        } else {
+                            bandSlopePersistCount = 0;
+                            bandSlopePersistDir = 0;
+                        }
+                        useSlope = bandAcceptedSlope;
+                    }
+                }
+                const csp = Math.max(-clipThreshold, Math.min(clipThreshold, useSlope));
                 const dir = Math.abs(csp) <= neutral ? 0 : (csp > 0 ? 1 : -1);
                 // Symmetric base from this bar's AMA and the user span —
                 // no chart or config price level.
@@ -2530,13 +2770,16 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 currentSma = new Array(currentCandles.length).fill(null);
             }
             currentAma = currentAmaEnabled ? sampleSeriesByIndex(baseAma, aggregated.idxs) : new Array(currentCandles.length).fill(null);
-            const baseRange = computeRangeBand(baseAma);
-            currentRangeUpper = sampleSeriesByIndex(baseRange.upper, aggregated.idxs);
-            currentRangeLower = sampleSeriesByIndex(baseRange.lower, aggregated.idxs);
             // Grid-reset simulation: replayed on the 1h AMA series (so AMA input
             // changes re-run it), then sampled onto the active timeframe like
-            // every other indicator.
-            const baseSim = currentGridSimEnabled ? buildGridSimSeries(baseAma) : null;
+            // every other indicator. Also built when the AMA-Slope panel is
+            // active so the range-band persist preview can reuse the replay's
+            // acceptedSlopePct (full semantics, incl. price-trigger recentering).
+            const needSimForPreview = currentAmaSlopePanelVisible && !!gridSimCfg;
+            const baseSim = (currentGridSimEnabled || needSimForPreview) ? buildGridSimSeries(baseAma) : null;
+            const baseRange = computeRangeBand(baseAma, (needSimForPreview && baseSim) ? baseSim.acceptedSlopePct : null);
+            currentRangeUpper = sampleSeriesByIndex(baseRange.upper, aggregated.idxs);
+            currentRangeLower = sampleSeriesByIndex(baseRange.lower, aggregated.idxs);
             currentSimStats = baseSim ? baseSim.stats : null;
             // First displayed bar at/after a 1h replay index (aggregated.idxs
             // holds the last 1h index of every displayed bucket).
@@ -3342,6 +3585,29 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             if (ordersToggle) ordersToggle.checked = currentOrdersVisible;
             const gridSimToggle = document.getElementById('grid-sim-toggle');
             if (gridSimToggle) gridSimToggle.checked = currentGridSimEnabled;
+            const asToggle = document.getElementById('ama-slope-toggle');
+            if (asToggle) {
+                asToggle.classList.toggle('is-linear', currentAmaSlopePanelVisible);
+                asToggle.setAttribute('aria-pressed', currentAmaSlopePanelVisible ? 'true' : 'false');
+            }
+            const asRow = document.getElementById('ama-slope-row');
+            if (asRow) asRow.style.display = currentAmaSlopePanelVisible ? '' : 'none';
+            const asMark = (id, current, text) => {
+                const el = document.getElementById(id + '-val');
+                el.textContent = text;
+                const def = Number(el.dataset.default);
+                el.classList.toggle('is-default', Number.isFinite(def) && Math.abs(def - Number(current)) < 1e-9);
+            };
+            document.getElementById('as-lb').value = String(currentAmaSlopeLb);
+            asMark('as-lb', currentAmaSlopeLb, String(currentAmaSlopeLb));
+            document.getElementById('as-ema').value = String(asEmaToSlider(currentAmaSlopeEma));
+            asMark('as-ema', currentAmaSlopeEma, currentAmaSlopeEma >= 1 ? 'off' : currentAmaSlopeEma.toFixed(3));
+            document.getElementById('as-persist').value = String(currentAmaSlopePersist);
+            asMark('as-persist', currentAmaSlopePersist, String(currentAmaSlopePersist));
+            document.getElementById('as-max-s').value = String(asMaxSToSlider(currentAmaSlopeMaxS));
+            asMark('as-max-s', currentAmaSlopeMaxS, currentAmaSlopeMaxS.toFixed(3));
+            document.getElementById('as-max-asym').value = String(currentAmaSlopeMaxAsym);
+            asMark('as-max-asym', currentAmaSlopeMaxAsym, currentAmaSlopeMaxAsym.toFixed(3));
             const volumeToggleEl = document.getElementById('volume-toggle');
             if (volumeToggleEl) volumeToggleEl.checked = currentVolumeVisible;
             setActiveVolumeUnit();
@@ -3489,6 +3755,31 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 rerender(false);
             });
         }
+        // AMA-Slope button toggles the third toolbar line; the knobs change the
+        // plotted tilt and the grid-reset replay, so both need a rerender.
+        // Activating it also lights up the range-scaling chart (same dependency
+        // chain as the AMA button): Scale needs Range, both need AMA.
+        const asToggleInit = document.getElementById('ama-slope-toggle');
+        if (asToggleInit) {
+            asToggleInit.addEventListener('click', () => {
+                currentAmaSlopePanelVisible = !currentAmaSlopePanelVisible;
+                if (currentAmaSlopePanelVisible) {
+                    currentAmaEnabled = true;
+                    currentRangeEnabled = true;
+                    currentRangeScaleEnabled = true;
+                }
+                setControls();
+                rerender(false);
+            });
+        }
+        const asResetInit = document.getElementById('ama-slope-reset');
+        if (asResetInit) {
+            asResetInit.addEventListener('click', () => {
+                resetAmaSlopeKnobs();
+                setControls();
+                rerender(false);
+            });
+        }
         const pairToggle = document.getElementById('pair-toggle');
         if (pairToggle) {
             pairToggle.addEventListener('click', () => {
@@ -3579,6 +3870,22 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             currentRangeEnabled = document.getElementById('range-toggle').checked;
             currentRangeScaleEnabled = document.getElementById('range-scale-toggle').checked;
             currentRangeSpan = Math.min(${RANGE_SPAN_MAX}, Math.max(${RANGE_SPAN_MIN}, Math.round((Number(document.getElementById('range-span').value) || ${RANGE_SPAN_DEFAULT}) * 20) / 20));
+            if (currentAmaSlopePanelVisible) {
+                const asVal = (id) => {
+                    const n = Number(document.getElementById(id).value);
+                    return Number.isFinite(n) ? n : null;
+                };
+                const asLb = asVal('as-lb');
+                const asEma = asVal('as-ema');
+                const asPersist = asVal('as-persist');
+                const asMaxS = asVal('as-max-s');
+                const asMaxAsym = asVal('as-max-asym');
+                if (asLb != null) currentAmaSlopeLb = Math.round(clamp(asLb, ${AS_LOOKBACK_MIN}, ${AS_LOOKBACK_MAX}));
+                if (asEma != null) currentAmaSlopeEma = asSliderToEma(asEma);
+                if (asPersist != null) currentAmaSlopePersist = Math.round(clamp(asPersist, ${AS_PERSIST_MIN}, ${AS_PERSIST_MAX}));
+                if (asMaxS != null) currentAmaSlopeMaxS = asSliderToMaxS(asMaxS);
+                if (asMaxAsym != null) currentAmaSlopeMaxAsym = clamp(asMaxAsym, ${AS_ASYM_MIN}, ${AS_ASYM_MAX});
+            }
             const ordersEl = document.getElementById('orders-toggle');
             if (ordersEl) currentOrdersVisible = ordersEl.checked;
             setControls();
@@ -3721,6 +4028,10 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             document.getElementById('range-span-val').textContent = Number(input.value).toFixed(2) + 'x';
             preserveView(syncInputs);
         });
+        ['as-lb', 'as-ema', 'as-persist', 'as-max-s', 'as-max-asym'].forEach((id) => {
+            const input = document.getElementById(id);
+            if (input) input.addEventListener('input', () => preserveView(syncInputs));
+        });
 
         // Room to the right past the last bar (~12%): for the market panel
         // and future candles. Applied at init and on pair flip; user
@@ -3859,6 +4170,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 priceChart.root.appendChild(panel);
             }
             if (!gridSimCfg || !currentGridSimEnabled || !currentSimStats) { panel.style.display = 'none'; return; }
+            const asOverride = amaSlopeOverride();
             const st = currentSimStats;
             const priceThr = gridSimCfg.priceDeltaThresholdPercent;
             const slopeThr = gridSimCfg.slopeDeltaThresholdPercent;
@@ -3867,7 +4179,8 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             html += '<div style="color:#e8eef5">AMA \u0394 ' + (Number.isFinite(priceThr) ? Number(priceThr).toFixed(2) + '%' : '-') + ' <span style="color:#8b949e">(' + fmtSimSource(gridSimCfg.priceSource) + ')</span></div>';
             html += '<div style="color:#e8eef5">Slope \u0394 ' + (Number.isFinite(slopeThr) ? Number(slopeThr).toFixed(4) + '%/bar' : '-')
                 + ' <span style="color:#8b949e">(' + fmtSimSource(gridSimCfg.slopeSource) + (st.slopeTriggerArmed ? '' : ', off')
-                + (Number(gridSimCfg.slopePersistBars) > 1 ? ', persist ' + Number(gridSimCfg.slopePersistBars) : '')
+                + (Number(asOverride ? asOverride.slopePersistBars : gridSimCfg.slopePersistBars) > 1
+                    ? ', persist ' + Number(asOverride ? asOverride.slopePersistBars : gridSimCfg.slopePersistBars) : '')
                 + (Number.isFinite(Number(st.emaAlpha)) && Number(st.emaAlpha) < 1 ? ', ema ' + Number(st.emaAlpha).toFixed(3) : '') + ')</span></div>';
             if (st.lastResetIndex != null) {
                 const last = currentCandles[Math.max(0, Math.min(currentCandles.length - 1, currentSimLastIdx ?? 0))];

@@ -876,6 +876,19 @@ function normalizeMaxAsymmetryFactorValue(raw: unknown): number | null {
     return Math.min(MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR_MAX, n);
 }
 
+/** Per-bot persistence gate: >=1 is K, exactly 0 restores fire-on-first-crossing. */
+function normalizeAmaSlopePersistBarsValue(raw: unknown): number | null {
+    if (raw == null || raw === '') return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+}
+
+/** Per-bot grid minimum scale slots: 0 = no floor; negative/NaN fall through. */
+function normalizeMinScaleSlotsValue(raw: unknown): number | null {
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+}
+
 /** AMA-Slope lookback from general settings, clamped to the DW chart range. */
 function resolveAmaSlopeLookbackBarsFromGeneralSettings(settings: Record<string, unknown> | null) {
     return normalizeAmaSlopeLookbackValue((settings?.MARKET_ADAPTER as Record<string, unknown> | undefined)?.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS);
@@ -904,22 +917,31 @@ function applyBotEntrySignalOverrides(merged: AdapterTargetCfg, bot: Record<stri
         const lb = normalizeAmaSlopeLookbackValue(a.lookbackBars);
         const ema = a.emaAlpha == null || a.emaAlpha === '' ? null : normalizeAmaSlopeEmaAlpha(a.emaAlpha);
         const maxSlope = normalizeAmaMaxSlopePctValue(a.maxSlopePct);
-        if (lb != null || ema != null || maxSlope != null) {
+        // The gate has the same tri-state contract as resolveAmaSlopePersistBars:
+        // an explicit persistEnabled:false beats the global switch, and 0/1
+        // restore fire-on-first-crossing. Negative/NaN fall through.
+        const persistBars = normalizeAmaSlopePersistBarsValue(a.persistBars);
+        const persistEnabled = a.persistEnabled === true ? true : a.persistEnabled === false ? false : null;
+        if (lb != null || ema != null || maxSlope != null || persistBars != null || persistEnabled != null) {
             merged.amaSlope = {
                 ...(merged.amaSlope || {}),
                 ...(lb != null ? { lookbackBars: lb } : {}),
                 ...(ema != null ? { emaAlpha: ema } : {}),
                 ...(maxSlope != null ? { maxSlopePct: maxSlope } : {}),
+                ...(persistBars != null ? { persistBars } : {}),
+                ...(persistEnabled != null ? { persistEnabled } : {}),
             };
         }
     }
     const botBounds = bot?.asymmetricBounds;
     if (botBounds && typeof botBounds === 'object') {
         const factor = normalizeMaxAsymmetryFactorValue((botBounds as Record<string, unknown>).maxAsymmetryFactor);
-        if (factor != null) {
+        const minSlots = normalizeMinScaleSlotsValue((botBounds as Record<string, unknown>).minScaleSlots);
+        if (factor != null || minSlots != null) {
             merged.asymmetricBounds = {
                 ...(merged.asymmetricBounds as Record<string, unknown> | undefined || {}),
-                maxAsymmetryFactor: factor,
+                ...(factor != null ? { maxAsymmetryFactor: factor } : {}),
+                ...(minSlots != null ? { minScaleSlots: minSlots } : {}),
             };
         }
     }
