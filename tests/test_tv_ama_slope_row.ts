@@ -158,8 +158,20 @@ check('persist preview honors slope arm and reuses replay accepted slope', () =>
         'disabled/absent slope trigger in gridSimCfg must not get a fake fallback threshold');
     assert.ok(html.includes('const baseSim = gridSimCfg ? buildGridSimSeries(baseAma) : null;'),
         'sim is built whenever gridSim config is available so band can match replay');
-    assert.ok(html.includes('computeRangeBand(baseAma, baseSim ? baseSim.acceptedSlopePct : null)'),
-        'range band reuses replay acceptedSlopePct whenever sim is available');
+    assert.ok(html.includes('computeRangeBand(baseAma, baseSim ? baseSim.acceptedSlopePct : null, baseSim ? baseSim.center : null)'),
+        'range band reuses replay accepted slope and center whenever sim is available');
+});
+
+check('range band always uses sim accepted slope so AMA-price 1% rule re-seeds tilt', () => {
+    const html = render();
+    assert.ok(html.includes('const bandPersistSeries = (Array.isArray(persistedSlopeSeries) && persistedSlopeSeries.length === n)'),
+        'band should use sim accepted slope series whenever available, not only when persist gate is active');
+    assert.ok(html.includes('if (bandPersistSeries) {'),
+        'band should prefer replay accepted slope before fallback gate logic');
+    assert.ok(html.includes('The band tilt must follow the replay\'s accepted slope baseline'),
+        'comment should document AMA-price re-seed + slope persistence overlay');
+    assert.ok(html.includes('1% AMA-price reset steps are the standard'),
+        'range band should center on replay accepted center to reflect 1% price steps');
 });
 
 console.log(`AMA-Slope row tests: ${passed} passed, ${failed} failed`);

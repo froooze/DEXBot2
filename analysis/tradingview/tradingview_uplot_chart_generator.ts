@@ -778,7 +778,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                         <button type="button" class="reset-btn ama-preset-btn" data-ama-preset="AMA3" title="AMA3 (slow 83.5)">3</button>
                         <button type="button" class="reset-btn ama-preset-btn" data-ama-preset="AMA4" title="AMA4 (slow 99.3)">4</button>
                     </div>
-                    <div class="indicator" title="Range min/max built only from the live AMA price (red above, green below); Scale sizes it by AMA slope like the grid build. Turning either on also turns on what it needs (Range → AMA, Scale → Range + AMA)">
+                    <div class="indicator" title="Range band: when a grid-reset replay is available, it steps on accepted 1% AMA-price resets and uses the replay's accepted slope; otherwise it follows live AMA. Scale sizes it by AMA slope like the grid build. Turning either on also turns on what it needs (Range → AMA, Scale → Range + AMA)">
                         <label><input type="checkbox" id="range-toggle"${defaults.rangeEnabled ? ' checked' : ''}> Range</label>
                         <label title="Range Scaling: size the band by AMA slope like the grid build (trend side widens, opposite tightens) and fit the price axis to it. Turning it on also turns on Range and AMA"><input type="checkbox" id="range-scale-toggle"${defaults.rangeScaleEnabled ? ' checked' : ''}> Scale</label>
                         <span id="range-grid-wrap" style="display:inline" title="x-range around AMA (${RANGE_SPAN_MIN}x–${RANGE_SPAN_MAX}x)">
@@ -1780,14 +1780,18 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             vwapCache.set(cacheKey, out);
             return out;
         }
-        // Bot-grid range band: min/max derive ONLY from the live AMA price.
+        // Bot-grid range band: when a grid-reset replay is available, the band
+        // centers on the accepted (1% AMA-price step) center and tilts with the
+        // replay's accepted slope baseline, so the overlay reflects the same
+        // 1% price-reset + slope-persistence standard as the live grid. Without
+        // a replay (pool/pair charts), it falls back to live AMA price.
         // All math below runs the canonical market_adapter/grid sources,
         // embedded verbatim (not hand-copied): computeAverageAmaSlopePct,
         // computeAmaSlopeClipThreshold, applyAsymmetricBounds (+ metrics/base),
         // applyNarrowingSideGuard, parseRelativeMultiplier. With Range Scaling
         // on, the clipped AMA slope tilts the span-symmetric band like the
         // grid build: trend side widens, opposite side tightens. Painted
-        // red [AMA, upper], green [lower, AMA].
+        // red [center, upper], green [lower, center].
         // Never reads candles, pair-display mapping, or axis/zoom state —
         // inversion and timeframe sampling apply to the AMA first.
         // Canonical Huber-slope parameters, injected from MARKET_ADAPTER so the
@@ -1998,7 +2002,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             }
             return { upper, lower };
         }
-        function computeRangeBand(baseAma, persistedSlopeSeries) {
+        function computeRangeBand(baseAma, persistedSlopeSeries, acceptedCenterSeries) {
             const n = Array.isArray(baseAma) ? baseAma.length : 0;
             const upper = new Array(n).fill(null);
             const lower = new Array(n).fill(null);
@@ -2018,7 +2022,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             const inc = gridCfg && Number(gridCfg.incrementPercent) > 0 ? Number(gridCfg.incrementPercent) : null;
             const minSlots = Math.floor(Number(gridCfg && gridCfg.minScaleSlots) > 0 ? Number(gridCfg.minScaleSlots) : (Number(slopeCfg.minScaleSlots) || 0));
             // User x-range span (slider ${RANGE_SPAN_MIN}x–${RANGE_SPAN_MAX}x, default ${RANGE_SPAN_DEFAULT}x): the only
-            // width input — symmetric base min = AMA/span, max = AMA*span.
+            // width input — symmetric base min = center/span, max = center*span.
             const span = Math.min(${RANGE_SPAN_MAX}, Math.max(${RANGE_SPAN_MIN}, Number(currentRangeSpan) > 0 ? Number(currentRangeSpan) : ${RANGE_SPAN_DEFAULT}));
             // Canonical grid pipeline (ama_slope_model): adaptive percentile
             // clip over the AMA history, then offset + trend — the same numbers
@@ -2027,14 +2031,21 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             const clipEr = resolveSlopeErPeriod();
             const clipThreshold = computeAmaSlopeClipThreshold(baseAma, clipEr, lookback, clipPct);
             const slopeScaling = !!currentRangeScaleEnabled;
+            const centerSeries = (Array.isArray(acceptedCenterSeries) && acceptedCenterSeries.length === n)
+                ? acceptedCenterSeries
+                : null;
             if (!currentAmaEnabled || n === 0) return { upper, lower, trend };
             const bandSlopeEstimator = resolveChartSlopeEstimator();
             // Same canonical Huber -> EMA series the live adapter and the replay
             // use. The clip threshold above stays on raw Huber by design.
             const bandSlopeSeries = computeAmaSlopeEmaSeries(baseAma, clipEr, lookback, resolveSlopeEmaAlpha(), bandSlopeEstimator);
-            // Live preview of AMA-Slope persist: align with the resolved config
-            // (constants < general < bot) and, when a replay exists, with its
-            // acceptedSlopePct so band tilt and grid-sim replay stay consistent.
+            // The band tilt must follow the replay's accepted slope baseline
+            // whenever a sim exists. That baseline already reflects BOTH the
+            // 1% AMA-price delta rule (trigger A re-seeds slope on recenter)
+            // and AMA-slope persistence (trigger B). Using raw slope when
+            // persistBars<=1 would drop the price-rule re-seeding; gating on
+            // bandPersistGate alone would do the same. Only fall back to a
+            // local slope-only gate for pool/no-gridSim charts.
             const bandPersistBars = Math.max(1, Math.round(asOverride.slopePersistBars));
             const gridSimSlopeDeltaThr = Number(gridSimCfg && gridSimCfg.slopeDeltaThresholdPercent);
             const gridSimSlopeArmed = !!(gridSimCfg && gridSimCfg.slopeEnabled === true && Number.isFinite(gridSimSlopeDeltaThr) && gridSimSlopeDeltaThr > 0);
@@ -2042,7 +2053,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 ? gridSimSlopeDeltaThr
                 : (!gridSimCfg ? (${MARKET_ADAPTER.AMA_SLOPE_DELTA_THRESHOLD_PERCENT} / 100) * maxSlope : NaN);
             const bandPersistGate = bandPersistBars > 1 && Number.isFinite(bandSlopeDeltaThr) && bandSlopeDeltaThr > 0;
-            const bandPersistSeries = (bandPersistGate && Array.isArray(persistedSlopeSeries) && persistedSlopeSeries.length === n)
+            const bandPersistSeries = (Array.isArray(persistedSlopeSeries) && persistedSlopeSeries.length === n)
                 ? persistedSlopeSeries
                 : null;
             let bandAcceptedSlope = 0;
@@ -2052,52 +2063,60 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             for (let i = 0; i < n; i++) {
                 const ama = baseAma[i];
                 if (!Number.isFinite(ama) || ama <= 0) continue;
+                // 1% AMA-price reset steps are the standard: when a replay
+                // center exists, the overlay steps with accepted center rather
+                // than sliding continuously with live AMA.
+                const center = centerSeries && Number.isFinite(centerSeries[i]) && centerSeries[i] > 0
+                    ? centerSeries[i]
+                    : ama;
                 // Same shaped slope series the replay uses, so the band and the
                 // delta-s trigger measure one quantity. Pre-warmup bars stay null.
                 const slopePct = bandSlopeSeries[i];
                 if (slopePct == null || !Number.isFinite(slopePct)) continue;
                 let useSlope = slopePct;
-                if (bandPersistGate) {
-                    const persisted = bandPersistSeries ? bandPersistSeries[i] : null;
+                if (bandPersistSeries) {
+                    const persisted = bandPersistSeries[i];
                     if (Number.isFinite(persisted)) {
                         useSlope = persisted;
-                    } else if (!bandPersistSeries) {
-                        // Pool/no-gridSim fallback: slope-only confirmation gate.
-                        // Full price-trigger recentering is unavailable here, but
-                        // pool charts have no grid-sim price trigger config either.
-                        if (!bandSlopeInitialized) { bandAcceptedSlope = slopePct; bandSlopeInitialized = true; }
-                        const slopeDelta = slopePct - bandAcceptedSlope;
-                        if (Math.abs(slopeDelta) >= bandSlopeDeltaThr) {
-                            const pDir = slopeDelta > 0 ? 1 : -1;
-                            if (pDir === bandSlopePersistDir) bandSlopePersistCount++;
-                            else { bandSlopePersistDir = pDir; bandSlopePersistCount = 1; }
-                            if (bandSlopePersistCount >= bandPersistBars) {
-                                bandAcceptedSlope = slopePct;
-                                bandSlopePersistCount = 0;
-                                bandSlopePersistDir = 0;
-                            }
-                        } else {
+                    }
+                    // Before the replay has an accepted slope, keep raw slope so
+                    // the band does not jump to 0; the replay will take over once
+                    // it bootstraps.
+                } else if (bandPersistGate) {
+                    // Pool/no-gridSim fallback: slope-only confirmation gate.
+                    // Full price-trigger recentering is unavailable here, but
+                    // pool charts have no grid-sim price trigger config either.
+                    if (!bandSlopeInitialized) { bandAcceptedSlope = slopePct; bandSlopeInitialized = true; }
+                    const slopeDelta = slopePct - bandAcceptedSlope;
+                    if (Math.abs(slopeDelta) >= bandSlopeDeltaThr) {
+                        const pDir = slopeDelta > 0 ? 1 : -1;
+                        if (pDir === bandSlopePersistDir) bandSlopePersistCount++;
+                        else { bandSlopePersistDir = pDir; bandSlopePersistCount = 1; }
+                        if (bandSlopePersistCount >= bandPersistBars) {
+                            bandAcceptedSlope = slopePct;
                             bandSlopePersistCount = 0;
                             bandSlopePersistDir = 0;
                         }
-                        useSlope = bandAcceptedSlope;
+                    } else {
+                        bandSlopePersistCount = 0;
+                        bandSlopePersistDir = 0;
                     }
+                    useSlope = bandAcceptedSlope;
                 }
                 const csp = Math.max(-clipThreshold, Math.min(clipThreshold, useSlope));
                 const dir = Math.abs(csp) <= neutral ? 0 : (csp > 0 ? 1 : -1);
-                // Symmetric base from this bar's AMA and the user span —
-                // no chart or config price level.
-                let rMin = ama / span;
-                let rMax = ama * span;
+                // Symmetric base from accepted/replay center and the user span.
+                let rMin = center / span;
+                let rMax = center * span;
                 if (slopeScaling && dir !== 0) {
                     // Canonical tilt: clipped slope offset applied through
                     // asymmetric_bounds, then the narrowing-side guard.
                     const trendName = dir > 0 ? 'UP' : 'DOWN';
                     const slopeOffset = clamp(csp / maxSlope, -1, 1) * maxSlopeOffset;
                     const tilt = applyAsymmetricBounds({
-                        centerPrice: ama,
-                        minPrice: ama / span,
-                        maxPrice: ama * span,
+                        centerPrice: center,
+                        minPrice: center / span,
+                        maxPrice: center * span,
                         trend: trendName,
                         slopeOffset,
                         maxSlopeOffset,
@@ -2572,24 +2591,26 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 const iLo = Math.max(0, idxs[0] - 1);
                 const iHi = Math.min(xs.length - 1, idxs[1] + 1);
                 for (let i = iLo; i <= iHi; i++) {
-                    const a = currentAma[i];
+                    const mid = (Array.isArray(currentGridCenter) && Number.isFinite(currentGridCenter[i]) && currentGridCenter[i] > 0)
+                        ? currentGridCenter[i]
+                        : currentAma[i];
                     const up = currentRangeUpper[i];
                     const lo = currentRangeLower[i];
-                    if (!Number.isFinite(a) || a <= 0 || !Number.isFinite(up) || up <= a
-                            || !Number.isFinite(lo) || lo <= 0 || lo >= a) {
+                    if (!Number.isFinite(mid) || mid <= 0 || !Number.isFinite(up) || up <= mid
+                            || !Number.isFinite(lo) || lo <= 0 || lo >= mid) {
                         flush();
                         continue;
                     }
                     const x = u.valToPos(xs[i], 'x', true);
-                    const yA = u.valToPos(a, 'y', true);
+                    const yMid = u.valToPos(mid, 'y', true);
                     const yU = u.valToPos(up, 'y', true);
                     const yL = u.valToPos(lo, 'y', true);
-                    if (!Number.isFinite(x) || !Number.isFinite(yA) || !Number.isFinite(yU) || !Number.isFinite(yL)) {
+                    if (!Number.isFinite(x) || !Number.isFinite(yMid) || !Number.isFinite(yU) || !Number.isFinite(yL)) {
                         flush();
                         continue;
                     }
-                    segTop.push([x, yU, yA]);
-                    segBot.push([x, yL, yA]);
+                    segTop.push([x, yU, yMid]);
+                    segBot.push([x, yL, yMid]);
                 }
                 flush();
                 u.ctx.restore();
@@ -2771,7 +2792,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             // range band can reuse the replay's acceptedSlopePct and match the
             // same persistence/trigger semantics as the sim.
             const baseSim = gridSimCfg ? buildGridSimSeries(baseAma) : null;
-            const baseRange = computeRangeBand(baseAma, baseSim ? baseSim.acceptedSlopePct : null);
+            const baseRange = computeRangeBand(baseAma, baseSim ? baseSim.acceptedSlopePct : null, baseSim ? baseSim.center : null);
             currentRangeUpper = sampleSeriesByIndex(baseRange.upper, aggregated.idxs);
             currentRangeLower = sampleSeriesByIndex(baseRange.lower, aggregated.idxs);
             currentSimStats = baseSim ? baseSim.stats : null;
