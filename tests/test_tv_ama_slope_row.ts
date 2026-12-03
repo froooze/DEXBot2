@@ -76,7 +76,7 @@ check('third line exposes the five knobs with the requested bounds', () => {
     assert.deepStrictEqual(slider('as-max-s'), { min: 0, max: 1000 });
     assert.ok(html.includes('Max slope %/bar used to scale the tilt, logarithmic'), 'maxS knob documents the log range');
     assert.ok(html.includes('function asMaxSToSlider(') && html.includes('function asSliderToMaxS('), 'maxS log mapping helpers');
-    assert.deepStrictEqual(slider('as-max-asym'), { min: 0.2, max: 0.6 });
+    assert.deepStrictEqual(slider('as-max-asym'), { min: 0.15, max: 0.55 });
     assert.ok(/id="as-max-asym"[^>]*step="0\.001"/.test(html), 'maxAsym step reaches the 0.333 code default precisely');
 });
 
@@ -96,7 +96,7 @@ check('default markers and reset use constants, not the bot config', () => {
         ema: asConst('DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA', 0.041, 1),
         persist: asConst('AMA_SLOPE_PERSIST_BARS', 0, 10),
         maxS: asConst('DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT', 0.05, 0.2),
-        maxAsym: asConst('ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR', 0.2, 0.6),
+        maxAsym: asConst('ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR', 0.15, 0.55),
     });
     const defaults = payload.amaSlopeDefaults;
     assert.strictEqual(defaults.lb, 16, 'lb code default, not the bot-config seed');
@@ -156,10 +156,10 @@ check('persist preview honors slope arm and reuses replay accepted slope', () =>
         'range-band persist gate requires an armed slope trigger when gridSimCfg exists');
     assert.ok(/: \(!gridSimCfg \? \([\d.]+ \/ 100\) \* maxSlope : NaN\);/.test(html),
         'disabled/absent slope trigger in gridSimCfg must not get a fake fallback threshold');
-    assert.ok(html.includes('const needSimForPreview = currentAmaSlopePanelVisible && !!gridSimCfg;'),
-        'panel preview builds sim when gridSim config is available');
-    assert.ok(html.includes('computeRangeBand(baseAma, (needSimForPreview && baseSim) ? baseSim.acceptedSlopePct : null)'),
-        'range band reuses replay acceptedSlopePct for full preview semantics');
+    assert.ok(html.includes('const baseSim = gridSimCfg ? buildGridSimSeries(baseAma) : null;'),
+        'sim is built whenever gridSim config is available so band can match replay');
+    assert.ok(html.includes('computeRangeBand(baseAma, baseSim ? baseSim.acceptedSlopePct : null)'),
+        'range band reuses replay acceptedSlopePct whenever sim is available');
 });
 
 console.log(`AMA-Slope row tests: ${passed} passed, ${failed} failed`);

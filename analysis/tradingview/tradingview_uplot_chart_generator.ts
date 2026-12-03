@@ -73,8 +73,8 @@ const AS_MAX_S_MIN = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN;
 const AS_MAX_S_MAX = 0.2;
 // Log-mapped maxS slider: position 0 = 0.05 %/bar, 1000 = 0.2 %/bar.
 const AS_MAX_S_STEPS = 1000;
-const AS_ASYM_MIN = 0.2;
-const AS_ASYM_MAX = Math.min(0.6, MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR_MAX);
+const AS_ASYM_MIN = 0.15;
+const AS_ASYM_MAX = Math.min(0.55, MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR_MAX);
 
 function inferBaseIntervalSeconds(candles: unknown, fallback: number = 3600): number {
     if (!Array.isArray(candles) || candles.length < 2) return fallback;
@@ -1806,16 +1806,16 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         // replayed \u0394s trigger disagree about how far back to measure the
         // slope. The replay's already-resolved value wins; the constant is the
         // fallback for charts that carry no grid-sim data (pool/pair charts).
-        // The AMA-Slope row overrides the resolved bot config only while the
-        // button is on; with it off, gridSimCfg/rangeSlope stay authoritative.
+        // AMA-Slope knob values always drive the preview; panel visibility only
+        // shows/hides the controls, so on/off output stays identical unless knobs change.
         function amaSlopeOverride() {
-            return currentAmaSlopePanelVisible ? {
+            return {
                 lookbackBars: currentAmaSlopeLb,
                 emaAlpha: currentAmaSlopeEma,
                 slopePersistBars: currentAmaSlopePersist,
                 maxSlopePct: currentAmaSlopeMaxS,
                 maxAsymmetryFactor: currentAmaSlopeMaxAsym,
-            } : null;
+            };
         }
         function resolveSlopeLookbackBars() {
             const override = amaSlopeOverride();
@@ -2032,21 +2032,16 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             // Same canonical Huber -> EMA series the live adapter and the replay
             // use. The clip threshold above stays on raw Huber by design.
             const bandSlopeSeries = computeAmaSlopeEmaSeries(baseAma, clipEr, lookback, resolveSlopeEmaAlpha(), bandSlopeEstimator);
-            // Live preview for the AMA-Slope persist knob: when the panel is
-            // active, gate the slope used for tilt the same way trigger B gates
-            // resets. Prefer the replay's acceptedSlopePct (full semantics,
-            // including price-trigger recentering) when a grid-sim series is
-            // available; fall back to a slope-only confirmation gate only for
-            // pool charts with no gridSimCfg. When a grid-sim config is present,
-            // honor its slope arm (slopeEnabled + positive threshold); a disabled
-            // slope trigger must not preview a fake persist delay.
-            const bandPersistBars = asOverride ? Math.max(1, Math.round(asOverride.slopePersistBars)) : 1;
+            // Live preview of AMA-Slope persist: align with the resolved config
+            // (constants < general < bot) and, when a replay exists, with its
+            // acceptedSlopePct so band tilt and grid-sim replay stay consistent.
+            const bandPersistBars = Math.max(1, Math.round(asOverride.slopePersistBars));
             const gridSimSlopeDeltaThr = Number(gridSimCfg && gridSimCfg.slopeDeltaThresholdPercent);
             const gridSimSlopeArmed = !!(gridSimCfg && gridSimCfg.slopeEnabled === true && Number.isFinite(gridSimSlopeDeltaThr) && gridSimSlopeDeltaThr > 0);
             const bandSlopeDeltaThr = gridSimSlopeArmed
                 ? gridSimSlopeDeltaThr
                 : (!gridSimCfg ? (${MARKET_ADAPTER.AMA_SLOPE_DELTA_THRESHOLD_PERCENT} / 100) * maxSlope : NaN);
-            const bandPersistGate = !!(asOverride && bandPersistBars > 1 && Number.isFinite(bandSlopeDeltaThr) && bandSlopeDeltaThr > 0);
+            const bandPersistGate = bandPersistBars > 1 && Number.isFinite(bandSlopeDeltaThr) && bandSlopeDeltaThr > 0;
             const bandPersistSeries = (bandPersistGate && Array.isArray(persistedSlopeSeries) && persistedSlopeSeries.length === n)
                 ? persistedSlopeSeries
                 : null;
@@ -2772,12 +2767,11 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             currentAma = currentAmaEnabled ? sampleSeriesByIndex(baseAma, aggregated.idxs) : new Array(currentCandles.length).fill(null);
             // Grid-reset simulation: replayed on the 1h AMA series (so AMA input
             // changes re-run it), then sampled onto the active timeframe like
-            // every other indicator. Also built when the AMA-Slope panel is
-            // active so the range-band persist preview can reuse the replay's
-            // acceptedSlopePct (full semantics, incl. price-trigger recentering).
-            const needSimForPreview = currentAmaSlopePanelVisible && !!gridSimCfg;
-            const baseSim = (currentGridSimEnabled || needSimForPreview) ? buildGridSimSeries(baseAma) : null;
-            const baseRange = computeRangeBand(baseAma, (needSimForPreview && baseSim) ? baseSim.acceptedSlopePct : null);
+            // every other indicator. Build whenever gridSim config exists so the
+            // range band can reuse the replay's acceptedSlopePct and match the
+            // same persistence/trigger semantics as the sim.
+            const baseSim = gridSimCfg ? buildGridSimSeries(baseAma) : null;
+            const baseRange = computeRangeBand(baseAma, baseSim ? baseSim.acceptedSlopePct : null);
             currentRangeUpper = sampleSeriesByIndex(baseRange.upper, aggregated.idxs);
             currentRangeLower = sampleSeriesByIndex(baseRange.lower, aggregated.idxs);
             currentSimStats = baseSim ? baseSim.stats : null;
@@ -3870,22 +3864,20 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             currentRangeEnabled = document.getElementById('range-toggle').checked;
             currentRangeScaleEnabled = document.getElementById('range-scale-toggle').checked;
             currentRangeSpan = Math.min(${RANGE_SPAN_MAX}, Math.max(${RANGE_SPAN_MIN}, Math.round((Number(document.getElementById('range-span').value) || ${RANGE_SPAN_DEFAULT}) * 20) / 20));
-            if (currentAmaSlopePanelVisible) {
-                const asVal = (id) => {
-                    const n = Number(document.getElementById(id).value);
-                    return Number.isFinite(n) ? n : null;
-                };
-                const asLb = asVal('as-lb');
-                const asEma = asVal('as-ema');
-                const asPersist = asVal('as-persist');
-                const asMaxS = asVal('as-max-s');
-                const asMaxAsym = asVal('as-max-asym');
-                if (asLb != null) currentAmaSlopeLb = Math.round(clamp(asLb, ${AS_LOOKBACK_MIN}, ${AS_LOOKBACK_MAX}));
-                if (asEma != null) currentAmaSlopeEma = asSliderToEma(asEma);
-                if (asPersist != null) currentAmaSlopePersist = Math.round(clamp(asPersist, ${AS_PERSIST_MIN}, ${AS_PERSIST_MAX}));
-                if (asMaxS != null) currentAmaSlopeMaxS = asSliderToMaxS(asMaxS);
-                if (asMaxAsym != null) currentAmaSlopeMaxAsym = clamp(asMaxAsym, ${AS_ASYM_MIN}, ${AS_ASYM_MAX});
-            }
+            const asVal = (id) => {
+                const n = Number(document.getElementById(id).value);
+                return Number.isFinite(n) ? n : null;
+            };
+            const asLb = asVal('as-lb');
+            const asEma = asVal('as-ema');
+            const asPersist = asVal('as-persist');
+            const asMaxS = asVal('as-max-s');
+            const asMaxAsym = asVal('as-max-asym');
+            if (asLb != null) currentAmaSlopeLb = Math.round(clamp(asLb, ${AS_LOOKBACK_MIN}, ${AS_LOOKBACK_MAX}));
+            if (asEma != null) currentAmaSlopeEma = asSliderToEma(asEma);
+            if (asPersist != null) currentAmaSlopePersist = Math.round(clamp(asPersist, ${AS_PERSIST_MIN}, ${AS_PERSIST_MAX}));
+            if (asMaxS != null) currentAmaSlopeMaxS = asSliderToMaxS(asMaxS);
+            if (asMaxAsym != null) currentAmaSlopeMaxAsym = clamp(asMaxAsym, ${AS_ASYM_MIN}, ${AS_ASYM_MAX});
             const ordersEl = document.getElementById('orders-toggle');
             if (ordersEl) currentOrdersVisible = ordersEl.checked;
             setControls();
