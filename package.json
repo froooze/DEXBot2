@@ -188,6 +188,8 @@
     "./dist/modules/storage/node_adapter.js": false,
     "./dist/modules/key_store.js": false,
     "./dist/modules/paths.js": false,
+    "./dist/modules/account_bots.js": false,
+    "./dist/modules/bot_rename_migration.js": false,
     "./dist/modules/order/logger.js": false,
     "./dist/modules/order/export.js": false,
     "./dist/modules/order/utils/withPoolRef.js": false,

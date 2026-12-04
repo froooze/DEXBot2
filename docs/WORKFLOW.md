@@ -294,6 +294,13 @@ the canonical name is preferred in scripts and docs.
 > trail `logs/daemon-audit.jsonl` (and its rotated siblings) along with the rest
 > of the logs; the preview names it explicitly.
 
+> ℹ️ **Renaming in `dexbot bot` → 2) Modify** migrates persisted state (orders,
+> credit, triggers, fund registry, adapter state/overrides, caches, logs,
+> exports, PM2 entry) to the new name/key; occupied or locked targets are
+> reported and left alone. Stop the bot first, start it under the new name and
+> regenerate PM2 apps with `dexbot pm2`. The traded pair comes from
+> `assetA`/`assetB`, not the name.
+
 ## NPM Scripts for Branch Synchronization
 
 The following npm scripts provide safe, automated branch synchronization:

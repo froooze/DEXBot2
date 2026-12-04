@@ -103,6 +103,7 @@ import type { BotEntry, BotSettingsFile } from './bot_settings.js';
 import type { UnknownRecord } from './types.js';
 import { getWhitelistFlags, hasWhitelistEntry, setWhitelistFlags, renameWhitelistEntry, removeWhitelistEntry, whitelistFile, AMA_ONLY_WHITELIST_FLAGS } from './market_adapter_whitelist.js';
 import { BOT_LIVE_CONFIG_KEYS } from './runtime_settings.js';
+import { buildRenameIdentity, migrateBotStateOnRename, summarizeRenameMigration } from './bot_rename_migration.js';
 import { mergeSettings } from './settings_merge.js';
 import { getErrorMessage, getErrorCode } from './utils/errors.js';
 import { normalizeAssetSymbol } from './utils/asset_symbols.js';
@@ -1348,15 +1349,19 @@ function sameAdapterFlags(a: AdapterFlags, b: AdapterFlags): boolean {
  *   renames/moves the entry when the name changes; `new` starts empty.
  * @param {number} [sourceIndex=index] - Position the base entry currently
  *   occupies (differs from `index` only for copies).
- * @returns {Promise<{ data: any, commitAdapter: (() => 'saved'|'unchanged'|'failed')|null }|null>}
- *   The edited draft plus a commit hook for staged `6) Adapter` flags — the
- *   caller MUST run `commitAdapter()` only after its bots.json save succeeded
- *   (so a failed save never leaves the whitelist out of sync), or null when
- *   cancelled. The hook reports whether the whitelist write actually happened
+ * @param {string[]} [otherBotNames=[]] - Names of the other configured bots,
+ *   used to disambiguate `<name>-error.log` files that double as another
+ *   bot's out log.
+ * @returns {Promise<{ data: any, commitAdapter: (() => 'saved'|'unchanged'|'failed')|null, commitStateRename: (() => BotRenameReport)|null }|null>}
+ *   The edited draft plus two commit hooks. The caller MUST run both only
+ *   after its bots.json save succeeded (so a failed save never leaves either
+ *   the whitelist or the renamed state out of sync), or null when cancelled.
+ *   `commitAdapter()` reports whether the whitelist write actually happened
  *   ('saved'), was unnecessary ('unchanged'), or failed ('failed', already
- *   printed as a warning) so the caller can fold it into one status line.
+ *   printed as a warning). `commitStateRename()` is armed only on a modify
+ *   that changes the name/key and migrates every other persisted artifact.
  */
-async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: BotEditorMode = 'new', sourceIndex = index) {
+async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: BotEditorMode = 'new', sourceIndex = index, otherBotNames: string[] = []) {
     const data = normalizeBotDraft(base);
     // Display fallback for 7) AMA-Slope; absent bot fields mean "use global".
     const globalAma = loadGeneralSettings().MARKET_ADAPTER;
@@ -1663,6 +1668,18 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
     // save still writes nothing.
     const newKey = String(normalizeBotEntry(data, index).botKey || '');
     const adapterPlan = resolveAdapterCommitPlan({ baseKey: baseBotKey, newKey, isCopy });
+    // A modify that changes the name (or only its sanitized key) must move
+    // every OTHER persisted artifact too. New/copy never migrate: a copy keeps
+    // the source bot alive and a new bot has no prior state.
+    const renameIdentity = buildRenameIdentity(
+        baseEntry as { name?: unknown } | null,
+        baseBotKey,
+        String(data.name ?? '').trim(),
+        newKey,
+        mode,
+        otherBotNames,
+    );
+    const commitStateRename = renameIdentity ? () => migrateBotStateOnRename(renameIdentity) : null;
     const commitAdapter: (() => 'saved'|'unchanged'|'failed') | null = (stagedFlags || isNewBot || isCopy || adapterPlan.renameFrom) ? () => {
         const desired = stagedFlags || adapterFlags();
         // Read before any rename: for a rename the compare key still holds the
@@ -1686,7 +1703,7 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
     // draft (deep-copy of base + defaults, minus stripped runtime-managed fields).
     // A fixed whitelist here would silently drop custom overrides (logging, timing,
     // feeParams, gridLimits, poolRef, etc.) when the caller replaces the bot entry.
-    return { data: { ...data }, commitAdapter };
+    return { data: { ...data }, commitAdapter, commitStateRename };
 }
 
 /**
@@ -1944,13 +1961,24 @@ async function main() {
                     const idx = await selectBotIndex(config.bots, 'modify or leave (Enter/Esc)');
                     if (idx === null || idx === '\x1b') break;
                     try {
-                        const result = await promptBotData(config.bots[idx] as unknown as BotDraft, idx, 'modify');
+                        const otherBotNames = config.bots
+                            .filter((_, botIndex) => botIndex !== idx)
+                            .map((bot) => String(bot.name || ''));
+                        const result = await promptBotData(config.bots[idx] as unknown as BotDraft, idx, 'modify', idx, otherBotNames);
                         if (result) {
                             config.bots[idx] = result.data;
                             saveBotsConfig(config, filePath);
                             const adapterStatus = result.commitAdapter?.();
+                            const renameReport = result.commitStateRename?.();
                             const entry = result.data;
                             console.log(`saved settings '${entry.name}' in ${path.basename(filePath)}.${adapterStatus === 'saved' ? ' Adapter flags saved.' : ''}\n`);
+                            if (renameReport) {
+                                console.log(`Renamed state: ${summarizeRenameMigration(renameReport)}.`);
+                                for (const detail of [...renameReport.conflicts, ...renameReport.errors]) {
+                                    console.log(`${COLORS.yellow}  ! ${detail}${COLORS.reset}`);
+                                }
+                                console.log(`${COLORS.yellow}Restart the bot with the new name before trading; PM2 apps/log paths regenerate with 'dexbot pm2'.${COLORS.reset}`);
+                            }
                             console.log(`Live pickup (~1min, no reload needed): ${(BOT_LIVE_CONFIG_KEYS as readonly string[]).join(' / ')}.`);
                             console.log(`Grid geometry needs 'dexbot reset ${entry.name}' (or 'dexbot reload' for everything at once); market/account changes need 'dexbot reload'.\n`);
                         }

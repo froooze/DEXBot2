@@ -66,6 +66,7 @@ modules/
 ├── graceful_shutdown.ts           signal handling and cleanup
 ├── bots_file_lock.ts              profile write serialization
 ├── account_bots.ts                bots.json read/write
+├── bot_rename_migration.ts        persisted state migration on bot rename
 ├── broadcast_failure.ts           broadcast failure classification
 ├── chain_keys.ts                  master-password vault + signing-key retrieval
 ├── daemon_node_health.ts          daemon-side node failure ledger (shared rules)
