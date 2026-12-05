@@ -39,7 +39,7 @@ modules/
 ├── cli_start_output.ts            launcher notice formatting
 ├── cli_colors.ts                  shared CLI color palette + `colorize()`
 ├── cli_progress.ts                shared `[Tag]` lines: progress, section, warnings, summary, saved link
-├── liquidity_pool_ref.ts          pool id / pool token resolution (shared by liq/tv/dw)
+├── liquidity_pool_ref.ts          pool id / pool token resolution (shared by liq/tv/dw/vol)
 ├── chain_scan.ts                  batched object-id walk for list-less types (1.13/1.15)
 ├── asset_lookup.ts                case-insensitive asset refs (symbol/id) for every CLI
 ├── credential_runtime.ts          daemon socket/path helpers + private-path security

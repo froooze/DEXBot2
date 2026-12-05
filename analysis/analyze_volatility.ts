@@ -17,8 +17,13 @@
  * effect can be researched in isolation.
  *
  * Usage:
+ *   dexbot vol <bot|pool|AssetA/AssetB> --month 3   # one-step fetch + chart
  *   node dist/analysis/analyze_volatility.js \
  *     --file market_adapter/data/lp/<path>/<to>/<lp-candles>.json
+ *
+ * The one-step command passes the bot's resolved AMA config via --bot-key and
+ * a generated chart title via --title; research knobs stay on this analyzer
+ * for direct parameter sweeps.
  */
 
 import { getErrorMessage } from '../modules/utils/errors.js';
@@ -63,9 +68,11 @@ function parseArgs() {
         clamp:     number;
         quiet:     boolean;
         listBots:  boolean;
+        title:     string | null;
     } = {
         ...baseAnalysisConfig(),
         chartFile: DEFAULT_CHART_FILE,
+        title: null,
         threshold: DEFAULT_THRESHOLD,
         atrPeriod: DEFAULT_ATR_PERIOD,
         exponent: MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT,
@@ -77,6 +84,7 @@ function parseArgs() {
         const arg = args[i];
         if (consumeCommonAnalysisArg(arg, () => args[++i], config)) continue;
         if (arg === '--chart') config.chartFile = args[++i];
+        else if (arg === '--title') config.title = args[++i] ?? null;
         else if (arg === '--threshold') config.threshold = parseFloat(args[++i]);
         else if (arg === '--atr-period') {
             const next = parseInt(args[++i], 10);
@@ -163,7 +171,7 @@ async function main() {
             minWeight: MIN_WEIGHT,
             maxWeight: MAX_WEIGHT,
             marketAdapter: MARKET_ADAPTER,
-        }, 'ATR Volatility Research');
+        }, config.title || 'ATR Volatility Research');
 
         writeChartFile(config.chartFile, html);
 

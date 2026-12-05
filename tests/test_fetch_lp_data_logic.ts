@@ -146,7 +146,7 @@ async function testLpSequentialRetriesFailedRange() {
     fs.rmSync(dir, { recursive: true, force: true });
 }
 
-// After the month-shard refactor, dexbot tv/dw only write shard files. The
+// After the month-shard refactor, dexbot tv/dw/vol only write shard files. The
 // cached-context fast path (skip the blockchain connect) must recognize them
 // too, not just the whole-history export.
 function testLoadCachedFetchContextReadsShardOnlyCache() {

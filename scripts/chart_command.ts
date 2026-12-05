@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * Shared one-step chart-command pipeline behind `dexbot tv` and `dexbot dw`.
- * Both entries (scripts/tv.ts, scripts/dw.ts) are thin wrappers around run(cmd).
+ * Shared one-step chart-command pipeline behind `dexbot tv`, `dexbot dw` and
+ * `dexbot vol`. All three entries (scripts/tv.ts, scripts/dw.ts, scripts/vol.ts)
+ * are thin wrappers around run(cmd).
  *
  * Usage:
  *   dexbot tv <bot|pool|AssetA/AssetB> [--month N] [--chart <path>] [--feed|--pool|--book]
  *   dexbot dw <bot|pool|AssetA/AssetB> [--month N] [--chart <path>] [--feed|--pool|--book]
+ *   dexbot vol <bot|pool|AssetA/AssetB> [--month N] [--chart <path>] [--feed|--pool|--book]
  *
  * The pipeline owns everything up to the rendered HTML:
  *   1. parse target/flags (parseArgs),
@@ -18,9 +20,10 @@
  *   5. write the candles to a temp JSON file,
  *   6. spawn the renderer registered in RENDERERS[cmd].
  *
- * Steps 1–5 are identical for both commands. The only per-command differences
+ * Steps 1–5 are identical for every command. The only per-command differences
  * live in the RENDERERS table: exporter binary, title kind label, usage blurb,
- * plus the cmd-derived file prefix (tv_ / dw_) and log prefix ([tv] / [dw]).
+ * plus the cmd-derived file prefix (tv_ / dw_ / vol_) and log prefix
+ * ([tv] / [dw] / [vol]).
  */
 
 import fs from 'node:fs';
@@ -75,8 +78,11 @@ const DEFAULT_MONTHS = 3;
 const FEED_STALE_WARN_AGE_MS = 7 * 24 * 3600 * 1000;
 const CHUNK_MONTHS = 1;
 
-/** Chart command identity: 'tv' → TradingView exporter, 'dw' → dynamic-weight research chart. */
-type ChartCmd = 'tv' | 'dw';
+/**
+ * Chart command identity: 'tv' → TradingView exporter, 'dw' → dynamic-weight
+ * research chart, 'vol' → ATR volatility (symmetric shift) research chart.
+ */
+type ChartCmd = 'tv' | 'dw' | 'vol';
 
 /** The only part of the pipeline that differs between commands. */
 interface ChartRenderer {
@@ -107,6 +113,16 @@ const RENDERERS: Record<ChartCmd, ChartRenderer> = {
             'One-step dynamic-weight research chart (AMA slope + Kalman, Hurst/PE regime gate).',
             'A bot target feeds its resolved AMA config; research knobs (--alpha, --gain, --dw,',
             '--lb, --clip) stay on analysis/analyze_dynamic_weight.js.',
+        ],
+    },
+    vol: {
+        analyzerRel: ['analyze_volatility.js'],
+        exporterName: 'Volatility chart generator',
+        titleLabel: 'Volatility',
+        usageBlurb: [
+            'One-step volatility research chart: ATR-driven symmetric weight shift for dynamic weight.',
+            'A bot target feeds its resolved AMA config; research knobs (--threshold, --atr-period,',
+            '--exp, --scale-x, --clamp) stay on analysis/analyze_volatility.js.',
         ],
     },
 };
@@ -273,8 +289,8 @@ async function resolvePoolAssets(poolRef: string, bitsharesClient: ChainClientLi
     if (!db) throw new Error('BitShares client has no database API');
 
     // `poolRef` is a pool id (133 / 1.19.133) or a pool token (LP share-asset
-    // symbol); modules/liquidity_pool_ref owns both spellings so `tv`, `dw` and
-    // `liq` cannot drift on which pools they accept.
+    // symbol); modules/liquidity_pool_ref owns both spellings so `tv`, `dw`,
+    // `vol` and `liq` cannot drift on which pools they accept.
     const pool = await resolvePoolRef((method, args) => {
         const call = db[method];
         if (typeof call !== 'function') throw new Error(`Chain API '${method}' is not available on this node`);
@@ -416,7 +432,7 @@ async function run(cmd: ChartCmd): Promise<void> {
         // All three sources share ONE chunk-cache function (runCachedWindows)
         // in 1-month windows; the LP path additionally sets a per-chunk
         // timeout/retry budget. Reruns query only what is missing.
-        // No fetch logic is duplicated anywhere (tv/dw or vs. other tools).
+        // No fetch logic is duplicated anywhere (tv/dw/vol or vs. other tools).
         console.log(`[${cmd}] Fetching 1h candles (${months}mo, ${timeRange.gte.slice(0, 10)} → ${timeRange.lte.slice(0, 10)}) from ${sourceLabel} for ${assetA.symbol}/${assetB.symbol}...`);
         let candles: number[][];
         if (feedCtx) {
@@ -523,7 +539,7 @@ async function run(cmd: ChartCmd): Promise<void> {
                     : `${assetA.symbol}/${assetB.symbol}`;
         const title = botKey && botMeta?.name ? `${botMeta.name} · ${label} · 1h · ${renderer.titleLabel}` : `${label} · 1h · ${renderer.titleLabel}`;
         const analyzerArgs = ['--file', tmpFile, '--chart', chartFile, '--title', title];
-        // Both renderers resolve bot-scoped config themselves from the SAME
+        // Every renderer resolves bot-scoped config itself from the SAME
         // --bot-key (AMA config via resolveAmaConfig; tv additionally grid
         // bounds + order overlay). Explicit --ama-*-period forwarding was
         // dropped on purpose: it duplicated that resolution.

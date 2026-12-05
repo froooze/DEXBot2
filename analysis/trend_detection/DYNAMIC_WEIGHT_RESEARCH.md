@@ -222,7 +222,7 @@ effectiveSell = clamp(staticSell - trendOffset + symmetricDelta, MIN_WEIGHT, MAX
 effectiveBuy  = clamp(staticBuy  + trendOffset + symmetricDelta, MIN_WEIGHT, MAX_WEIGHT)
 ```
 
-The dedicated volatility research chart in `analysis/analyze_volatility.ts` uses the same math without any directional component.
+The dedicated volatility research chart (`dexbot vol <bot|pool|AssetA/AssetB>`, rendered by `analysis/analyze_volatility.ts`) uses the same math without any directional component.
 
 ### Hurst Exponent
 

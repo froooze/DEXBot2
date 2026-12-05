@@ -4,7 +4,7 @@
  * CHAIN ASSET LOOKUP (case-insensitive, one implementation)
  *
  * Every CLI path that takes an asset from a human — `dexbot asset <symbol>`,
- * `dexbot rich <asset...>`, `dexbot liq`/`tv`/`dw` pairs, the liquidity
+ * `dexbot rich <asset...>`, `dexbot liq`/`tv`/`dw`/`vol` pairs, the liquidity
  * analyzer's `--base/--quote`, pool tokens — resolves it through here.
  *
  * BitShares stores symbols canonically UPPERCASE and `get_assets` /

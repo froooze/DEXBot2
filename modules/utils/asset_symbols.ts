@@ -11,7 +11,7 @@
  * strict in-process comparisons such as `assetA === 'CORE'`. That is a
  * silent-wrong-answer class of bug, not a loud
  * one, so the conversion is done ONCE here and applied at every boundary that
- * accepts a pair from a human (CLI prompts, `dexbot tv`/`dw` targets) or hands
+ * accepts a pair from a human (CLI prompts, `dexbot tv`/`dw`/`vol` targets) or hands
  * a symbol to the chain (`lookup_asset_symbols`).
  *
  * Rules:
