@@ -1700,6 +1700,23 @@ async function testBootstrapFundDriftBlocksCreates() {
         assert.strictEqual(ownershipResult.reason, 'UNMAPPED_STARTUP_ORDERS',
             'unresolved startup ownership must keep CREATEs gated until reconciliation confirms ownership');
         assert.strictEqual(executeCalls, 0, 'ownership conflict must not broadcast CREATEs');
+
+        (manager as any)._unmappedStartupOrderIds = [];
+        (manager as any)._recoveryState = { inFlight: true };
+        const recoveryGrid = new WorkingGrid(manager.orders, { baseVersion: 0 });
+        const recoveryResult: any = await bot._updateOrdersOnChainBatchCOW({
+            workingGrid: recoveryGrid,
+            workingIndexes: recoveryGrid.getIndexes(),
+            workingBoundary: 0,
+            actions: [{
+                type: COW_ACTIONS.CREATE,
+                id: 'slot-1',
+                order: { id: 'slot-1', type: ORDER_TYPES.BUY, price: 1, size: 10, state: ORDER_STATES.VIRTUAL, orderId: null }
+            }]
+        });
+        assert.strictEqual(recoveryResult.reason, 'RECOVERY_IN_FLIGHT',
+            'COW must not broadcast while recovery is syncing and validating the master grid');
+        assert.strictEqual(executeCalls, 0, 'recovery-in-flight gate must refuse all broadcasts');
     } finally {
         chainOrders.executeBatch = originalExecuteBatch;
     }

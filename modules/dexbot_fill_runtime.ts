@@ -854,9 +854,15 @@ function computeFillConsumerBackoffMs(bot: BotLike, failures: number) {
  * @returns {boolean} true when the drain marker was consumed (tolerance widened)
  */
 export function consumeDeferredDrainMarker(bot: BotLike): boolean {
-    if (bot && bot._deferredFillsPending) {
+    // Bot-owned and manager-mirrored flags are set together; clear both
+    // symmetrically and only consume if either side is set, so a lingering
+    // manager mirror can never stay stuck while the bot flag reads false.
+    if (bot && (bot._deferredFillsPending || bot.manager?._deferredFillsPending)) {
         bot._deferredFillsPending = false;
-        if (bot.manager) bot.manager._orphanFillsCreditedAt = Date.now();
+        if (bot.manager) {
+            bot.manager._deferredFillsPending = false;
+            bot.manager._orphanFillsCreditedAt = Date.now();
+        }
         return true;
     }
     return false;
@@ -1461,6 +1467,7 @@ export function parkFillsForTotalsRetry(bot: BotLike, chainOrders: ChainOrdersLi
         // the single-flight / bootstrap branches in consumeFillQueue.
         bot._incomingFillQueue.unshift(...due);
         bot._deferredFillsPending = true;
+        if (bot.manager) bot.manager._deferredFillsPending = true;
         bot.manager?.logger?.log?.(
             `[FILL] Retrying ${due.length} totals-parked fill(s) (attempt ${freshAttempt + 1})`,
             'warn'
@@ -1533,7 +1540,10 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
     // geometry. The flag is consumed at lock acquire to widen the invariant
     // tolerance like an orphan credit (×5) for that drain cycle only — the
     // drain itself must not trip the fund invariant.
-    const markDeferredDrain = () => { bot._deferredFillsPending = true; };
+    const markDeferredDrain = () => {
+        bot._deferredFillsPending = true;
+        if (bot.manager) bot.manager._deferredFillsPending = true;
+    };
 
     if (bot._incomingFillQueue.length === 0) {
         // Settled: retire the deferred-retry counter so the deferral log

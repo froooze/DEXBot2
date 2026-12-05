@@ -1325,6 +1325,9 @@ export interface OrderManagerLike {
   _recoveryExhaustedAt?: number | null;
   _bootstrapFundDrift?: { reason: string; detectedAt: number } | null;
   _unmappedStartupOrderIds?: string[];
+  _startupOwnershipResyncRetryUsed?: boolean;
+  _startupOwnershipResyncRetryPending?: boolean;
+  _deferredFillsPending?: boolean;
   _skipEmptyReadConfirmDelay?: unknown;
   _readSingleOrderFn?: unknown;
   _batchReadOrdersFn?: unknown;

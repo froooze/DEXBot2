@@ -2123,6 +2123,7 @@ class DEXBot implements BotLike {
             // post-rebalance grid state; consumeFillQueue widens the fund
             // invariant tolerance for this cycle (orphan-equivalent).
             this._deferredFillsPending = true;
+            this.manager._deferredFillsPending = true;
             this._scheduleFillConsumerRestart(chainOrders);
         };
         regionEndHandler._isRegionEndDrain = true;

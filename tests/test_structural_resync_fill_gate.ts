@@ -240,6 +240,28 @@ async function testDeferredDrainDefersReload() {
 }
 
 // ---------------------------------------------------------------------------
+// 2b. Ownership requests made during a running structural resync get one follow-up.
+// ---------------------------------------------------------------------------
+async function testRunningResyncRearmsOneOwnershipFollowup() {
+    console.log('\n[2b] an ownership request swallowed by a running resync is re-armed once');
+    const { bot, calls } = makeBot('test_structural_resync_ownership_followup');
+    bot.manager._unmappedStartupOrderIds = ['live-unmapped'];
+    bot._wireStructuralGridResyncRequest();
+    bot._recoverFromPersistedGrid = async () => {
+        calls.push('reload');
+        await bot.manager.requestStructuralGridResync('startup reconcile left live chain orders unmapped', {});
+        return { success: true };
+    };
+
+    await bot.manager.requestStructuralGridResync('startup reconcile left live chain orders unmapped', {});
+    await waitFor(() => calls.length >= 2, 'the queued ownership follow-up');
+    await sleep(50);
+    check('one follow-up runs after the in-flight resync', calls, ['reload', 'reload']);
+    check('retry budget stays bounded', bot.manager._startupOwnershipResyncRetryUsed, true);
+    check('no third resync is recursively queued', Boolean(bot._structuralGridResyncTimer), false);
+}
+
+// ---------------------------------------------------------------------------
 // 3. An unsettled fill pipeline gets a dedicated max-defer cap
 // ---------------------------------------------------------------------------
 async function testUnsettledFillHasLongerCap() {
@@ -354,6 +376,7 @@ async function run() {
     await testPlacementRegionDefersReload();
     await testOtherInFlightFlagsDeferReload();
     await testDeferredDrainDefersReload();
+    await testRunningResyncRearmsOneOwnershipFollowup();
     await testUnsettledFillHasLongerCap();
     await testDeferClassChangeRestoresClock();
     await testAlternatingCauseStillForces();

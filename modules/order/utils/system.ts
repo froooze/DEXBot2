@@ -2338,6 +2338,7 @@ type FillPipelineFields = Pick<PipelineSourceLike, '_incomingFillQueue' | '_defe
     // Manager-scoped mirror of the bot's queue length. The fund invariant is
     // evaluated with the manager, so it cannot see the bot-owned queue directly.
     _fillQueuePendingCount?: unknown;
+    _deferredFillsPending?: unknown;
 };
 
 /** Pipeline state the fill blockers are derived from. `ok: false` means UNREADABLE, not settled. */
@@ -2397,7 +2398,10 @@ export function readFillPipelineState(source: unknown): FillPipelineState {
         return {
             ok: true,
             queued: Math.max(Array.isArray(queue) ? queue.length : 0, mirror),
-            deferred: outer._deferredFillsPending === true,
+            // Deferred-drain state is bot-owned, but recovery callers only
+            // have the manager. The manager mirror is kept in sync at each
+            // writer; OR the bot value when the caller provides the full bot.
+            deferred: outer._deferredFillsPending === true || mgr._deferredFillsPending === true,
             inFlight: Number.isFinite(inFlight) && inFlight > 0 ? inFlight : 0,
             owed: Array.isArray(crawls) ? crawls.length : 0,
         };

@@ -539,6 +539,9 @@ class OrderManager implements OrderManagerLike {
     _bootstrapFundDrift: { reason: string; detectedAt: number } | null;
     /** Live startup chain order IDs not yet proven to have unique grid-slot owners. */
     _unmappedStartupOrderIds: string[];
+    _deferredFillsPending: boolean;
+    _startupOwnershipResyncRetryUsed: boolean;
+    _startupOwnershipResyncRetryPending: boolean;
     _broadcastingFlag: number;
     _broadcastingStartedAt: number;
     _shuttingDown: boolean;
@@ -781,6 +784,9 @@ class OrderManager implements OrderManagerLike {
         this._endOfBootstrapValidationDone = false;
         this._bootstrapFundDrift = null;
         this._unmappedStartupOrderIds = [];
+        this._deferredFillsPending = false;
+        this._startupOwnershipResyncRetryUsed = false;
+        this._startupOwnershipResyncRetryPending = false;
         this._broadcastingFlag = 0;
         this._broadcastingStartedAt = 0;
         this._shuttingDown = false;

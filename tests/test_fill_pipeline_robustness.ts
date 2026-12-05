@@ -291,6 +291,21 @@ async function testDRAIN003_MarkerConsumedAtCycleStart() {
     console.log('✓ DRAIN-003 passed');
 }
 
+async function testDRAIN003b_ManagerMirrorOnlyClearsBoth() {
+    console.log('\n[DRAIN-003b] A manager-mirrored marker is consumed even if the bot flag reads false...');
+    const bot: any = {
+        _deferredFillsPending: false,
+        manager: { _deferredFillsPending: true, _orphanFillsCreditedAt: 0 },
+    };
+    assert.strictEqual(consumeDeferredDrainMarker(bot), true, 'manager mirror alone is a marker');
+    assert.strictEqual(bot.manager._deferredFillsPending, false, 'manager mirror cleared');
+    assert.strictEqual(bot._deferredFillsPending, false, 'bot flag cleared');
+    assert.ok(Number.isFinite(bot.manager._orphanFillsCreditedAt) && bot.manager._orphanFillsCreditedAt > 0,
+        'orphan-equivalent tolerance stamp applied');
+    assert.strictEqual(consumeDeferredDrainMarker(bot), false, 'second call is a no-op');
+    console.log('✓ DRAIN-003b passed');
+}
+
 async function testDEFER006_RegionAdvanceRearmsBound() {
     console.log('\n[DEFER-006] Advancing broadcast region re-arms the deferral bound...');
     const bound = Number(TIMING.FILL_BROADCAST_DEFER_MAX_MS);
@@ -421,6 +436,7 @@ async function runAllTests() {
     await testDRAIN001_DeferralMarksDrainResidue();
     await testDRAIN002_PipelineDeferralAlsoMarks();
     await testDRAIN003_MarkerConsumedAtCycleStart();
+    await testDRAIN003b_ManagerMirrorOnlyClearsBoth();
     console.log('\n=== All fill-pipeline robustness tests passed! ===');
 }
 

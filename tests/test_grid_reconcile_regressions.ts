@@ -3,6 +3,7 @@ const assert = require('assert');
 const {
     reconcileGridOrders,
     attemptResumePersistedGridByPriceMatch,
+    collectUnmappedStartupOrderIds,
 } = require('../modules/order/grid_reconcile');
 const { clearDuplicateOrphanDetection } = require('../modules/order/utils/order');
 const { ORDER_TYPES, ORDER_STATES } = require('../modules/constants');
@@ -951,6 +952,26 @@ async function testPersistentDuplicateEscalatesToWarn() {
 // + Phase 2 broadcast). If the stale-region watchdog force-released its lease
 // after planning, Phase 2 must be discarded — broadcasting the plan without the
 // region is the duplicate window the teardown exists to avoid.
+function testUnmappedStartupOwnershipUsesPostCancellationIdentity() {
+    const ids = collectUnmappedStartupOrderIds(
+        [{ id: 'live-mapped' }, { id: 'confirmed-cancel' }, { id: 'live-unmapped' }, { id: 'uncertain-create' }],
+        [{ orderId: 'live-mapped' }],
+        new Set(['confirmed-cancel'])
+    );
+    assert.deepStrictEqual(ids, ['live-unmapped', 'uncertain-create'],
+        'only live IDs without a current grid owner should remain gated; confirmed cancels are excluded');
+    // `gridOrderIds` superset: raw chain-id strings (e.g. confirmed Phase-2
+    // created ids whose `_applySync` registration failed) count as mapped.
+    const withPhase2 = collectUnmappedStartupOrderIds(
+        [{ id: 'phase2-created' }, { id: 'live-unmapped' }],
+        [{ orderId: 'live-mapped' }, 'phase2-created'],
+        new Set()
+    );
+    assert.deepStrictEqual(withPhase2, ['live-unmapped'],
+        'a Phase-2 created id already in the grid-id superset must not be misclassified as unmapped');
+    console.log('✅ Regression 9j passed: unmapped ownership is computed by identity after confirmed cancellations');
+}
+
 async function testPlanDiscardedWhenPlacementLeaseWasTornDown() {
     let leaseReleases = 0;
     let regionStarts = 0;
@@ -1004,6 +1025,7 @@ async function testPlanDiscardedWhenPlacementLeaseWasTornDown() {
     await testStartupRejectsChangedCancellationSnapshot();
     await testStartupAllowsUntouchedPlanAfterEarlierCorrectionCancel();
     await testStartupAmbiguousReadSkipsCancellations();
+    testUnmappedStartupOwnershipUsesPostCancellationIdentity();
     await testPlanDiscardedWhenPlacementLeaseWasTornDown();
     console.log('\n✅ Startup reconcile regression tests passed!\n');
 })().catch((err) => {

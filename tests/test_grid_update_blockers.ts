@@ -51,8 +51,10 @@ function testEachFillCode() {
     console.log('\n[2] Each fill counter maps to its own code');
     check('queued', codesOf({ _incomingFillQueue: [1, 2], manager: {} }), ['fill-queued']);
     check('deferred', codesOf({ _deferredFillsPending: true, manager: {} }), ['fill-deferred']);
+    check('manager-mirrored deferred drain', codesOf({ manager: { _deferredFillsPending: true } }), ['fill-deferred']);
     check('in flight', codesOf({ manager: { _fillBatchInFlight: 2 } }), ['fill-in-flight']);
     check('owed crawl', codesOf({ manager: { _pendingFillCrawls: [{ slotId: 'slot-1' }] } }), ['crawl-owed']);
+    check('combined deferred and owed state', codesOf({ manager: { _deferredFillsPending: true, _pendingFillCrawls: [{}] } }), ['fill-deferred', 'crawl-owed']);
 }
 
 function testUnreadableIsBlocked() {

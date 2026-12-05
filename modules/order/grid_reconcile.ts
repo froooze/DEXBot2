@@ -23,6 +23,31 @@ import type { OrderManagerLike, ChainOrder, ChainOrdersLike, ManagedOrder, Parse
 import { readSlotLifecycle } from './lifecycle.js';
 import type { PlacementLease } from '../order/placement_lock.js';
 
+/**
+ * Identity-based ownership check for a fresh, parsed startup snapshot. Side
+ * counts are insufficient: one live order may be unmapped while another slot
+ * is double-owned. `gridOrders` may contain managed orders (read `orderId`) or
+ * raw chain-id strings (e.g. confirmed Phase-2 created ids / `gridOrderIds`).
+ * Only confirmed cancellations are removed from the result.
+ */
+export function collectUnmappedStartupOrderIds(
+    chainOrders: Array<{ id?: unknown }>,
+    gridOrders: Iterable<{ orderId?: unknown } | string>,
+    confirmedCancelledIds: ReadonlySet<string> = new Set()
+): string[] {
+    const mappedIds = new Set<string>();
+    for (const order of gridOrders) {
+        if (typeof order === 'string') {
+            if (order) mappedIds.add(order);
+        } else if (order?.orderId) {
+            mappedIds.add(String(order.orderId));
+        }
+    }
+    return chainOrders
+        .map((order) => String(order?.id ?? ''))
+        .filter((id) => id && !mappedIds.has(id) && !confirmedCancelledIds.has(id));
+}
+
 function _startupChainSnapshotSignature(orders: ChainOrder[], manager: OrderManagerLike): Map<string, string> {
     const signature = new Map<string, string>();
     for (const raw of Array.isArray(orders) ? orders : []) {
@@ -904,25 +929,6 @@ export async function reconcileGridOrders({
                             gridOrderIds.add(co.id);
                         }
                     }
-                    // A count-balanced book can still be wrong: an UPDATE
-                    // may have been skipped because its destination slot became
-                    // owned by another chain order after Phase 1 planned it.
-                    // Do not infer identity from side counts. Preserve those live
-                    // orders and request a fresh structural reconcile after this
-                    // placement region is released.
-                    unmanagedStartupOrderIds = freshParsed
-                        .map((entry) => String(entry.chain?.id ?? ''))
-                        .filter((id) => id && !gridOrderIds.has(id) && !phase2CreatedOrderIds.has(id));
-                    manager._unmappedStartupOrderIds = unmanagedStartupOrderIds.slice();
-                    if (unmanagedStartupOrderIds.length > 0) {
-                        logger?.log?.(
-                            `Startup: ${unmanagedStartupOrderIds.length} live chain order(s) remain unmapped after reconcile ` +
-                            `(${unmanagedStartupOrderIds.slice(0, 8).join(', ')}${unmanagedStartupOrderIds.length > 8 ? ', …' : ''}); ` +
-                            `scheduling a fresh structural reconcile`,
-                            'error'
-                        );
-                    }
-
                     const queuedCancellationIds = new Set(
                         (Array.isArray(manager.ordersNeedingPriceCorrection) ? manager.ordersNeedingPriceCorrection : [])
                             .filter((entry: PendingPriceCorrection) => entry?.chainOrderId && (entry?.cancelOnly === true || entry?.isSurplus === true))
@@ -990,6 +996,7 @@ export async function reconcileGridOrders({
                         }
                     }
 
+                    const cancelledSurplusIds = new Set<string>();
                     if (staleSurplusCancels.length > 0) {
                         for (const sc of staleSurplusCancels) {
                             try {
@@ -1003,6 +1010,7 @@ export async function reconcileGridOrders({
                                     chainOrderObj: sc.chainOrderObj,
                                     releaseUntrackedFunds: true,
                                 });
+                                cancelledSurplusIds.add(String(sc.chainOrderObj.id));
                                 if (sc.sideLabel === 'SELL') cancelledSellCount++;
                                 else cancelledBuyCount++;
                                 logger?.log?.(`Startup: Cancelled stale surplus ${sc.sideLabel} order ${sc.chainOrderObj.id}`, 'info');
@@ -1010,6 +1018,34 @@ export async function reconcileGridOrders({
                                 logger?.log?.(`Startup: Failed to cancel surplus ${sc.sideLabel} ${sc.chainOrderObj.id}: ${getErrorMessage(e)}`, 'warn');
                             }
                         }
+                    }
+
+                    // Snapshot ownership only after all confirmed Phase-3
+                    // surplus cancellations. Do not retain a gate for an order
+                    // this reconcile successfully removed; ambiguous reads
+                    // leave the previous gate untouched (fail-closed).
+                    // `gridOrderIds` is the `manager.orders` superset: it also
+                    // includes confirmed Phase-2 created ids and adopted ids,
+                    // so a live order whose `_applySync` registration failed is
+                    // not misclassified as unmapped. Phase-3 above already used
+                    // this same set; keep ownership identity consistent.
+                    unmanagedStartupOrderIds = collectUnmappedStartupOrderIds(
+                        freshParsed.map((entry) => entry.chain),
+                        gridOrderIds,
+                        cancelledSurplusIds
+                    );
+                    manager._unmappedStartupOrderIds = unmanagedStartupOrderIds.slice();
+                    if (unmanagedStartupOrderIds.length === 0) {
+                        manager._startupOwnershipResyncRetryUsed = false;
+                        manager._startupOwnershipResyncRetryPending = false;
+                    }
+                    if (unmanagedStartupOrderIds.length > 0) {
+                        logger?.log?.(
+                            `Startup: ${unmanagedStartupOrderIds.length} live chain order(s) remain unmapped after reconcile ` +
+                            `(${unmanagedStartupOrderIds.slice(0, 8).join(', ')}${unmanagedStartupOrderIds.length > 8 ? ', …' : ''}); ` +
+                            `scheduling a fresh structural reconcile`,
+                            'error'
+                        );
                     }
 
                     finalChainSellCount = freshParsed.filter((x) => x.parsed.type === ORDER_TYPES.SELL).length - cancelledSellCount;

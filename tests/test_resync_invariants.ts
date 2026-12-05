@@ -273,6 +273,8 @@ async function runTests() {
         manager.accountId = '1.2.test';
         let active = false;
         let syncCalls = 0;
+        let createOwedDuringSync = false;
+        manager._orphanFillsCreditedAt = 123;
         manager.isPlanningActive = () => active;
         manager.fetchAccountTotals = async () => {
             const previous = manager.accountTotals?._lastFetchedAt || 0;
@@ -280,13 +282,15 @@ async function runTests() {
         };
         manager.syncFromOpenOrders = async () => {
             syncCalls++;
+            if (createOwedDuringSync) manager._pendingFillCrawls = [{ slotId: 'arrived-during-sync' }];
             return { filledOrders: [], updatedOrders: [] };
         };
         const originalMeta = chainOrders.readOpenOrdersWithMeta;
         const originalRead = chainOrders.readOpenOrders;
         const chainSnapshot = [{ id: '1.7.live', sell_price: { base: { amount: 100, asset_id: '1.3.0' }, quote: { amount: 100, asset_id: '1.3.1' } }, for_sale: 100, expiration: '2099-01-01T00:00:00' }];
+        let activatePlanningDuringRead = true;
         chainOrders.readOpenOrdersWithMeta = async () => {
-            active = true; // COW begins while recovery is awaiting the RPC.
+            if (activatePlanningDuringRead) active = true; // COW begins while recovery is awaiting the RPC.
             return { orders: chainSnapshot, truncated: false };
         };
         chainOrders.readOpenOrders = async () => chainSnapshot;
@@ -295,6 +299,35 @@ async function runTests() {
             assert.strictEqual(result.deferred, true, 'recovery must defer on an intervening grid mutation');
             assert.match(result.reason, /grid plan\/broadcast active/);
             assert.strictEqual(syncCalls, 0, 'a stale pre-broadcast snapshot must not be applied to the grid');
+            assert.strictEqual(manager._orphanFillsCreditedAt, 123,
+                'a deferred recovery must not clear the orphan-fill tolerance before sync');
+
+            // Manager-only recovery must see the mirror of the bot-owned deferred
+            // drain, and must not sync while an owed crawl is pending either.
+            active = false;
+            activatePlanningDuringRead = false;
+            manager._deferredFillsPending = true;
+            const deferred = await manager.accountant._performStateRecovery(manager);
+            assert.strictEqual(deferred.deferred, true, 'manager mirror must expose deferred fill residue');
+            assert.match(deferred.reason, /deferred=true/);
+            assert.strictEqual(syncCalls, 0, 'deferred drain must prevent recovery sync');
+
+            manager._deferredFillsPending = false;
+            manager._pendingFillCrawls = [{ slotId: 'slot-owed' }];
+            const owed = await manager.accountant._performStateRecovery(manager);
+            assert.strictEqual(owed.deferred, true, 'owed fill crawls must block recovery grid sync');
+            assert.match(owed.reason, /owed=1/);
+            assert.strictEqual(syncCalls, 0, 'owed crawl must prevent recovery sync');
+
+            manager._pendingFillCrawls = [];
+            manager._orphanFillsCreditedAt = 123;
+            createOwedDuringSync = true;
+            const postSyncDeferred = await manager.accountant._performStateRecovery(manager);
+            assert.strictEqual(postSyncDeferred.deferred, true,
+                'pipeline activity that begins during sync must defer recovery validation');
+            assert.strictEqual(syncCalls, 1, 'settled pre-sync state should be synced once');
+            assert.strictEqual(manager._orphanFillsCreditedAt, 123,
+                'a post-sync deferral must not clear the orphan-fill tolerance');
         } finally {
             chainOrders.readOpenOrdersWithMeta = originalMeta;
             chainOrders.readOpenOrders = originalRead;

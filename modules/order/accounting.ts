@@ -1017,11 +1017,6 @@ class Accountant {
                 reason: 'Recovery fetch did not refresh accountTotals (chain read failed or returned no balances) — deferring to next reconcile cycle instead of validating stale/optimistic balances',
             };
         }
-        // After a fresh chain fetch, reset the orphan-fill credit
-        // timestamp. The fetched values now incorporate on-chain fill
-        // proceeds, so the temporary invariant tolerance is no longer needed.
-        mgr._orphanFillsCreditedAt = null;
-
         // 2. Sync from open orders
         // An empty/truncated read is ambiguous — the account is either genuinely
         // empty or the node is lagging/capped (fresh orders omitted). Running
@@ -1048,14 +1043,14 @@ class Accountant {
         // Treat unreadable pipeline state the same way; recovery can retry from
         // the next regular sync/invariant wake without spending an attempt.
         const recoveryPipeline = readFillPipelineState(mgr);
-        const gridMutationActive = mgr.isPlanningActive?.() === true
-            || mgr.isBroadcastingActive?.() === true;
+        const gridMutationActive = mgr.isPlanningActive?.() === true;
         if (!recoveryPipeline.ok || recoveryPipeline.inFlight > 0
-            || recoveryPipeline.queued > 0 || recoveryPipeline.deferred || gridMutationActive) {
+            || recoveryPipeline.queued > 0 || recoveryPipeline.deferred
+            || recoveryPipeline.owed > 0 || gridMutationActive) {
             const activity = !recoveryPipeline.ok
                 ? `fill pipeline unreadable (${recoveryPipeline.error || 'unknown'})`
                 : gridMutationActive ? 'grid plan/broadcast active'
-                    : `fill pipeline unsettled (inFlight=${recoveryPipeline.inFlight}, queued=${recoveryPipeline.queued}, deferred=${recoveryPipeline.deferred})`;
+                    : `fill pipeline unsettled (inFlight=${recoveryPipeline.inFlight}, queued=${recoveryPipeline.queued}, deferred=${recoveryPipeline.deferred}, owed=${recoveryPipeline.owed})`;
             return {
                 isValid: false,
                 deferred: true,
@@ -1067,6 +1062,21 @@ class Accountant {
         // mapping against open orders; re-applying optimistic accounting deltas here
         // double-counts commitment changes and can amplify invariant drift.
         const syncResult = await mgr.syncFromOpenOrders(openOrders, { skipAccounting: true });
+        const postSyncPipeline = readFillPipelineState(mgr);
+        const postSyncGridMutationActive = mgr.isPlanningActive?.() === true;
+        if (!postSyncPipeline.ok || postSyncPipeline.inFlight > 0 || postSyncPipeline.queued > 0
+            || postSyncPipeline.deferred || postSyncPipeline.owed > 0 || postSyncGridMutationActive) {
+            return {
+                isValid: false,
+                deferred: true,
+                reason: 'Recovery validation deferred: fill/grid work became active during open-order sync; retry with settled state',
+            };
+        }
+        // Clear only the orphan buffer that predates the authoritative totals
+        // fetch. A fill credited while this recovery was in flight must retain
+        // its temporary tolerance until a later fetch includes it.
+        const orphanCreditedAt = Number(mgr._orphanFillsCreditedAt) || 0;
+        if (orphanCreditedAt < fetchedAfter) mgr._orphanFillsCreditedAt = null;
         const unmatchedChainOrders = Array.isArray(syncResult?.unmatchedChainOrders)
             ? syncResult.unmatchedChainOrders
             : [];

@@ -4062,6 +4062,7 @@ function drainFillQueueAfterPipelineClear(bot: BotLike) {
         if (!bot._incomingFillQueue || bot._incomingFillQueue.length === 0) return;
         bot._log(`[FILL-QUEUE] Pipeline cleared; draining ${bot._incomingFillQueue.length} deferred fill(s).`, 'info');
         bot._deferredFillsPending = true;
+        if (bot.manager) bot.manager._deferredFillsPending = true;
         scheduleFillConsumerRestartFn(bot, chainOrders);
     } catch {}
 }
@@ -4122,8 +4123,23 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
 
         if (bot._structuralGridResyncRunning || bot._structuralGridResyncTimer) {
             const why = bot._structuralGridResyncRunning ? 'already running' : 'already scheduled';
-            bot._warn(`[RECOVERY] Structural resync skip (${why}): ${reason}`);
-            return { skipped: true, reason: `structural grid resync ${why}` };
+            const ownershipRetry = reason === 'startup reconcile left live chain orders unmapped'
+                && bot._structuralGridResyncRunning > 0
+                && Array.isArray(bot.manager._unmappedStartupOrderIds)
+                && bot.manager._unmappedStartupOrderIds.length > 0
+                && bot.manager._startupOwnershipResyncRetryUsed !== true;
+            if (ownershipRetry) {
+                // The current structural resync may itself have discovered the
+                // ownership conflict. Queue exactly one follow-up so the request
+                // is not lost inside its own running guard; the manager's
+                // persistent CREATE gate remains until a later snapshot proves
+                // ownership. A single retry avoids an endless rebuild loop if
+                // the conflict is not automatically resolvable.
+                bot.manager._startupOwnershipResyncRetryUsed = true;
+                bot.manager._startupOwnershipResyncRetryPending = true;
+            }
+            bot._warn(`[RECOVERY] Structural resync skip (${why}): ${reason}${ownershipRetry ? ' — one ownership follow-up queued' : ''}`);
+            return { skipped: true, reason: `structural grid resync ${why}`, requeued: ownershipRetry };
         }
 
         const unmatchedCount = Array.isArray(details?.unmatchedChainOrders)
@@ -4335,6 +4351,23 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                 bot._structuralGridResyncRunning--;
                 if (bot.manager?._recoveryState) {
                     bot.manager._recoveryState = { ...bot.manager._recoveryState, structuralResyncRequested: false };
+                }
+                const retryOwnershipResync = bot.manager?._startupOwnershipResyncRetryPending === true
+                    && Array.isArray(bot.manager._unmappedStartupOrderIds)
+                    && bot.manager._unmappedStartupOrderIds.length > 0
+                    && !bot._shuttingDown;
+                if (bot.manager) bot.manager._startupOwnershipResyncRetryPending = false;
+                if (retryOwnershipResync && typeof bot.manager?.requestStructuralGridResync === 'function') {
+                    void Promise.resolve().then(() => bot.manager!.requestStructuralGridResync!(
+                        'startup reconcile left live chain orders unmapped',
+                        { orderIds: bot.manager?._unmappedStartupOrderIds || [], source: 'startup-ownership-follow-up' }
+                    )).then((result) => {
+                        if (result?.skipped) {
+                            bot._warn(`[RECOVERY] Ownership follow-up resync was not scheduled (${result.reason || 'request skipped'}); CREATEs remain gated pending a later reconcile.`);
+                        }
+                    }).catch((retryErr) => {
+                        bot._warn(`[RECOVERY] Ownership follow-up resync scheduling failed: ${getErrorMessage(retryErr)}; CREATEs remain gated.`);
+                    });
                 }
             }
         };

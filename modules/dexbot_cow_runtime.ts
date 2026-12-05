@@ -3941,6 +3941,20 @@ function clampPostFillUpdateSize(bot: BotLike, masterOrder: ManagedOrder, newSiz
  */
 async function runPreBroadcastGuards(bot: BotLike, cowResult: CowResult): Promise<PreBroadcastGuardResult> {
     const { actions } = cowResult;
+    const recoveryState = bot.manager?._recoveryState;
+    const recoveryInFlight = recoveryState?.inFlight === true || Number(bot._recoverySyncInFlight) > 0;
+    if (actions.length > 0 && recoveryInFlight) {
+        bot.manager.logger.log?.(
+            `[RECOVERY-IN-FLIGHT] Deferring ${actions.length} COW action(s) before broadcast; ` +
+            'state recovery must finish its chain/grid validation first.',
+            'warn'
+        );
+        popPushedWorkingGrid(bot, cowResult);
+        return {
+            proceed: false,
+            result: { executed: false, aborted: true, reason: 'RECOVERY_IN_FLIGHT', hadRotation: false }
+        };
+    }
     const chainOrderCandidates = Array.isArray(bot.manager?._lastUnmatchedChainOrders)
         ? bot.manager._lastUnmatchedChainOrders
         : [];
