@@ -295,14 +295,15 @@ assert.strictEqual(
 
 // General settings -> AMA-Slope signal shape (bot editor line 7). Bounds mirror
 // the DW research chart; per-market/bot overrides still win after this merge.
+const validLookback = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX;
 {
     const settings = { MARKET_ADAPTER: {
-        DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS: 32,
+        DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS: validLookback,
         DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA: 0.1,
         DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT: 0.2,
         ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR: 0.4,
     } };
-    assert.strictEqual(resolveAmaSlopeLookbackBarsFromGeneralSettings(settings), 32, 'lookback from settings');
+    assert.strictEqual(resolveAmaSlopeLookbackBarsFromGeneralSettings(settings), validLookback, 'lookback from settings');
     assert.strictEqual(resolveAmaSlopeEmaAlphaFromGeneralSettings(settings), 0.1, 'EMA alpha from settings');
     assert.strictEqual(resolveAmaMaxSlopePctFromGeneralSettings(settings), 0.2, 'max slope has no upper cap');
     assert.strictEqual(resolveMaxAsymmetryFactorFromGeneralSettings(settings), 0.4, 'max asymmetry from settings');
@@ -312,7 +313,7 @@ assert.strictEqual(
         {},
         settings
     );
-    assert.strictEqual(cfg.amaSlope.lookbackBars, 32, 'settings lookback should reach cfg');
+    assert.strictEqual(cfg.amaSlope.lookbackBars, validLookback, 'settings lookback should reach cfg');
     assert.strictEqual(cfg.amaSlope.emaAlpha, 0.1, 'settings EMA alpha should reach cfg');
     assert.strictEqual(cfg.amaSlope.maxSlopePct, 0.2, 'settings max slope should reach cfg');
     assert.strictEqual(cfg.asymmetricBounds.maxAsymmetryFactor, 0.4, 'settings max asymmetry should reach cfg');
@@ -338,11 +339,11 @@ assert.strictEqual(resolveMaxAsymmetryFactorFromGeneralSettings({ MARKET_ADAPTER
     };
     const bot = {
         name: 'ama-slope-override-test',
-        amaSlope: { lookbackBars: 32, emaAlpha: 0.1, maxSlopePct: 0.2 },
+        amaSlope: { lookbackBars: validLookback, emaAlpha: 0.1, maxSlopePct: 0.2 },
         asymmetricBounds: { maxAsymmetryFactor: 0.4 },
     };
     const cfg = resolveBotCfg(bot, globals);
-    assert.strictEqual(cfg.amaSlope.lookbackBars, 32, 'bots.json lookback should win');
+    assert.strictEqual(cfg.amaSlope.lookbackBars, validLookback, 'bots.json lookback should win');
     assert.strictEqual(cfg.amaSlope.emaAlpha, 0.1, 'bots.json EMA alpha should win');
     assert.strictEqual(cfg.amaSlope.maxSlopePct, 0.2, 'bots.json max slope should win');
     assert.strictEqual(cfg.asymmetricBounds.maxAsymmetryFactor, 0.4, 'bots.json max asymmetry should win');

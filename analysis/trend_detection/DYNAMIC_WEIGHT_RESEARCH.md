@@ -96,7 +96,7 @@ Output: `analysis/charts/dynamic_weight_chart.html` (open in browser)
 | `--chart` | `analysis/charts/dynamic_weight_chart.html` | Output HTML path |
 | `--alpha` | `0.5` | Initial α blend (0 = pure Kalman, 1 = pure AMA) |
 | `--dw` | `0.50` | Initial displacement weight (0 = pure velocity, 1 = full displacement) |
-| `--lb` | `16` | Initial lookback bars (4-32) for AMA slope calculation |
+| `--lb` | `16` | Initial lookback bars (4-24) for AMA slope calculation |
 | `--gain` | `1.0` | Initial gain multiplier |
 | `--clip` | `10` | Initial clip percentile |
 | `--quiet` | `false` | Suppress console output |
@@ -165,8 +165,8 @@ All panels share aligned vertical time grid lines, and the bottom output panel s
 | Knob | Range | Default | Purpose |
 |------|-------|---------|---------|
 | **nz%** | 0–1 | 0.00 | Neutral zone: dead-band below which offset is forced to 0 |
-| **lb** | 8–48 | 16 | Logarithmic. Lookback bars for the Huber AMA slope fit |
-| **ema** | 0.0408–1 | 0.25 | Logarithmic. EMA alpha on the slope series: left = 1 (off), right = 48-bar equivalent (`2/(N+1)`), matching the lb ceiling. Same helper/default as the live adapter |
+| **lb** | 4–24 | 16 | Logarithmic. Lookback bars for the Huber AMA slope fit |
+| **ema** | 0.08–1 | 0.25 | Logarithmic. EMA alpha on the slope series: left = 1 (off), right = 24-bar equivalent (`2/(N+1)`), matching the lb ceiling. Same helper/default as the live adapter |
 | **amaS%** | 0.05–0.2 | 0.1 | Logarithmic. Gear ratio for per-bar AMA slope saturation |
 | **kalS%** | 0.75–1.5 | 1.2 | Logarithmic. Gear ratio for Kalman composite saturation |
 | **clip%** | 0–20 | 10 | Percentile clip: filters extreme inputs (0 = off) |

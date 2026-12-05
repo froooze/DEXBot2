@@ -81,7 +81,9 @@ function testNormalizerClampsAndDefaults() {
     assert.strictEqual(normalizeAmaSlopeEmaAlpha(NaN), MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA);
     assert.strictEqual(normalizeAmaSlopeEmaAlpha(0), MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA);
     assert.strictEqual(normalizeAmaSlopeEmaAlpha(2), MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MAX);
-    assert.strictEqual(normalizeAmaSlopeEmaAlpha(0.05), 0.05);
+    const minAlpha = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN;
+    assert.strictEqual(normalizeAmaSlopeEmaAlpha(minAlpha), minAlpha);
+    assert.strictEqual(normalizeAmaSlopeEmaAlpha(minAlpha / 2), minAlpha, 'below-min alpha clamps up to the 24-bar-equivalent floor');
 }
 
 function testAmaSlopeWeightsUsesSuppliedSeries() {

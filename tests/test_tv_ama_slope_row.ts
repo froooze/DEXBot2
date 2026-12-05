@@ -67,10 +67,10 @@ check('third line exposes the five knobs with the requested bounds', () => {
         assert.ok(m, `${id} slider exists`);
         return { min: Number(m![1]), max: Number(m![2]) };
     };
-    assert.deepStrictEqual(slider('as-lb'), { min: 8, max: 48 });
-    // EMA position is log-mapped to alpha 1 (left) → 0.041 (right).
+    assert.deepStrictEqual(slider('as-lb'), { min: 4, max: 24 });
+    // EMA position is log-mapped to alpha 1 (left) → 0.08 (right).
     assert.deepStrictEqual(slider('as-ema'), { min: 0, max: 1000 });
-    assert.ok(html.includes('logarithmic: left = 1 (off), right = 0.041'), 'EMA knob documents the log range');
+    assert.ok(html.includes('logarithmic: left = 1 (off), right = 0.08'), 'EMA knob documents the log range');
     assert.ok(html.includes('function asEmaToSlider(') && html.includes('function asSliderToEma('), 'log mapping helpers');
     assert.deepStrictEqual(slider('as-persist'), { min: 0, max: 10 });
     // maxS position is log-mapped to 0.05 → 0.2 %/bar.
@@ -93,8 +93,8 @@ check('default markers and reset use constants, not the bot config', () => {
     const html = render();
     const payload = JSON.parse(html.match(/<script id="payload" type="application\/json">([\s\S]*?)<\/script>/)![1]);
     assert.deepStrictEqual(payload.amaSlopeDefaults, {
-        lb: asConst('DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS', 8, 48),
-        ema: asConst('DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA', 0.041, 1),
+        lb: asConst('DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS', 4, 24),
+        ema: asConst('DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA', 0.08, 1),
         persist: asConst('AMA_SLOPE_PERSIST_BARS', 0, 10),
         maxS: asConst('DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT', 0.05, 0.2),
         maxAsym: asConst('ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR', 0.15, 0.55),

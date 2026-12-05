@@ -35,6 +35,7 @@ function restoreFs() {
 }
 
 function testResolveBotCfgWiresMissingPairAndBotOverrides() {
+    const { MARKET_ADAPTER } = require('../modules/constants');
     const settingsJson = {
         pairs: [
             {
@@ -50,7 +51,7 @@ function testResolveBotCfgWiresMissingPairAndBotOverrides() {
                     amaSlopeDeltaThresholdPercent: 0.22,
                     amaSlope: {
                         maxSlopePct: 1.2,
-                        emaAlpha: 0.05,
+                        emaAlpha: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN,
                     },
                     kalmanSlope: {
                         maxSlopePct: 1.2,
@@ -105,6 +106,7 @@ function testResolveBotCfgWiresMissingPairAndBotOverrides() {
 }
 
 function testResolveBotCfgWiresMissingPairOverridesWithoutBotOverride() {
+    const { MARKET_ADAPTER } = require('../modules/constants');
     const settingsJson = {
         pairs: [
             {
@@ -120,7 +122,7 @@ function testResolveBotCfgWiresMissingPairOverridesWithoutBotOverride() {
                     amaSlopeDeltaThresholdPercent: 0.21,
                     amaSlope: {
                         maxSlopePct: 1.15,
-                        emaAlpha: 0.05,
+                        emaAlpha: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN,
                     },
                     kalmanSlope: {
                         maxSlopePct: 1.15,
@@ -154,7 +156,7 @@ function testResolveBotCfgWiresMissingPairOverridesWithoutBotOverride() {
         'pair override should apply for amaSlopeDeltaThresholdPercent'
     );
     assert.strictEqual(merged.amaSlope.maxSlopePct, 1.15, 'pair override should apply for amaSlope.maxSlopePct');
-    assert.strictEqual(merged.amaSlope.emaAlpha, 0.05, 'pair override should apply for amaSlope.emaAlpha');
+    assert.strictEqual(merged.amaSlope.emaAlpha, MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN, 'pair override should apply for amaSlope.emaAlpha');
     assert.strictEqual(merged.kalmanSlope.maxSlopePct, 1.15, 'pair override should apply for kalmanSlope.maxSlopePct');
 }
 

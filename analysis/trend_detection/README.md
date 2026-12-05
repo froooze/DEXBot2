@@ -43,7 +43,7 @@ This folder contains the chart generators and re-export shims used by the analys
   `--slope-ema-alpha <a>` (alias `--ema-alpha`) pins the EMA applied to the
   per-bar Huber slope in the reset replay. Default is the centralized
   `DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` (0.25); `1` disables smoothing (raw
-  Huber), and values are clamped to `[2/49, 1]` exactly as in live config and
+  Huber), and values are clamped to `[2/25, 1]` exactly as in live config and
   `backtest_bot_fitting`. The applied value is printed in the run header and
   stored in the JSON `meta`, so two sweeps with different alphas are comparable.
   This backtest previously always replayed α=1 (the `simulateGridResetSeries`

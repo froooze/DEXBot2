@@ -51,6 +51,9 @@ opencode.json
 .codex
 .npmrc
 
+# Agent local-history undo sidecars (no-session runs resolve the session dir to cwd)
+local-history/
+
 # Market adapter runtime/user-specific artifacts
 market_adapter/data/
 market_adapter/state/

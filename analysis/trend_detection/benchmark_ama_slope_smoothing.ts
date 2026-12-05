@@ -486,8 +486,8 @@ function metrics(series: Num[], raw: Num[], truth: Num[], truthHalf: number): Me
     const roughness = secondCount > 0 ? secondSq / secondCount : 0;
     const meanSlope = finite > 0 ? sumSigned / finite : 0;
     // Wide enough that the heaviest allowed EMA (alpha at the centralized
-    // minimum, ~24-bar group delay) does not hit the search cap and report a
-    // censored lag.
+    // minimum, whose mean lag is (1-alpha)/alpha bars) does not hit the search
+    // cap and report a censored lag.
     const maxLag = Math.max(1, truthHalf * 4);
     const xc = crossCorrelationLag(series, truth, maxLag);
 

@@ -5505,9 +5505,10 @@ async function testDynamicWeightChartParityMatchesLiveService() {
         'default EMA alpha should be reported in the persisted payload');
     assert.strictEqual(result.weights.meta.amaSlope.emaAlpha, MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA,
         'default EMA alpha should be reported in service metadata');
-    const emaCfg = { ...cfg, amaSlope: { ...cfg.amaSlope, emaAlpha: 0.05 } };
+    const emaAlphaOverride = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN;
+    const emaCfg = { ...cfg, amaSlope: { ...cfg.amaSlope, emaAlpha: emaAlphaOverride } };
     const emaInputs = buildDynamicWeightParityInputs(candles, emaCfg, botAma);
-    assert.strictEqual(emaInputs.emaAlpha, 0.05, 'parity model should honour a non-default EMA alpha');
+    assert.strictEqual(emaInputs.emaAlpha, emaAlphaOverride, 'parity model should honour a non-default EMA alpha');
     assert.notStrictEqual(
         emaInputs.slopeResult.slopePct,
         parityInputs.slopeResult.slopePct,
@@ -5515,9 +5516,9 @@ async function testDynamicWeightChartParityMatchesLiveService() {
     );
     const emaResult = await service.processBot(bot, { bots: { 'aaa-bbb-dw-parity': { centerPrice: 100 } } }, emaCfg, new Map(), {});
     assert.strictEqual(emaResult.ok, true);
-    assert.strictEqual(writtenPayload.dynamicWeights.amaSlope.emaAlpha, 0.05,
+    assert.strictEqual(writtenPayload.dynamicWeights.amaSlope.emaAlpha, emaAlphaOverride,
         'service should publish the applied non-default EMA alpha');
-    assert.strictEqual(emaResult.weights.meta.amaSlope.emaAlpha, 0.05,
+    assert.strictEqual(emaResult.weights.meta.amaSlope.emaAlpha, emaAlphaOverride,
         'service metadata should expose the applied non-default EMA alpha');
 }
 

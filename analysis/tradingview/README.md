@@ -209,7 +209,7 @@ Indicator on/off state is not a generation-time flag: `SMA`, `VWMA`, `AMA`, `Ran
 
 ## AMA-Slope Knobs
 
-`AMA-Slope` (next to `Volume`) shows five knobs: `lb` (8–48), `ema` (log 1→0.041, left=off), `persist` (0–10), `maxS` (log 0.05–0.2), `maxAsym` (0.20–0.60). Blue ticks/reset use shipped `MARKET_ADAPTER` code defaults; sliders seed from resolved bot config and persist per chart. While on, it enables AMA/Range/Scale and overrides range tilt + grid-sim replay; `persist` also previews trigger-B delay on the range band (full replay semantics when grid-sim is armed, slope-only fallback otherwise).
+`AMA-Slope` (next to `Volume`) shows five knobs: `lb` (4–24), `ema` (log 1→0.08, left=off), `persist` (0–10), `maxS` (log 0.05–0.2), `maxAsym` (0.20–0.60). Blue ticks/reset use shipped `MARKET_ADAPTER` code defaults; sliders seed from resolved bot config and persist per chart. While on, it enables AMA/Range/Scale and overrides range tilt + grid-sim replay; `persist` also previews trigger-B delay on the range band (full replay semantics when grid-sim is armed, slope-only fallback otherwise).
 
 ## Grid-Reset Simulation
 
@@ -288,7 +288,7 @@ for pool/pair charts, which carry no grid-sim data), and both average with the
 chart's selected slope model (see Notes). The replay uses the
 canonical `simulateGridResetSeries()` from
 `analysis/tradingview/grid_reset_sim.ts`, embedded verbatim via
-`embedFunctionSources` — not a hand copy of the adapter logic. The page now also resolves the EMA alpha through the same config chain, clamped to the centralized `[2/49, 1]` range the live service uses, and feeds the **canonical `computeAmaSlopeEmaSeries`** into both the replay and the `Scale` band, so the plotted resets and tilt match the slope the live adapter publishes (the clip threshold remains on raw Huber by design).
+`embedFunctionSources` — not a hand copy of the adapter logic. The page now also resolves the EMA alpha through the same config chain, clamped to the centralized `[2/25, 1]` range the live service uses, and feeds the **canonical `computeAmaSlopeEmaSeries`** into both the replay and the `Scale` band, so the plotted resets and tilt match the slope the live adapter publishes (the clip threshold remains on raw Huber by design).
 
 ## Notes
 

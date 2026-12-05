@@ -134,7 +134,7 @@ check('slope window: the band and the reset replay resolve one shared lookback',
             [1710007200000, 1.08, 1.22, 1.01, 1.15, 9],
         ],
         meta: { assetA: { symbol: 'A' }, assetB: { symbol: 'B' } },
-        gridSim: { enabled: true, lookbackBars: 32 },
+        gridSim: { enabled: true, lookbackBars: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX },
     });
     assert.ok(html.includes('function resolveSlopeLookbackBars()'), 'the shared resolver must exist');
     assert.ok(
@@ -167,10 +167,10 @@ check('slope window: a bot-configured lookback reaches the band through the payl
     const html = generateHTML({
         candles: [[1710000000000, 1, 1.1, 0.9, 1.02, 10]],
         meta: { assetA: { symbol: 'A' }, assetB: { symbol: 'B' } },
-        gridSim: { enabled: true, lookbackBars: 32 },
+        gridSim: { enabled: true, lookbackBars: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX },
     });
     const payload = JSON.parse(/<script id="payload"[^>]*>([\s\S]*?)<\/script>/.exec(html)![1]);
-    assert.strictEqual(payload.gridSim.lookbackBars, 32, 'the config-resolved window must reach the page');
+    assert.strictEqual(payload.gridSim.lookbackBars, MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX, 'the config-resolved window must reach the page');
     assert.strictEqual(
         payload.rangeSlope.lookbackBars,
         MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS,
@@ -369,7 +369,8 @@ check('slope window: the chart resolver clamps to the centralized lookback bound
         'an out-of-range high window must clamp to the centralized maximum');
     assert.strictEqual(resolve({ lookbackBars: 2 }, {}), min,
         'an out-of-range low window must clamp to the centralized minimum');
-    assert.strictEqual(resolve({ lookbackBars: 32 }, {}), 32, 'a valid window must pass through unchanged');
+    const validWindow = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS;
+    assert.strictEqual(resolve({ lookbackBars: validWindow }, {}), validWindow, 'a valid window must pass through unchanged');
     assert.strictEqual(resolve(null, { rangeSlope: { lookbackBars: 2 } }), min,
         'the payload fallback must respect the same bounds');
     assert.strictEqual(resolve(null, {}), MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS,

@@ -212,20 +212,24 @@ function extractHtmlPayload(html) {
 }
 
 function testDynamicWeightChartUsesErPlusLookbackWarmup() {
+    // The chart clamps lookbackBars to LB_MIN, so size the sentinel warmup from
+    // the same constants instead of hardcoding the old slider floor.
+    const warmupRows = 1 + MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN;
+    const allResults = Array.from({ length: warmupRows + 3 }, (_unused, i) => {
+        const price = 100 + i;
+        return {
+            timestamp: new Date(Date.UTC(2026, 0, 1, i)).toISOString(),
+            price,
+            ama3Price: price,
+            amaSlopePct: i < warmupRows ? 999 : i - warmupRows + 1,
+            velocityPct: null,
+            displacementPct: null,
+            isReady: i >= warmupRows,
+            signal: 'NEUTRAL',
+        };
+    });
     const html = generateHTML({
-        allResults: [
-            { timestamp: '2026-01-01T00:00:00Z', price: 100, ama3Price: 100, amaSlopePct: 999, velocityPct: null, displacementPct: null, isReady: false, signal: 'NEUTRAL' },
-            { timestamp: '2026-01-01T01:00:00Z', price: 101, ama3Price: 101, amaSlopePct: 999, velocityPct: null, displacementPct: null, isReady: false, signal: 'NEUTRAL' },
-            { timestamp: '2026-01-01T02:00:00Z', price: 102, ama3Price: 102, amaSlopePct: 999, velocityPct: null, displacementPct: null, isReady: false, signal: 'NEUTRAL' },
-            { timestamp: '2026-01-01T03:00:00Z', price: 103, ama3Price: 103, amaSlopePct: 999, velocityPct: null, displacementPct: null, isReady: false, signal: 'NEUTRAL' },
-            { timestamp: '2026-01-01T04:00:00Z', price: 104, ama3Price: 104, amaSlopePct: 999, velocityPct: null, displacementPct: null, isReady: false, signal: 'NEUTRAL' },
-            { timestamp: '2026-01-01T05:00:00Z', price: 105, ama3Price: 105, amaSlopePct: 999, velocityPct: null, displacementPct: null, isReady: false, signal: 'NEUTRAL' },
-            { timestamp: '2026-01-01T06:00:00Z', price: 106, ama3Price: 106, amaSlopePct: 999, velocityPct: null, displacementPct: null, isReady: false, signal: 'NEUTRAL' },
-            { timestamp: '2026-01-01T07:00:00Z', price: 107, ama3Price: 107, amaSlopePct: 999, velocityPct: null, displacementPct: null, isReady: false, signal: 'NEUTRAL' },
-            { timestamp: '2026-01-01T08:00:00Z', price: 108, ama3Price: 108, amaSlopePct: 1, velocityPct: null, displacementPct: null, isReady: true, signal: 'NEUTRAL' },
-            { timestamp: '2026-01-01T09:00:00Z', price: 109, ama3Price: 109, amaSlopePct: 2, velocityPct: null, displacementPct: null, isReady: true, signal: 'NEUTRAL' },
-            { timestamp: '2026-01-01T10:00:00Z', price: 110, ama3Price: 110, amaSlopePct: 3, velocityPct: null, displacementPct: null, isReady: true, signal: 'NEUTRAL' },
-        ],
+        allResults,
         amaConfig: { erPeriod: 1, slowPeriod: 1 },
         amaWeightConfig: { lookbackBars: 1 },
     }, 'Dynamic Weight Test');
