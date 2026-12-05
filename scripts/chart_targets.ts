@@ -2,7 +2,7 @@
 
 /**
  * Shared target resolution for chart-style CLI commands (`dexbot tv`, `dw`,
- * `liquid`). Keeping bot lookup and key formatting here prevents the commands
+ * `vol`, `liquid`). Keeping bot lookup and key formatting here prevents the commands
  * from drifting on which bots are recognised and how the "unknown target"
  * hint is rendered.
  */

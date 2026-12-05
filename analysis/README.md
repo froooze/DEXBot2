@@ -30,7 +30,7 @@ Tools that inspect DEXBot trading behavior and the market data it operates on. O
 | [`analyze_liquidity.ts`](#liquidity-depth-chart-analyze_liquidityts) | "Where is the pair's real liquidity — order book, AMM pool, or both?" | `npm run analysis:liquidity -- --pair TOKENA/TOKENB` |
 | [`analyze_dynamic_weight.ts`](#dynamic-weight-research-analyze_dynamic_weightts) | "Are buy/sell weights tuned for this regime?" | `dexbot dw <bot-key>` |
 | [`trend_detection/benchmark_ama_slope_smoothing.ts`](#trend_detection) | "Which slope smoother gives the best noise/lag trade-off?" | `npm run analysis:smoothing-bench -- --chart <dw-chart.html>` |
-| [`analyze_volatility.ts`](#volatility-analyze_volatilityts) | "Both weights clipped too hard / not enough?" | `node dist/analysis/analyze_volatility.js --bot-key <bot-key>` |
+| [`analyze_volatility.ts`](#volatility-analyze_volatilityts) | "Both weights clipped too hard / not enough?" | `dexbot vol <bot-key>` |
 | [`analyze_regime.ts`](#supporting-sub-signals) | "Is the trend/chaos gate too aggressive?" | `node dist/analysis/analyze_regime.js --bot-key <bot-key>` |
 | [`analyze_kalman.ts`](#supporting-sub-signals) | "Is Kalman's contribution to the blend right?" | `node dist/analysis/analyze_kalman.js --bot-key <bot-key>` |
 | [`ama_fitting/`](#ama-fitting) | "Which AMA preset fits this market?" | `node dist/analysis/ama_fitting/optimizer_high_resolution.js --data <lp-file>` |
@@ -94,7 +94,7 @@ Most runners expect candle data. Two paths to get it:
 # Via the market adapter LP exporter (recommended for blockchain-backed candles)
 node dist/market_adapter/inputs/fetch_lp_data.js --pool 133 --precA 4 --precB 5 --interval 1h --lookback 26280h
 
-# Via the analysis fetcher (shares the month-shard candle cache with dexbot tv/dw)
+# Via the analysis fetcher (shares the month-shard candle cache with dexbot tv/dw/vol)
 node dist/analysis/ama_fitting/fetch_lp_candles.js --pool 1.19.133 \
   --assetA <ASSET_A> --assetAId <asset_a_id> --assetAPrecision <n> \
   --assetB <ASSET_B> --assetBId <asset_b_id> --assetBPrecision <n>
@@ -529,8 +529,21 @@ Full research docs: [DYNAMIC_WEIGHT_RESEARCH.md](trend_detection/DYNAMIC_WEIGHT_
 ATR-based symmetric volatility penalty. Use when both buy and sell weights are being reduced too much or too little.
 
 ```bash
+# Recommended one-step (advanced): bot, pool, or pair — fetches candles and renders,
+# same pipeline as `dexbot tv`, default 3 months
+dexbot vol <bot-key>
+dexbot vol 133 --month 6           # pool by id
+dexbot vol <pool-token-symbol> --month 6
+dexbot vol TOKENA/TOKENB --month 1
+
+# Direct analyzer (own candle files; research knobs --threshold, --atr-period,
+# --exp, --scale-x, --clamp, and --title)
 node dist/analysis/analyze_volatility.js --bot-key <bot-key>
 ```
+
+For a bot target the chart uses the analysis AMA resolution, where an inline
+`bot.ama` takes precedence over a market profile. If the live bot runs a
+market-profile AMA override, mirror it in `bot.ama` before comparing weights.
 
 ### Supporting sub-signals
 

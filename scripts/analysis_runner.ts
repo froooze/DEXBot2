@@ -3,7 +3,7 @@
 /**
  * Spawn an analysis entry point (compiled `dist/analysis/**\/*.js`).
  *
- * Chart-style commands (`tv`, `dw`, `liquid`) all render through a separate
+ * Chart-style commands (`tv`, `dw`, `vol`, `liquid`) all render through a separate
  * analysis binary. This helper centralises the path resolution, existence
  * check, project-root cwd, and exit-status handling so a missing build or a
  * crashed renderer reports the same way everywhere.

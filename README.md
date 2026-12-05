@@ -363,6 +363,7 @@ dexbot export <bot>           # Trades + settings → CSV/JSON for analysis/
 
 dexbot tv <bot|pool|A/B>      # TradingView 1h chart with AMA overlay (default: 3 months)
 dexbot dw <bot|pool|A/B>      # Dynamic-weight research chart (same targets/flags as tv)
+dexbot vol <bot|pool|A/B>     # ATR volatility research chart (same targets/flags as tv)
 dexbot liquid <bot|pool|A/B>  # Liquidity depth: order book + AMM pool (aliases: liq, liqu)
 
 dexbot pnl <bot|account>      # HTML PnL report (--month N, optional --pair A/B)

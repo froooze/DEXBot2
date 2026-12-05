@@ -9,7 +9,7 @@
  * analysis/chain_pool.ts).
  *
  * Pool references (id or pool token) are resolved by the shared helper in
- * modules/liquidity_pool_ref.ts, so `dexbot liq`, `dexbot tv`/`dw` and this
+ * modules/liquidity_pool_ref.ts, so `dexbot liq`, `dexbot tv`/`dw`/`vol` and this
  * analyzer accept the same spellings.
  */
 
@@ -163,7 +163,7 @@ async function fetchPools(
 
 /**
  * Resolve a pool by id (`133` / `1.19.133`) or by its pool token (LP share-asset
- * symbol). Shared with `dexbot tv`/`dw` and the liquidity analyzer's `--pool`.
+ * symbol). Shared with `dexbot tv`/`dw`/`vol` and the liquidity analyzer's `--pool`.
  */
 async function resolvePool(client: ChainDbClient, ref: string): Promise<RawPool> {
     return await resolvePoolRef((method, args) => client.db(method, args), ref) as RawPool;

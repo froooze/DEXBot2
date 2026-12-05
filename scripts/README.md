@@ -399,10 +399,10 @@ The following scripts allow you to call `dexbot` commands directly from the `scr
 
 ## 📈 CHART GENERATION
 
-`dexbot tv` and `dexbot dw` share the `chart_command.ts` pipeline (target
-resolution, source routing, cached monthly candle chunks); only the renderer
-differs. Both write to `analysis/charts/` and support `--month`, `--feed`,
-`--pool`, `--book` and `--chart`.
+`dexbot tv`, `dexbot dw` and `dexbot vol` share the `chart_command.ts` pipeline
+(target resolution, source routing, cached monthly candle chunks); only the
+renderer differs. All three write to `analysis/charts/` and support `--month`,
+`--feed`, `--pool`, `--book` and `--chart`.
 
 ### TradingView (`dexbot tv`)
 **File:** `tv.ts`
@@ -417,7 +417,7 @@ dexbot tv TOKENA/TOKENB --month 1 --chart analysis/charts/custom.html
 dexbot tv TOKENA/BTS --feed --month 1            # MPA price feed
 ```
 
-When a pair has no direct pool and no direct order-book fills, `tv`/`dw`
+When a pair has no direct pool and no direct order-book fills, `tv`/`dw`/`vol`
 automatically look for two pools sharing a common bridge asset (core asset
 preferred) and synthesize the pair's candles as `(bridge/A) / (bridge/B)`.
 Synthetic charts get a `_cross` filename suffix and the bridge/pools are
@@ -435,6 +435,21 @@ dexbot dw 133 --month 6
 dexbot dw <pool-token-symbol> --month 6
 dexbot dw TOKENA/TOKENB --month 1 --chart analysis/charts/custom.html
 dexbot dw TOKENA/BTS --feed --month 1
+```
+
+### Volatility (`dexbot vol`)
+**File:** `vol.ts`
+Same pipeline and flags as `tv`; renders the ATR-based symmetric volatility
+research chart used to tune the dynamic-weight penalty. Research knobs
+(`--threshold`, `--atr-period`, `--exp`, `--scale-x`, `--clamp`) live on
+`analysis/analyze_volatility.js`.
+**Output:** `vol_<bot|pool_<id>|<a>_<b>>_1h_<N>m.html` (`_feed` for feed charts)
+```bash
+dexbot vol <bot>
+dexbot vol 133 --month 6
+dexbot vol <pool-token-symbol> --month 6
+dexbot vol TOKENA/TOKENB --month 1 --chart analysis/charts/custom.html
+dexbot vol TOKENA/BTS --feed --month 1
 ```
 
 ### PnL Report (`dexbot pnl`)

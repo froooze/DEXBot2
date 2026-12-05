@@ -281,7 +281,7 @@ function scanCachedFetchContext(bot: BotConfig, intervalSeconds: number, dir: st
 
     const label = toIntervalLabel(intervalSeconds);
     // Accept the whole-history export (`….json`) AND month shards
-    // (`….shard_YYYY-MM.json`). After the shard refactor `dexbot tv`/`dw` only
+    // (`….shard_YYYY-MM.json`). After the shard refactor `dexbot tv`/`dw`/`vol` only
     // write shards, so a shard-only pair had no cached context and fell back to
     // a full blockchain connect. A shard's meta carries the same
     // pool/asset/precision identity, and reading one shard is cheaper than
