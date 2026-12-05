@@ -3939,10 +3939,22 @@ function clampPostFillUpdateSize(bot: BotLike, masterOrder: ManagedOrder, newSiz
  * @returns {Promise<Object>} { proceed:false, result } on refusal, or
  *   { proceed:true, crossingCandidates, intraBatchCandidates } on pass
  */
+function isRecoveryInFlight(bot: BotLike): boolean {
+    const recoveryState = bot.manager?._recoveryState;
+    // Fail-closed on every recovery surface, not just accounting recovery:
+    // `_structuralGridResyncRunning` is raised before `_recoverySyncInFlight`,
+    // and `_structuralGridResyncTimer` means a resync is already scheduled.
+    // Reading only `_recoveryState.inFlight` + `_recoverySyncInFlight` left a
+    // check-then-broadcast gap for structural resyncs (TOCTOU).
+    return recoveryState?.inFlight === true
+        || Number(bot._recoverySyncInFlight) > 0
+        || Number(bot._structuralGridResyncRunning) > 0
+        || bot._structuralGridResyncTimer !== null && bot._structuralGridResyncTimer !== undefined;
+}
+
 async function runPreBroadcastGuards(bot: BotLike, cowResult: CowResult): Promise<PreBroadcastGuardResult> {
     const { actions } = cowResult;
-    const recoveryState = bot.manager?._recoveryState;
-    const recoveryInFlight = recoveryState?.inFlight === true || Number(bot._recoverySyncInFlight) > 0;
+    const recoveryInFlight = isRecoveryInFlight(bot);
     if (actions.length > 0 && recoveryInFlight) {
         bot.manager.logger.log?.(
             `[RECOVERY-IN-FLIGHT] Deferring ${actions.length} COW action(s) before broadcast; ` +
@@ -4548,6 +4560,13 @@ async function updateOrdersOnChainBatchCOW(bot: BotLike, cowResult: CowResult, o
         seamPollIntervalMs,
         resolveSeamMs(bot?._testPollIntervalMs, 1500)
     );
+    // Hard recovery/broadcast fence. `_recoveryState.inFlight` +
+    // `_recoverySyncInFlight` + rechecks narrowed the TOCTOU window; this
+    // synchronous non-reentrant mutex closes it. `tryAcquire` (not blocking
+    // acquire) avoids lock-order inversion with `_gridLock`; losing the fence
+    // is a fail-closed RECOVERY_IN_FLIGHT result.
+    const recoveryBroadcastMutex = bot.manager?._recoveryBroadcastMutex;
+    let recoveryBroadcastToken: number | null = null;
     // The seam override must not survive this call: every exit path (dry run,
     // entry/pre-broadcast single-flight aborts, guard refusals, re-plan
     // recursion, throws) funnels through the body() finally below, so no exit
@@ -4557,10 +4576,28 @@ async function updateOrdersOnChainBatchCOW(bot: BotLike, cowResult: CowResult, o
         // acquires it before planning). Direct callers of this function (tests,
         // the re-plan shim) may hand it over here instead of as an option.
         resultPlanLease = takePlanLease(cowResult);
+        const effectivePlacementLease =
+            resultPlanLease ?? (options?.placementLease as PlacementLease | null | undefined) ?? null;
+        // Nested COW re-planning inside an outer `updateOrdersOnChainBatchCOW`
+        // frame does not acquire the fence twice. The outer frame owns it; the
+        // nested frame releases nothing (`release(null)` is a no-op). Recovery
+        // still cannot acquire it while COW holds it.
+        const recoveryFenceAlreadyHeld = recoveryBroadcastMutex?.owner() === 'cow-broadcast';
+        if (recoveryBroadcastMutex && !recoveryFenceAlreadyHeld) {
+            recoveryBroadcastToken = recoveryBroadcastMutex.tryAcquire('cow-broadcast');
+            if (!recoveryBroadcastToken) {
+                return {
+                    executed: false,
+                    aborted: true,
+                    reason: 'RECOVERY_IN_FLIGHT',
+                    hadRotation: false
+                };
+            }
+        }
         return await updateOrdersOnChainBatchCOWBody(
             bot, cowResult, replanDepth,
             seamPollIntervalMs ?? undefined,
-            resultPlanLease ?? (options?.placementLease as PlacementLease | null | undefined) ?? null
+            effectivePlacementLease
         );
     } finally {
         // Idempotent safety release: the body releases the inherited lease on
@@ -4568,6 +4605,7 @@ async function updateOrdersOnChainBatchCOW(bot: BotLike, cowResult: CowResult, o
         // try/finally takes ownership, so a direct caller cannot strand the
         // region on the result path.
         resultPlanLease?.release();
+        recoveryBroadcastMutex?.release(recoveryBroadcastToken);
         // Restore only when this frame actually wrote a seam. The entry
         // single-flight await (inside body()) lets a second, seam-less batch
         // run concurrently: an unguarded restore would delete the seam owned
@@ -4808,6 +4846,21 @@ async function updateOrdersOnChainBatchCOWBody(
         releasePlacement();
         return guards.result ?? { executed: false, hadRotation: false };
     }
+    // Re-check after awaiting pre-broadcast guards: a recovery request may have
+    // been scheduled or recovery may have started while this frame yielded.
+    // This closes the guard-then-broadcast TOCTOU window before any chain op is
+    // built; `_batchInFlight`/`_recoverySyncInFlight` remain raised for the
+    // rest of the broadcast and structural resyncs re-defer on both.
+    if (actions.length > 0 && isRecoveryInFlight(bot)) {
+        bot.manager.logger.log?.(
+            `[RECOVERY-IN-FLIGHT] Deferring ${actions.length} COW action(s) after pre-broadcast guards; ` +
+            'recovery was scheduled while this frame yielded.',
+            'warn'
+        );
+        popPushedWorkingGrid(bot, cowResult);
+        releasePlacement();
+        return { executed: false, aborted: true, reason: 'RECOVERY_IN_FLIGHT', hadRotation: false };
+    }
     const { crossingCandidates = [], intraBatchCandidates = [] } = guards;
 
     const { assetA, assetB } = bot.manager.assets;
@@ -4884,6 +4937,19 @@ async function updateOrdersOnChainBatchCOWBody(
         return { executed: false, aborted: true, reason: 'PLACEMENT_LEASE_LOST', hadRotation: false };
     }
 
+    // Synchronous re-check + raise: no `await` between reading recovery and
+    // marking this broadcast in-flight, so a structural resync cannot slip
+    // between the gate and the mutual-exclusion flag. `requestStructuralGridResync`
+    // defers on `_batchInFlight`, giving the two directions the same fence.
+    if (actions.length > 0 && isRecoveryInFlight(bot)) {
+        bot.manager.logger.log?.(
+            `[RECOVERY-IN-FLIGHT] Deferring ${actions.length} COW action(s) at broadcast claim; ` +
+            'recovery raced the pre-broadcast gate.',
+            'warn'
+        );
+        popPushedWorkingGrid(bot, cowResult);
+        return { executed: false, aborted: true, reason: 'RECOVERY_IN_FLIGHT', hadRotation: false };
+    }
     bot._batchInFlight++;
     batchInFlightRaised = true;
     (bot as unknown as { _batchInFlightStartedAt?: number })._batchInFlightStartedAt = Date.now();

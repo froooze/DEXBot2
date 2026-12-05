@@ -7,6 +7,8 @@
  * See libraries/protocol/include/graphene/protocol/ for canonical defs.
  */
 
+import type { RecoveryBroadcastMutex } from './order/recovery_broadcast_mutex.js';
+
 // ============================================================
 // STRING LITERAL ENUMS
 // ============================================================
@@ -1272,6 +1274,7 @@ export interface OrderManagerLike {
   _orphanFillsCreditedAt?: number | null;
   _broadcastingStartedAt: number;
   _recoveryState: ManagerRecoveryState;
+  _recoveryBroadcastMutex?: RecoveryBroadcastMutex;
   _committedOrderIdsBuiltAt?: number;
   _committedOrderIds?: Set<string>;
   _recoveryAttempted?: boolean;

@@ -710,13 +710,23 @@ async function _createOrderFromGrid({ chainOrders, account, privateKey, manager,
 
         try {
             const btsFeeData = getAssetFees('BTS');
-            await manager._applySync({
+            const syncResult = await manager._applySync({
                 gridOrderId: gridOrder.id,
                 chainOrderId,
                 isPartialPlacement: false,
                 expectedType: gridOrder.type,
                 fee: btsFeeData.createFee
             }, 'createOrder');
+            // `_applyOrderUpdate` can return `false` on validation-fatal
+            // slots without throwing (unless `_throwOnIllegalState` is set).
+            // `_applySync` must not let a `false` result masquerade as a
+            // successful linkage; treat it exactly like a thrown sync failure
+            // and run the same recovery, while still returning `capturedId`
+            // so Phase 3 never cancels an order that landed on chain.
+            const registeredOrder = manager.orders?.get(gridOrder.id);
+            if (syncResult === false || registeredOrder?.orderId !== chainOrderId) {
+                throw new Error('_applySync resolved false or did not register the live order after successful broadcast');
+            }
         } catch (syncErr) {
             const logger = manager && manager.logger;
             logger?.log?.(

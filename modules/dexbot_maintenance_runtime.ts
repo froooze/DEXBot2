@@ -4193,6 +4193,10 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
             const placementKind = bot.manager?.isPlacementActive?.() === true
                 ? (bot.manager?.placementKind?.() || 'unknown')
                 : null;
+            // The same hard recovery/broadcast fence used by COW. If a COW
+            // batch owns it, defer; the `tryAcquire` below is still required
+            // because the fence may be released after this read.
+            const recoveryFenceHeld = bot.manager?._recoveryBroadcastMutex?.isHeld?.() === true;
             // Same four deferrals as the snapshot-reject gate (batch, recovery,
             // deferred rebalance, pipeline) plus the placement region. Each
             // cause class has its own max-defer cap and the whole episode is
@@ -4202,9 +4206,10 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                 ? 'pipeline activity unreadable'
                 : (inFlight.batchInFlight ? `batch in flight`
                     : (inFlight.recoveryInFlight ? 'recovery sync in flight'
-                        : (inFlight.deferredRebalance ? 'deferred rebalance pending'
-                            : (fillPipeline.unsettled ? `fill pipeline not settled: ${fillPipeline.reason}`
-                                : (placementKind ? `placement region held by ${placementKind}` : null)))));
+                        : (recoveryFenceHeld ? 'recovery broadcast fence held'
+                            : (inFlight.deferredRebalance ? 'deferred rebalance pending'
+                                : (fillPipeline.unsettled ? `fill pipeline not settled: ${fillPipeline.reason}`
+                                    : (placementKind ? `placement region held by ${placementKind}` : null))))));
             const clearDeferBookkeeping = () => {
                 bot._structuralGridResyncDeferStartedAt = null;
                 bot._structuralGridResyncDeferCount = 0;
@@ -4287,6 +4292,15 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                 clearDeferBookkeeping();
             }
 
+            // Non-reentrant hard mutex with COW broadcast. No `await` between
+            // `isHeld()`/`tryAcquire` and raising `_structuralGridResyncRunning`;
+            // COW checks the fence + recovery flags and raises `_batchInFlight`.
+            const recoveryBroadcastMutex = bot.manager?._recoveryBroadcastMutex;
+            const recoveryBroadcastToken = recoveryBroadcastMutex?.tryAcquire('structural-resync') ?? null;
+            if (recoveryBroadcastMutex && !recoveryBroadcastToken) {
+                bot._structuralGridResyncTimer = setTimeout(runStructuralResync, TIMING.LOCK_REFRESH_MIN_MS);
+                return;
+            }
             bot._structuralGridResyncRunning++;
             try {
                 // The reload runs without the fill lock, so raise the
@@ -4349,6 +4363,7 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                 bot._warn(`[RECOVERY] Structural full grid resync failed: ${getErrorMessage(err)}`);
             } finally {
                 bot._structuralGridResyncRunning--;
+                recoveryBroadcastMutex?.release(recoveryBroadcastToken);
                 if (bot.manager?._recoveryState) {
                     bot.manager._recoveryState = { ...bot.manager._recoveryState, structuralResyncRequested: false };
                 }

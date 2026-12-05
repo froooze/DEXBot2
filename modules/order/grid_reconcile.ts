@@ -651,6 +651,7 @@ export async function reconcileGridOrders({
     // well as Phase 2's I/O.
 
     let unmanagedStartupOrderIds: string[] = [];
+    let ownershipSnapshotValid = false;
     try {
         // LEASE-LIVENESS GATE (Phase 2 is the first mutation). This reconcile is
         // one of the two token-level holders; the stale-region watchdog may have
@@ -903,19 +904,33 @@ export async function reconcileGridOrders({
                         });
                         if (!candidate) continue;
                         try {
-                            await manager._applySync({
+                            const syncResult = await manager._applySync({
                                 gridOrderId: candidate.id,
                                 chainOrderId: co.id,
                                 isPartialPlacement: false,
                                 expectedType: parsed.type,
                                 fee: btsFeeData?.createFee || 0,
                             }, 'createOrder');
+                            // `_applyOrderUpdate` can return `false` without
+                            // throwing. The chain order is still live and must
+                            // not be cancellable by the surplus sweep, but it
+                            // must not be counted as registered/adopted.
                             gridOrderIds.add(co.id);
-                            phase2CreatedOrderIds.add(co.id);
-                            logger?.log?.(
-                                `Startup: Adopted uncertain-landed chain order ${co.id} into slot ${candidate.id} (${parsed.type}, price=${parsed.price})`,
-                                'warn'
-                            );
+                            const registeredOrder = manager.orders?.get(candidate.id);
+                            const adopted = syncResult !== false && registeredOrder?.orderId === co.id;
+                            if (adopted) {
+                                phase2CreatedOrderIds.add(co.id);
+                                logger?.log?.(
+                                    `Startup: Adopted uncertain-landed chain order ${co.id} into slot ${candidate.id} (${parsed.type}, price=${parsed.price})`,
+                                    'warn'
+                                );
+                            } else {
+                                logger?.log?.(
+                                    `Startup: adoption sync for live chain order ${co.id} into slot ${candidate.id} did not register ownership; ` +
+                                    `protecting it from surplus cancellation; not counting it as successfully adopted`,
+                                    'error'
+                                );
+                            }
                         } catch (adoptErr) {
                             logger?.log?.(
                                 `Startup: Failed to adopt landed order ${co.id} into slot ${candidate?.id}: ${getErrorMessage(adoptErr)}`,
@@ -1034,19 +1049,7 @@ export async function reconcileGridOrders({
                         gridOrderIds,
                         cancelledSurplusIds
                     );
-                    manager._unmappedStartupOrderIds = unmanagedStartupOrderIds.slice();
-                    if (unmanagedStartupOrderIds.length === 0) {
-                        manager._startupOwnershipResyncRetryUsed = false;
-                        manager._startupOwnershipResyncRetryPending = false;
-                    }
-                    if (unmanagedStartupOrderIds.length > 0) {
-                        logger?.log?.(
-                            `Startup: ${unmanagedStartupOrderIds.length} live chain order(s) remain unmapped after reconcile ` +
-                            `(${unmanagedStartupOrderIds.slice(0, 8).join(', ')}${unmanagedStartupOrderIds.length > 8 ? ', …' : ''}); ` +
-                            `scheduling a fresh structural reconcile`,
-                            'error'
-                        );
-                    }
+                    ownershipSnapshotValid = true;
 
                     finalChainSellCount = freshParsed.filter((x) => x.parsed.type === ORDER_TYPES.SELL).length - cancelledSellCount;
                     finalChainBuyCount = freshParsed.filter((x) => x.parsed.type === ORDER_TYPES.BUY).length - cancelledBuyCount;
@@ -1065,7 +1068,27 @@ export async function reconcileGridOrders({
         releaseRegion();
     }
 
-    if (!dryRun && unmanagedStartupOrderIds.length > 0) {
+    // Release/update ownership only after the reconcile has completed AND the
+    // placement region has been released cleanly. dryRun, truncated/unreadable
+    // fresh chain reads (`freshOpenOrders === null`), and any thrown reconcile
+    // error leave `_unmappedStartupOrderIds` untouched (fail-closed).
+    if (!dryRun && ownershipSnapshotValid) {
+        manager._unmappedStartupOrderIds = unmanagedStartupOrderIds.slice();
+        if (unmanagedStartupOrderIds.length === 0) {
+            manager._startupOwnershipResyncRetryUsed = false;
+            manager._startupOwnershipResyncRetryPending = false;
+        }
+        if (unmanagedStartupOrderIds.length > 0) {
+            logger?.log?.(
+                `Startup: ${unmanagedStartupOrderIds.length} live chain order(s) remain unmapped after reconcile ` +
+                `(${unmanagedStartupOrderIds.slice(0, 8).join(', ')}${unmanagedStartupOrderIds.length > 8 ? ', …' : ''}); ` +
+                `scheduling a fresh structural reconcile`,
+                'error'
+            );
+        }
+    }
+
+    if (!dryRun && ownershipSnapshotValid && unmanagedStartupOrderIds.length > 0) {
         if (typeof manager.requestStructuralGridResync === 'function') {
             try {
                 const scheduled = await manager.requestStructuralGridResync(

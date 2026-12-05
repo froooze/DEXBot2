@@ -24,6 +24,7 @@ import { withTimeout } from './utils/timeout.js';
 import { WorkingGrid } from './working_grid.js';
 import Logger from './logger.js';
 import AsyncLock from './async_lock.js';
+import { RecoveryBroadcastMutex } from './recovery_broadcast_mutex.js';
 import Accountant from './accounting.js';
 import StrategyEngine from './strategy.js';
 import SyncEngine from './sync_engine.js';
@@ -628,6 +629,7 @@ class OrderManager implements OrderManagerLike {
     _syncLock: ManagerLock;
     _fillProcessingLock: ManagerLock;
     _placementLock: PlacementLock;
+    _recoveryBroadcastMutex: RecoveryBroadcastMutex;
     _divergenceLock: ManagerLock;
     _gridLock: ManagerLock;
     _fundLock: ManagerLock;
@@ -847,6 +849,7 @@ class OrderManager implements OrderManagerLike {
         // placement -> stopBroadcasting. The region-end callback wakes work
         // that deferred on isPlacementActive().
         this._placementLock = new PlacementLock(() => this._handlePlacementRegionEnd());
+        this._recoveryBroadcastMutex = new RecoveryBroadcastMutex();
         this._divergenceLock = new AsyncLock();
         this._syncLock = new AsyncLock();
         this._gridLock = new AsyncLock({
