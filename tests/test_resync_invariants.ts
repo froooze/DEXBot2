@@ -266,8 +266,56 @@ async function runTests() {
         assert.match(validation.reason, /BUY drift/, 'Recovery validation should report buy drift');
     }
 
-    // Test 5: Authoritative open-order sync must not double-deduct fetched free balances
-    console.log(' - Case 5: Authoritative sync preserves fetched free balances...');
+    // Test 5: Recovery must discard a chain snapshot if a grid mutation starts during its RPC read.
+    console.log(' - Case 5: Recovery defers when a broadcast begins during the chain read...');
+    {
+        const manager = await createManager();
+        manager.accountId = '1.2.test';
+        let active = false;
+        let syncCalls = 0;
+        manager.isPlanningActive = () => active;
+        manager.fetchAccountTotals = async () => {
+            const previous = manager.accountTotals?._lastFetchedAt || 0;
+            manager.accountTotals = { ...(manager.accountTotals || {}), _lastFetchedAt: Math.max(Date.now(), previous + 1) };
+        };
+        manager.syncFromOpenOrders = async () => {
+            syncCalls++;
+            return { filledOrders: [], updatedOrders: [] };
+        };
+        const originalMeta = chainOrders.readOpenOrdersWithMeta;
+        const originalRead = chainOrders.readOpenOrders;
+        const chainSnapshot = [{ id: '1.7.live', sell_price: { base: { amount: 100, asset_id: '1.3.0' }, quote: { amount: 100, asset_id: '1.3.1' } }, for_sale: 100, expiration: '2099-01-01T00:00:00' }];
+        chainOrders.readOpenOrdersWithMeta = async () => {
+            active = true; // COW begins while recovery is awaiting the RPC.
+            return { orders: chainSnapshot, truncated: false };
+        };
+        chainOrders.readOpenOrders = async () => chainSnapshot;
+        try {
+            const result = await manager.accountant._performStateRecovery(manager);
+            assert.strictEqual(result.deferred, true, 'recovery must defer on an intervening grid mutation');
+            assert.match(result.reason, /grid plan\/broadcast active/);
+            assert.strictEqual(syncCalls, 0, 'a stale pre-broadcast snapshot must not be applied to the grid');
+        } finally {
+            chainOrders.readOpenOrdersWithMeta = originalMeta;
+            chainOrders.readOpenOrders = originalRead;
+        }
+    }
+
+    // Test 6: Bootstrap drift remains visible until recovery has proof of a clean state.
+    console.log(' - Case 6: Bootstrap drift sets the persistent CREATE gate...');
+    {
+        const manager = await createManager();
+        manager.finishBootstrap(); // close constructor bootstrap
+        manager.startBootstrap();
+        manager.checkFundDriftAfterFills = () => ({ isValid: false, reason: 'BUY drift 10 > 1' });
+        const result = manager.finishBootstrap();
+        assert.strictEqual(result.hadDrift, true, 'finishBootstrap should return the detected drift');
+        assert.strictEqual(manager._bootstrapFundDrift?.reason, 'BUY drift 10 > 1',
+            'unresolved bootstrap drift must be retained for the CREATE gate');
+    }
+
+    // Test 7: Authoritative open-order sync must not double-deduct fetched free balances
+    console.log(' - Case 7: Authoritative sync preserves fetched free balances...');
     {
         const manager = new OrderManager({
             market: 'TEST/BTS',

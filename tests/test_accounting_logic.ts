@@ -373,6 +373,7 @@ async function runCoreTests() {
         assert.strictEqual(attempts >= 2, true, 'Recovery should have executed at least twice after cooldown expiry');
 
         manager.accountant._performStateRecovery = async () => ({ isValid: true, reason: null });
+        manager._bootstrapFundDrift = { reason: 'BUY drift 10 > 1', detectedAt: Date.now() };
         // A real drift validation must have run for the budget to close.
         (manager as any).checkFundDriftAfterFills = () => ({ isValid: true, reason: null });
         manager._recoveryState = { ...manager._recoveryState, lastAttemptAt: Date.now() - 61000 };
@@ -384,6 +385,7 @@ async function runCoreTests() {
         // block CREATEs until the periodic fetch (live 2026-11-18 incident).
         assert.strictEqual(manager._recoveryState.attemptCount, 0, 'Successful recovery resets the per-episode attempt count');
         assert.strictEqual(manager._recoveryState.lastFailureAt, 0, 'Successful recovery clears the failure decay anchor');
+        assert.strictEqual(manager._bootstrapFundDrift, null, 'verified recovery must release the bootstrap CREATE gate');
 
         manager.accountant._performStateRecovery = originalRecovery;
     }

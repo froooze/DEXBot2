@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [1.8.0] - 2026-11-30 - Shared-Account Runtime, Clean-Slate Resets, Fill-Authoritative Counters & AMA Slope EMA, Cross-Pool Charts & Config Knobs
 
+### 2026-12-05
+
+- **Fix(order/recovery)**: prevent recovery from applying a chain snapshot if fill work or a grid plan/broadcast became active while the RPC was in flight; unreadable or unsettled pipeline state now defers the recovery without spending its retry budget. Bootstrap fund drift is retained as a CREATE gate in COW until a recovery proves the invariant clean. A final startup chain read also detects live orders left unmapped (even when side counts balance), requests structural ownership reconciliation after releasing the placement region, and keeps CREATEs gated until a later reconcile confirms ownership. Orphan-fill diagnostics now include the accounting key/result and partial verdict, making distinct fills auditable without incorrectly deduping by order ID. Tests: startup recovery race, bootstrap drift CREATE gate, recovery gate release, COW pre-broadcast guard; targeted suites and builds.
+
 ### 2026-12-02
 
 - **Config(market-adapter)**: retune AMA-slope grid steadiness — persistence gate `AMA_SLOPE_PERSIST_BARS` 3 → 4 and slope EMA alpha `DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` 0.2 → 0.25. Fill-model sweeps on pool-133 candles showed the longer gate cuts slope resets ~17–19% and cancellations/fees ~4–8% for ~1.5–2% fewer pairs, while the lighter EMA recovers ~0.84 bar (~50 min) of signal lag; both have small, pool-dependent P&L effects, so this is a churn/lag change, not a capture claim. Every script default now reads the centralized constant (benchmark candidates/labels and default-value tests), and local `profiles/bots.json` bot overrides that explicitly carried 0.2 were moved to 0.25 so they do not shadow it (that file is gitignored); docs updated throughout. Confirmation budget is now ~3 EMA + 4 persist = ~7 bars. Rollback: constants back to 3 / 0.2, or per-bot `amaSlope.persistBars: 3` / `emaAlpha: 0.2`.

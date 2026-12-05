@@ -1323,6 +1323,8 @@ export interface OrderManagerLike {
   _boundaryShiftBudget?: unknown;
   _persistenceWarning?: unknown;
   _recoveryExhaustedAt?: number | null;
+  _bootstrapFundDrift?: { reason: string; detectedAt: number } | null;
+  _unmappedStartupOrderIds?: string[];
   _skipEmptyReadConfirmDelay?: unknown;
   _readSingleOrderFn?: unknown;
   _batchReadOrdersFn?: unknown;

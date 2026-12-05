@@ -450,7 +450,8 @@ async function processSweepOrphanFill(bot: BotLike, fill: unknown, fillOp: FillO
         bot.manager._orphanFillsCreditedAt = Date.now();
     }
     (opts.logger ?? bot.manager.logger).log?.(
-        `[${opts.label}] Processing funds for unknown order ${fillOp.order_id} (not in grid but crediting proceeds)`,
+        `[${opts.label}] Processing funds for unknown order ${fillOp.order_id} (not in grid but crediting proceeds; ` +
+        `fillKey=${orphanFillKey || 'missing'}, accounting=${accountingResult.status}, partial=${opts.isPartial === true})`,
         'warn'
     );
     try {

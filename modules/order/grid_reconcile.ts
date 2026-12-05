@@ -625,6 +625,7 @@ export async function reconcileGridOrders({
     // authoritative mutual exclusion and covers Phase 1's master mutations as
     // well as Phase 2's I/O.
 
+    let unmanagedStartupOrderIds: string[] = [];
     try {
         // LEASE-LIVENESS GATE (Phase 2 is the first mutation). This reconcile is
         // one of the two token-level holders; the stale-region watchdog may have
@@ -903,6 +904,25 @@ export async function reconcileGridOrders({
                             gridOrderIds.add(co.id);
                         }
                     }
+                    // A count-balanced book can still be wrong: an UPDATE
+                    // may have been skipped because its destination slot became
+                    // owned by another chain order after Phase 1 planned it.
+                    // Do not infer identity from side counts. Preserve those live
+                    // orders and request a fresh structural reconcile after this
+                    // placement region is released.
+                    unmanagedStartupOrderIds = freshParsed
+                        .map((entry) => String(entry.chain?.id ?? ''))
+                        .filter((id) => id && !gridOrderIds.has(id) && !phase2CreatedOrderIds.has(id));
+                    manager._unmappedStartupOrderIds = unmanagedStartupOrderIds.slice();
+                    if (unmanagedStartupOrderIds.length > 0) {
+                        logger?.log?.(
+                            `Startup: ${unmanagedStartupOrderIds.length} live chain order(s) remain unmapped after reconcile ` +
+                            `(${unmanagedStartupOrderIds.slice(0, 8).join(', ')}${unmanagedStartupOrderIds.length > 8 ? ', …' : ''}); ` +
+                            `scheduling a fresh structural reconcile`,
+                            'error'
+                        );
+                    }
+
                     const queuedCancellationIds = new Set(
                         (Array.isArray(manager.ordersNeedingPriceCorrection) ? manager.ordersNeedingPriceCorrection : [])
                             .filter((entry: PendingPriceCorrection) => entry?.chainOrderId && (entry?.cancelOnly === true || entry?.isSurplus === true))
@@ -1007,6 +1027,34 @@ export async function reconcileGridOrders({
         );
     } finally {
         releaseRegion();
+    }
+
+    if (!dryRun && unmanagedStartupOrderIds.length > 0) {
+        if (typeof manager.requestStructuralGridResync === 'function') {
+            try {
+                const scheduled = await manager.requestStructuralGridResync(
+                    'startup reconcile left live chain orders unmapped',
+                    { orderIds: unmanagedStartupOrderIds, source: 'startup-reconcile-ownership-conflict' }
+                );
+                if (scheduled?.skipped) {
+                    logger?.log?.(
+                        `Startup: structural reconcile for unmapped live orders was deferred (${scheduled.reason || 'busy'}); ` +
+                        'the next open-orders sync must retry ownership reconciliation',
+                        'error'
+                    );
+                }
+            } catch (scheduleErr) {
+                logger?.log?.(
+                    `Startup: failed to schedule structural reconcile for unmapped live orders: ${getErrorMessage(scheduleErr)}`,
+                    'error'
+                );
+            }
+        } else {
+            logger?.log?.(
+                'Startup: cannot schedule structural reconcile for unmapped live orders; ownership remains unresolved',
+                'error'
+            );
+        }
     }
 
     return null;

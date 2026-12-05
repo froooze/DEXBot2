@@ -1661,6 +1661,50 @@ async function testPartialGrowthSizeUpdateIsSkippedBeforeTheChainRead() {
     console.log('✓ COW-COMMIT-017 passed');
 }
 
+async function testBootstrapFundDriftBlocksCreates() {
+    console.log('\n[COW-COMMIT-018] unresolved bootstrap fund drift blocks CREATE...');
+    const { bot, manager } = createCowExecutionFixture(new Map());
+    (manager as any)._bootstrapFundDrift = { reason: 'BUY drift 10 > 1', detectedAt: Date.now() };
+    const workingGrid = new WorkingGrid(manager.orders, { baseVersion: 0 });
+    const originalExecuteBatch = chainOrders.executeBatch;
+    let executeCalls = 0;
+    chainOrders.executeBatch = async () => { executeCalls++; return { success: true, operation_results: [] }; };
+    try {
+        const result: any = await bot._updateOrdersOnChainBatchCOW({
+            workingGrid,
+            workingIndexes: workingGrid.getIndexes(),
+            workingBoundary: 0,
+            actions: [{
+                type: COW_ACTIONS.CREATE,
+                id: 'slot-1',
+                order: { id: 'slot-1', type: ORDER_TYPES.BUY, price: 1, size: 10, state: ORDER_STATES.VIRTUAL, orderId: null }
+            }]
+        });
+        assert.strictEqual(result.aborted, true, 'unresolved bootstrap drift must abort CREATE');
+        assert.strictEqual(result.reason, 'BOOTSTRAP_FUND_DRIFT', 'abort should identify bootstrap drift');
+        assert.strictEqual(executeCalls, 0, 'no batch may be broadcast while bootstrap drift is unresolved');
+
+        (manager as any)._bootstrapFundDrift = null;
+        (manager as any)._unmappedStartupOrderIds = ['1.7.unmapped'];
+        const ownershipGrid = new WorkingGrid(manager.orders, { baseVersion: 0 });
+        const ownershipResult: any = await bot._updateOrdersOnChainBatchCOW({
+            workingGrid: ownershipGrid,
+            workingIndexes: ownershipGrid.getIndexes(),
+            workingBoundary: 0,
+            actions: [{
+                type: COW_ACTIONS.CREATE,
+                id: 'slot-1',
+                order: { id: 'slot-1', type: ORDER_TYPES.BUY, price: 1, size: 10, state: ORDER_STATES.VIRTUAL, orderId: null }
+            }]
+        });
+        assert.strictEqual(ownershipResult.reason, 'UNMAPPED_STARTUP_ORDERS',
+            'unresolved startup ownership must keep CREATEs gated until reconciliation confirms ownership');
+        assert.strictEqual(executeCalls, 0, 'ownership conflict must not broadcast CREATEs');
+    } finally {
+        chainOrders.executeBatch = originalExecuteBatch;
+    }
+}
+
 async function run() {
     console.log('Running COW commit guard regression tests...');
     await testRejectsVersionMismatchWithoutCommit();
@@ -1685,6 +1729,7 @@ async function run() {
     await testLaggingBatchReadIsRescuedBySingleRead();
     await testGapBandPlacementShadowIsObservabilityOnly();
     await testPartialGrowthSizeUpdateIsSkippedBeforeTheChainRead();
+    await testBootstrapFundDriftBlocksCreates();
     console.log('\n✓ All COW commit guard regression tests passed');
 }
 

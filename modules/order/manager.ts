@@ -535,6 +535,10 @@ class OrderManager implements OrderManagerLike {
     _structuralRebuildDeferWarnAt: number;
     _structuralRebuildReason: string | null;
     _endOfBootstrapValidationDone: boolean;
+    /** Fund drift observed at bootstrap; remains a CREATE gate until recovery proves clean. */
+    _bootstrapFundDrift: { reason: string; detectedAt: number } | null;
+    /** Live startup chain order IDs not yet proven to have unique grid-slot owners. */
+    _unmappedStartupOrderIds: string[];
     _broadcastingFlag: number;
     _broadcastingStartedAt: number;
     _shuttingDown: boolean;
@@ -775,6 +779,8 @@ class OrderManager implements OrderManagerLike {
         this._structuralRebuildDeferWarnAt = 0;
         this._structuralRebuildReason = null;
         this._endOfBootstrapValidationDone = false;
+        this._bootstrapFundDrift = null;
+        this._unmappedStartupOrderIds = [];
         this._broadcastingFlag = 0;
         this._broadcastingStartedAt = 0;
         this._shuttingDown = false;
@@ -1457,11 +1463,17 @@ class OrderManager implements OrderManagerLike {
             if (!driftCheck.isValid) {
                 result.hadDrift = true;
                 result.driftInfo = driftCheck;
+                this._bootstrapFundDrift = {
+                    reason: String(driftCheck.reason || 'fund drift after bootstrap'),
+                    detectedAt: Date.now(),
+                };
                 this.logger.log(
                     `[BOOTSTRAP-END] Fund drift detected after bootstrap: ${driftCheck.reason}. ` +
                     `This may indicate a bug in grid initialization.`,
                     'warn'
                 );
+            } else {
+                this._bootstrapFundDrift = null;
             }
 
             this.logger.log("Bootstrap phase complete. Grid health monitoring and fund invariants active.", "info");

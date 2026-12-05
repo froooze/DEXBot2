@@ -4049,6 +4049,44 @@ async function runPreBroadcastGuards(bot: BotLike, cowResult: CowResult): Promis
     }
 
     const hasCreateActions = actions.some((action) => action.type === COW_ACTIONS.CREATE);
+    const bootstrapFundDrift = bot.manager?._bootstrapFundDrift;
+    if (hasCreateActions && bootstrapFundDrift) {
+        bot.manager.logger.log?.(
+            `[BOOTSTRAP-END] Blocking ${actions.filter((a) => a.type === COW_ACTIONS.CREATE).length} CREATE(s): ` +
+            `bootstrap fund drift remains unresolved (${bootstrapFundDrift.reason}); waiting for verified recovery.`,
+            'error'
+        );
+        popPushedWorkingGrid(bot, cowResult);
+        return {
+            proceed: false,
+            result: {
+                executed: false,
+                aborted: true,
+                reason: 'BOOTSTRAP_FUND_DRIFT',
+                hadRotation: false
+            }
+        };
+    }
+
+    const unmappedStartupOrderIds = bot.manager?._unmappedStartupOrderIds;
+    if (hasCreateActions && Array.isArray(unmappedStartupOrderIds) && unmappedStartupOrderIds.length > 0) {
+        bot.manager.logger.log?.(
+            `[STARTUP-OWNERSHIP] Blocking ${actions.filter((a) => a.type === COW_ACTIONS.CREATE).length} CREATE(s): ` +
+            `${unmappedStartupOrderIds.length} live chain order(s) have no confirmed grid-slot owner ` +
+            `(${unmappedStartupOrderIds.slice(0, 8).join(', ')}${unmappedStartupOrderIds.length > 8 ? ', …' : ''}).`,
+            'error'
+        );
+        popPushedWorkingGrid(bot, cowResult);
+        return {
+            proceed: false,
+            result: {
+                executed: false,
+                aborted: true,
+                reason: 'UNMAPPED_STARTUP_ORDERS',
+                hadRotation: false
+            }
+        };
+    }
 
     // Single owner: the accountant decides whether recovery is exhausted.
     // Stubs without the new method fall back to the raw flag so the gate stays

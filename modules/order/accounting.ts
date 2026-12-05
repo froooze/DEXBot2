@@ -1042,6 +1042,26 @@ class Accountant {
                 reason: 'Recovery sync skipped: ambiguous chain read (truncated or empty) - node may be lagging; deferring to next reconcile cycle',
             };
         }
+        // Chain reads above are asynchronous: a COW rebalance or fill can begin
+        // after recovery started and before this snapshot is applied. Never
+        // reconcile that snapshot against a grid which is actively changing.
+        // Treat unreadable pipeline state the same way; recovery can retry from
+        // the next regular sync/invariant wake without spending an attempt.
+        const recoveryPipeline = readFillPipelineState(mgr);
+        const gridMutationActive = mgr.isPlanningActive?.() === true
+            || mgr.isBroadcastingActive?.() === true;
+        if (!recoveryPipeline.ok || recoveryPipeline.inFlight > 0
+            || recoveryPipeline.queued > 0 || recoveryPipeline.deferred || gridMutationActive) {
+            const activity = !recoveryPipeline.ok
+                ? `fill pipeline unreadable (${recoveryPipeline.error || 'unknown'})`
+                : gridMutationActive ? 'grid plan/broadcast active'
+                    : `fill pipeline unsettled (inFlight=${recoveryPipeline.inFlight}, queued=${recoveryPipeline.queued}, deferred=${recoveryPipeline.deferred})`;
+            return {
+                isValid: false,
+                deferred: true,
+                reason: `Recovery sync deferred: ${activity}; retry after the active work settles`,
+            };
+        }
         // Recovery runs after fetchAccountTotals() has refreshed authoritative balances
         // from chain. During this pass we only want to reconcile grid structure/order
         // mapping against open orders; re-applying optimistic accounting deltas here
@@ -1545,6 +1565,7 @@ class Accountant {
                       // it is the persistence evidence the trust-chain heal uses
                       // (§9.13/F2: a partial/healed-by-ignore result is not a heal).
                       mgr._fundDriftLedger = null;
+                      mgr._bootstrapFundDrift = null;
                       state.attemptCount = 0;
                       state.lastFailureAt = 0;
                       mgr.logger?.log?.('[RECOVERY] State recovery succeeded', 'info');
