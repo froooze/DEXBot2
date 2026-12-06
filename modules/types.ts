@@ -230,6 +230,11 @@ export interface BotLike {
   _structuralGridResyncDeferClass?: 'short' | 'long' | null;
   _structuralGridResyncDeferClocks?: Record<'short' | 'long', { startedAt: number; count: number }>;
   _structuralGridResyncDeferGlobalStartedAt?: number;
+  // Fence-loss retry bookkeeping for `_recoveryBroadcastMutex.tryAcquire`
+  // failures inside structural resync: count + first-seen time so a leaked
+  // fence surfaces instead of spinning silently.
+  _structuralGridResyncFenceRetryCount?: number;
+  _structuralGridResyncFenceRetryStartedAt?: number | null;
   _postRecoveryRebalanceDefers: number;
   _lastDeferredDustCount: number;
   _deferredFillRetryWaits: number;

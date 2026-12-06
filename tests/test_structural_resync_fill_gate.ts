@@ -249,11 +249,11 @@ async function testRunningResyncRearmsOneOwnershipFollowup() {
     bot._wireStructuralGridResyncRequest();
     bot._recoverFromPersistedGrid = async () => {
         calls.push('reload');
-        await bot.manager.requestStructuralGridResync('startup reconcile left live chain orders unmapped', {});
+        await bot.manager.requestStructuralGridResync('startup reconcile left live chain orders unmapped', { source: 'startup-reconcile-ownership-conflict' });
         return { success: true };
     };
 
-    await bot.manager.requestStructuralGridResync('startup reconcile left live chain orders unmapped', {});
+    await bot.manager.requestStructuralGridResync('startup reconcile left live chain orders unmapped', { source: 'startup-reconcile-ownership-conflict' });
     await waitFor(() => calls.length >= 2, 'the queued ownership follow-up');
     await sleep(50);
     check('one follow-up runs after the in-flight resync', calls, ['reload', 'reload']);

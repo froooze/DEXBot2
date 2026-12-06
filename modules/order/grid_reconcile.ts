@@ -27,7 +27,10 @@ import type { PlacementLease } from '../order/placement_lock.js';
  * Identity-based ownership check for a fresh, parsed startup snapshot. Side
  * counts are insufficient: one live order may be unmapped while another slot
  * is double-owned. `gridOrders` may contain managed orders (read `orderId`) or
- * raw chain-id strings (e.g. confirmed Phase-2 created ids / `gridOrderIds`).
+ * raw chain-id strings. Callers must pass only ids with confirmed grid-slot
+ * ownership (`ownedIds`), NOT a superset that also protects an order from
+ * cancellation: a live order whose ownership was never registered is
+ * cancel-protected yet unmapped, and must still block CREATEs.
  * Only confirmed cancellations are removed from the result.
  */
 export function collectUnmappedStartupOrderIds(
@@ -46,6 +49,88 @@ export function collectUnmappedStartupOrderIds(
     return chainOrders
         .map((order) => String(order?.id ?? ''))
         .filter((id) => id && !mappedIds.has(id) && !confirmedCancelledIds.has(id));
+}
+
+/**
+ * Ids of live chain orders that currently have confirmed grid-slot ownership
+ * (`manager.orders[*].orderId`). This is `ownedIds`, deliberately NOT the
+ * broader cancel-protection superset (`protectedFromCancelIds`).
+ */
+export function collectOwnedOrderIds(manager: OrderManagerLike | null | undefined): string[] {
+    const owned = new Set<string>();
+    const orders = manager?.orders;
+    if (orders) {
+        for (const order of orders.values()) {
+            if (order?.orderId) owned.add(String(order.orderId));
+        }
+    }
+    return [...owned];
+}
+
+/**
+ * Shared recompute for `_unmappedStartupOrderIds` (finding: stale ownership
+ * gate). Identity-based: a live chain order with no registered grid-slot
+ * owner remains unmapped unless it was confirmed-cancelled this pass.
+ */
+export function recomputeUnmappedStartupOrderIds(
+    manager: OrderManagerLike | null | undefined,
+    chainOrders: Array<{ id?: unknown }>,
+    confirmedCancelledIds: ReadonlySet<string> = new Set()
+): string[] {
+    return collectUnmappedStartupOrderIds(
+        chainOrders,
+        collectOwnedOrderIds(manager),
+        confirmedCancelledIds
+    );
+}
+
+/**
+ * Low-level publish of `_unmappedStartupOrderIds`. Clears
+ * `_startupOwnershipResyncRetryUsed` when nothing remains unmapped; clears
+ * `_startupOwnershipResyncRetryPending` only when `resetPending` is set.
+ *
+ * `_startupOwnershipResyncRetryPending` is owned by the structural-resync
+ * scheduler (set when a follow-up is queued, cleared when it is consumed).
+ * The persisted-grid reload path does NOT reset it; the full reconcile path
+ * (`reconcileGridOrders`) does, matching where a conflict is first seen.
+ */
+export function publishUnmappedStartupOrderSnapshot(
+    manager: OrderManagerLike | null | undefined,
+    unmapped: string[],
+    options: { resetPending?: boolean } = {}
+): string[] {
+    if (manager) {
+        manager._unmappedStartupOrderIds = unmapped.slice();
+        if (unmapped.length === 0) {
+            manager._startupOwnershipResyncRetryUsed = false;
+            if (options.resetPending === true) manager._startupOwnershipResyncRetryPending = false;
+        }
+    }
+    return unmapped;
+}
+
+/**
+ * Recompute AND publish `_unmappedStartupOrderIds`, clearing the bounded
+ * ownership-retry budget when nothing remains unmapped. Shared helper called
+ * by BOTH the full startup reconcile and the persisted-grid reload success
+ * path so a reload that adopts every order cannot leave a stale
+ * process-lifetime gate. `_startupOwnershipResyncRetryPending` is left to the
+ * structural-resync scheduler.
+ *
+ * `excludedIds` removes ids from `_unmappedStartupOrderIds`. It is a superset
+ * of "confirmed-cancelled" semantics: a caller may also exclude deliberately
+ * HELD non-blocking unmatched orders (e.g. out-of-grid `-deferred` holds on
+ * the persisted-grid reload path), which are not cancellations. The same-slot
+ * CREATE re-validation (`validateCreateTargetSlots`) remains the authority
+ * that blocks a duplicate CREATE; this set only trims the unmapped report.
+ */
+export function applyUnmappedStartupOrderSnapshot(
+    manager: OrderManagerLike | null | undefined,
+    chainOrders: Array<{ id?: unknown }>,
+    excludedIds: ReadonlySet<string> = new Set()
+): string[] {
+    const unmapped = recomputeUnmappedStartupOrderIds(manager, chainOrders, excludedIds);
+    return publishUnmappedStartupOrderSnapshot(manager, unmapped);
 }
 
 function _startupChainSnapshotSignature(orders: ChainOrder[], manager: OrderManagerLike): Map<string, string> {
@@ -869,15 +954,15 @@ export async function reconcileGridOrders({
                         .map((co) => ({ chain: co, parsed: parseChainOrder(co, manager.assets) }))
                         .filter((x): x is ParsedChainEntry => x.parsed !== null);
 
-                    const gridOrderIds = new Set<string>();
+                    const protectedFromCancelIds = new Set<string>();
                     for (const order of manager.orders.values()) {
-                        if (order && order.orderId) gridOrderIds.add(order.orderId);
+                        if (order && order.orderId) protectedFromCancelIds.add(order.orderId);
                     }
                     // Merge any chain order IDs Phase 2 successfully created on-chain
                     // (even if _applySync failed to register them in manager.orders).
                     // This prevents Phase 3 from cancelling legitimately created orders.
                     for (const id of phase2CreatedOrderIds) {
-                        gridOrderIds.add(id);
+                        protectedFromCancelIds.add(id);
                     }
 
                     // Adopt any Phase-2 uncertain-landed chain orders that never made
@@ -897,27 +982,33 @@ export async function reconcileGridOrders({
                         const co: ChainOrder = entry.chain;
                         const parsed = entry.parsed;
                         if (!co?.id || !parsed) continue;
-                        if (gridOrderIds.has(co.id)) continue;
+                        if (protectedFromCancelIds.has(co.id)) continue;
                         const candidate: ManagedOrder | undefined = Array.from(manager.orders.values()).find((o) => {
                             if (!o || o.orderId || o.state !== ORDER_STATES.VIRTUAL) return false;
                             return chainOrderMatchesSlotWithTolerance(parsed, o, manager.assets);
                         });
                         if (!candidate) continue;
                         try {
-                            const syncResult = await manager._applySync({
+                            await manager._applySync({
                                 gridOrderId: candidate.id,
                                 chainOrderId: co.id,
                                 isPartialPlacement: false,
                                 expectedType: parsed.type,
                                 fee: btsFeeData?.createFee || 0,
                             }, 'createOrder');
-                            // `_applyOrderUpdate` can return `false` without
-                            // throwing. The chain order is still live and must
-                            // not be cancellable by the surplus sweep, but it
-                            // must not be counted as registered/adopted.
-                            gridOrderIds.add(co.id);
+                            // `synchronizeWithChain('createOrder')` resolves to
+                            // an empty sync result and does NOT surface
+                            // `_applyOrderUpdate`'s `false`; a silent
+                            // non-registration is therefore not a `false`
+                            // result. The chain order is still live and must
+                            // not be cancellable by the surplus sweep
+                            // (`protectedFromCancelIds`), but ownership is
+                            // decided by the actual `manager.orders` linkage:
+                            // a live order whose registration failed is NOT
+                            // counted as adopted/owned.
+                            protectedFromCancelIds.add(co.id);
                             const registeredOrder = manager.orders?.get(candidate.id);
-                            const adopted = syncResult !== false && registeredOrder?.orderId === co.id;
+                            const adopted = registeredOrder?.orderId === co.id;
                             if (adopted) {
                                 phase2CreatedOrderIds.add(co.id);
                                 logger?.log?.(
@@ -941,7 +1032,7 @@ export async function reconcileGridOrders({
                             // be protected from the same pass's surplus-cancel —
                             // mirror the capturedId protection of _createOrderFromGrid.
                             // The next sync loop's orphan adoption registers it.
-                            gridOrderIds.add(co.id);
+                            protectedFromCancelIds.add(co.id);
                         }
                     }
                     const queuedCancellationIds = new Set(
@@ -999,7 +1090,7 @@ export async function reconcileGridOrders({
                                     if (cancelLimit <= 0) break;
                                     const recentlyCancelled = typeof chainOrders.wasRecentlyOwnCancelled === 'function'
                                         && chainOrders.wasRecentlyOwnCancelled(so.chain.id);
-                                    if (!gridOrderIds.has(so.chain.id)
+                                    if (!protectedFromCancelIds.has(so.chain.id)
                                         && !queuedCancellationIds.has(String(so.chain.id))
                                         && !phase2CancellationPlanIds.has(String(so.chain.id))
                                         && !recentlyCancelled) {
@@ -1039,14 +1130,19 @@ export async function reconcileGridOrders({
                     // surplus cancellations. Do not retain a gate for an order
                     // this reconcile successfully removed; ambiguous reads
                     // leave the previous gate untouched (fail-closed).
-                    // `gridOrderIds` is the `manager.orders` superset: it also
-                    // includes confirmed Phase-2 created ids and adopted ids,
-                    // so a live order whose `_applySync` registration failed is
-                    // not misclassified as unmapped. Phase-3 above already used
-                    // this same set; keep ownership identity consistent.
-                    unmanagedStartupOrderIds = collectUnmappedStartupOrderIds(
+                    //
+                    // Feed only `ownedIds`, NOT `protectedFromCancelIds`. The
+                    // cancel-protection superset also shields an order from
+                    // the surplus sweep when its ownership was never
+                    // registered; counting that id as mapped would hide it
+                    // from the CREATE gate. Owned = a live chain order id
+                    // registered on a grid slot in `manager.orders`. A live
+                    // order whose `_applySync` registration failed is
+                    // cancel-protected but still unmapped, and must fail
+                    // closed for CREATEs.
+                    unmanagedStartupOrderIds = recomputeUnmappedStartupOrderIds(
+                        manager,
                         freshParsed.map((entry) => entry.chain),
-                        gridOrderIds,
                         cancelledSurplusIds
                     );
                     ownershipSnapshotValid = true;
@@ -1073,11 +1169,10 @@ export async function reconcileGridOrders({
     // fresh chain reads (`freshOpenOrders === null`), and any thrown reconcile
     // error leave `_unmappedStartupOrderIds` untouched (fail-closed).
     if (!dryRun && ownershipSnapshotValid) {
-        manager._unmappedStartupOrderIds = unmanagedStartupOrderIds.slice();
-        if (unmanagedStartupOrderIds.length === 0) {
-            manager._startupOwnershipResyncRetryUsed = false;
-            manager._startupOwnershipResyncRetryPending = false;
-        }
+        // Same shared publish as `applyUnmappedStartupOrderSnapshot`, but the
+        // list is already computed; `resetPending: true` because a reconcile
+        // is the authoritative re-scan that re-arms a fresh bounded retry.
+        publishUnmappedStartupOrderSnapshot(manager, unmanagedStartupOrderIds, { resetPending: true });
         if (unmanagedStartupOrderIds.length > 0) {
             logger?.log?.(
                 `Startup: ${unmanagedStartupOrderIds.length} live chain order(s) remain unmapped after reconcile ` +

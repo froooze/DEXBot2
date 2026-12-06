@@ -960,15 +960,19 @@ function testUnmappedStartupOwnershipUsesPostCancellationIdentity() {
     );
     assert.deepStrictEqual(ids, ['live-unmapped', 'uncertain-create'],
         'only live IDs without a current grid owner should remain gated; confirmed cancels are excluded');
-    // `gridOrderIds` superset: raw chain-id strings (e.g. confirmed Phase-2
-    // created ids whose `_applySync` registration failed) count as mapped.
+    // `ownedIds`: raw chain-id strings for ids with CONFIRMED grid-slot
+    // ownership (e.g. registered Phase-2 created ids) count as mapped. The
+    // reconcile call site feeds `ownedIds`, NOT the broader cancel-protection
+    // superset (`protectedFromCancelIds`); a live order whose `_applySync`
+    // registration failed is cancel-protected yet unmapped and must still
+    // block CREATEs. The helper itself simply trusts what it is given.
     const withPhase2 = collectUnmappedStartupOrderIds(
         [{ id: 'phase2-created' }, { id: 'live-unmapped' }],
         [{ orderId: 'live-mapped' }, 'phase2-created'],
         new Set()
     );
     assert.deepStrictEqual(withPhase2, ['live-unmapped'],
-        'a Phase-2 created id already in the grid-id superset must not be misclassified as unmapped');
+        'a Phase-2 created id already in the owned-id set must not be misclassified as unmapped');
     console.log('✅ Regression 9j passed: unmapped ownership is computed by identity after confirmed cancellations');
 }
 

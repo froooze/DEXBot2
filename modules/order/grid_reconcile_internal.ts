@@ -710,22 +710,24 @@ async function _createOrderFromGrid({ chainOrders, account, privateKey, manager,
 
         try {
             const btsFeeData = getAssetFees('BTS');
-            const syncResult = await manager._applySync({
+            await manager._applySync({
                 gridOrderId: gridOrder.id,
                 chainOrderId,
                 isPartialPlacement: false,
                 expectedType: gridOrder.type,
                 fee: btsFeeData.createFee
             }, 'createOrder');
-            // `_applyOrderUpdate` can return `false` on validation-fatal
-            // slots without throwing (unless `_throwOnIllegalState` is set).
-            // `_applySync` must not let a `false` result masquerade as a
-            // successful linkage; treat it exactly like a thrown sync failure
-            // and run the same recovery, while still returning `capturedId`
-            // so Phase 3 never cancels an order that landed on chain.
+            // `synchronizeWithChain('createOrder')` resolves to an empty sync
+            // result; it does NOT surface `_applyOrderUpdate`'s `false`. So
+            // `syncResult === false` is dead. Ownership is decided by the
+            // actual `manager.orders` linkage, which is the stronger check:
+            // `_applySync` must not let a silent non-registration masquerade
+            // as successful linkage; treat it like a thrown sync failure and
+            // run recovery, while still returning `capturedId` so Phase 3
+            // never cancels an order that landed on chain.
             const registeredOrder = manager.orders?.get(gridOrder.id);
-            if (syncResult === false || registeredOrder?.orderId !== chainOrderId) {
-                throw new Error('_applySync resolved false or did not register the live order after successful broadcast');
+            if (registeredOrder?.orderId !== chainOrderId) {
+                throw new Error('_applySync did not register the live order after successful broadcast');
             }
         } catch (syncErr) {
             const logger = manager && manager.logger;

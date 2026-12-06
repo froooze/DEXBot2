@@ -1042,6 +1042,10 @@ class Accountant {
         // reconcile that snapshot against a grid which is actively changing.
         // Treat unreadable pipeline state the same way; recovery can retry from
         // the next regular sync/invariant wake without spending an attempt.
+        // NOTE: accounting recovery does NOT take `_recoveryBroadcastMutex`
+        // (that fence serializes only COW broadcast vs structural resync); it
+        // relies on `isPlanningActive()` + `readFillPipelineState()` here and
+        // re-checks after the sync below.
         const recoveryPipeline = readFillPipelineState(mgr);
         const gridMutationActive = mgr.isPlanningActive?.() === true;
         if (!recoveryPipeline.ok || recoveryPipeline.inFlight > 0

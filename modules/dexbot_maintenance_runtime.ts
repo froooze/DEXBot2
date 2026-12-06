@@ -4112,6 +4112,17 @@ async function requestGridReset(bot: BotLike, reason: string = 'structural chang
  * Wire the structural grid resync request handler on the manager.
  * @param {import('./dexbot_class.js').DEXBot} bot
  */
+/**
+ * Stable `details.source` values that mark a structural-resync request as an
+ * ownership-conflict request eligible for the single bounded follow-up.
+ * Keyed on `source`, NOT the human-readable `reason`, so a wording edit
+ * cannot silently disable the retry.
+ */
+const OWNERSHIP_RESYNC_SOURCES = new Set<string>([
+    'startup-reconcile-ownership-conflict',
+    'startup-ownership-follow-up',
+]);
+
 function wireStructuralGridResyncRequest(bot: BotLike) {
     if (!bot.manager || bot.manager.requestStructuralGridResync) return;
 
@@ -4123,11 +4134,18 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
 
         if (bot._structuralGridResyncRunning || bot._structuralGridResyncTimer) {
             const why = bot._structuralGridResyncRunning ? 'already running' : 'already scheduled';
-            const ownershipRetry = reason === 'startup reconcile left live chain orders unmapped'
+            // Key on the stable `details.source`, not the exact human-readable
+            // `reason` string: a one-word wording edit must not silently
+            // disable the bounded ownership follow-up. Both call sites pass a
+            // stable source. Both a first conflict and the queued follow-up
+            // itself qualify.
+            const isOwnershipResyncRequest = OWNERSHIP_RESYNC_SOURCES.has(String(details?.source ?? ''));
+            const ownershipRetry = isOwnershipResyncRequest
                 && bot._structuralGridResyncRunning > 0
                 && Array.isArray(bot.manager._unmappedStartupOrderIds)
                 && bot.manager._unmappedStartupOrderIds.length > 0
-                && bot.manager._startupOwnershipResyncRetryUsed !== true;
+                && bot.manager._startupOwnershipResyncRetryUsed !== true
+                && bot.manager._startupOwnershipResyncRetryPending !== true;
             if (ownershipRetry) {
                 // The current structural resync may itself have discovered the
                 // ownership conflict. Queue exactly one follow-up so the request
@@ -4135,7 +4153,12 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                 // persistent CREATE gate remains until a later snapshot proves
                 // ownership. A single retry avoids an endless rebuild loop if
                 // the conflict is not automatically resolvable.
-                bot.manager._startupOwnershipResyncRetryUsed = true;
+                //
+                // `_startupOwnershipResyncRetryUsed` is NOT set here at queue
+                // time: it is consumed only when the retry actually reaches a
+                // reconcile (see the `retryOwnershipResync` scheduling in
+                // `runStructuralResync`'s finally). `_startupOwnershipResyncRetryPending`
+                // blocks a second queue while this one is outstanding.
                 bot.manager._startupOwnershipResyncRetryPending = true;
             }
             bot._warn(`[RECOVERY] Structural resync skip (${why}): ${reason}${ownershipRetry ? ' — one ownership follow-up queued' : ''}`);
@@ -4298,9 +4321,35 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
             const recoveryBroadcastMutex = bot.manager?._recoveryBroadcastMutex;
             const recoveryBroadcastToken = recoveryBroadcastMutex?.tryAcquire('structural-resync') ?? null;
             if (recoveryBroadcastMutex && !recoveryBroadcastToken) {
+                // Fence lost to a current holder; retry every
+                // `LOCK_REFRESH_MIN_MS`. Previously this was a forever-silent
+                // 250 ms loop: no log, no count, no diagnostic, and (with the
+                // scheduled timer no longer gating COW) nothing would signal a
+                // leaked fence. A single leaked holder would otherwise brick
+                // placement invisibly. Count + log once + report owner/age,
+                // mirroring the placement watchdog. We do NOT force-release
+                // the fence: mutual exclusion with the (possibly still-active)
+                // holder is the whole point; the holder releases in `finally`.
+                const now = Date.now();
+                bot._structuralGridResyncFenceRetryStartedAt ??= now;
+                const fenceRetryCount = (bot._structuralGridResyncFenceRetryCount ?? 0) + 1;
+                bot._structuralGridResyncFenceRetryCount = fenceRetryCount;
+                const fenceHeldMs = now - (bot._structuralGridResyncFenceRetryStartedAt ?? now);
+                const fenceOwner = recoveryBroadcastMutex.owner() ?? 'unknown';
+                const fenceMsg =
+                    `[RECOVERY] Structural resync fence busy ` +
+                    `(owner=${fenceOwner}, retry=${fenceRetryCount}, fenceHeldMs=${fenceHeldMs}); ` +
+                    `retrying in ${TIMING.LOCK_REFRESH_MIN_MS}ms: ${reason}`;
+                // First occurrence loudly; then count + diagnostic at debug so
+                // a long stall is not silent without flooding the log.
+                if (fenceRetryCount === 1) bot._warn(fenceMsg);
+                else bot.manager?.logger?.log?.(fenceMsg, 'debug');
                 bot._structuralGridResyncTimer = setTimeout(runStructuralResync, TIMING.LOCK_REFRESH_MIN_MS);
                 return;
             }
+            // Fence acquired: clear fence-loss retry bookkeeping.
+            bot._structuralGridResyncFenceRetryCount = 0;
+            bot._structuralGridResyncFenceRetryStartedAt = null;
             bot._structuralGridResyncRunning++;
             try {
                 // The reload runs without the fill lock, so raise the
@@ -4373,6 +4422,10 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                     && !bot._shuttingDown;
                 if (bot.manager) bot.manager._startupOwnershipResyncRetryPending = false;
                 if (retryOwnershipResync && typeof bot.manager?.requestStructuralGridResync === 'function') {
+                    // Consume the single bounded retry only now that it is
+                    // actually scheduled (not at queue time). `applyUnmappedStartupOrderSnapshot`
+                    // resets this when a later snapshot proves ownership.
+                    if (bot.manager) bot.manager._startupOwnershipResyncRetryUsed = true;
                     void Promise.resolve().then(() => bot.manager!.requestStructuralGridResync!(
                         'startup reconcile left live chain orders unmapped',
                         { orderIds: bot.manager?._unmappedStartupOrderIds || [], source: 'startup-ownership-follow-up' }

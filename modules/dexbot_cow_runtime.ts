@@ -3942,14 +3942,27 @@ function clampPostFillUpdateSize(bot: BotLike, masterOrder: ManagedOrder, newSiz
 function isRecoveryInFlight(bot: BotLike): boolean {
     const recoveryState = bot.manager?._recoveryState;
     // Fail-closed on every recovery surface, not just accounting recovery:
-    // `_structuralGridResyncRunning` is raised before `_recoverySyncInFlight`,
-    // and `_structuralGridResyncTimer` means a resync is already scheduled.
+    // `_structuralGridResyncRunning` is raised before `_recoverySyncInFlight`.
     // Reading only `_recoveryState.inFlight` + `_recoverySyncInFlight` left a
-    // check-then-broadcast gap for structural resyncs (TOCTOU).
+    // check-then-broadcast gap for structural resyncs (TOCTOU); the shared
+    // `_recoveryBroadcastMutex.tryAcquire` closes that gap atomically.
+    //
+    // A merely SCHEDULED structural resync (`_structuralGridResyncTimer` set)
+    // is deliberately NOT counted. The timer only means a resync will try to
+    // run; it holds no fence and is not yet recovering. Counting it starves
+    // COW: the resync itself defers (re-arming the timer every
+    // `LOCK_REFRESH_MIN_MS`, up to `UNSETTLED_FILL_DEFER_MAX_MS`) on an
+    // unsettled fill pipeline that the aborted COW batch is preventing from
+    // settling, while the fill consumer's own gate
+    // (`readBotInFlightFlags`) does not see the timer — a cross-gate stall
+    // broken only by forcing the resync, i.e. the rollback the defer prevents.
+    // The resync re-checks `_batchInFlight`/recovery fences when it runs and
+    // loses `tryAcquire`, so it needs no second fence here. Only a resync
+    // that is actually RUNNING (`_structuralGridResyncRunning`, fence held)
+    // gates COW.
     return recoveryState?.inFlight === true
         || Number(bot._recoverySyncInFlight) > 0
-        || Number(bot._structuralGridResyncRunning) > 0
-        || bot._structuralGridResyncTimer !== null && bot._structuralGridResyncTimer !== undefined;
+        || Number(bot._structuralGridResyncRunning) > 0;
 }
 
 async function runPreBroadcastGuards(bot: BotLike, cowResult: CowResult): Promise<PreBroadcastGuardResult> {
@@ -4586,6 +4599,21 @@ async function updateOrdersOnChainBatchCOW(bot: BotLike, cowResult: CowResult, o
         if (recoveryBroadcastMutex && !recoveryFenceAlreadyHeld) {
             recoveryBroadcastToken = recoveryBroadcastMutex.tryAcquire('cow-broadcast');
             if (!recoveryBroadcastToken) {
+                // Fence lost. The body is never entered, so its own
+                // pop/release discipline cannot run: release the pushed
+                // working-grid stack entry and the inherited plan lease here,
+                // exactly like every sibling pre-broadcast abort. Without the
+                // pop `_rebalanceState` stays REBALANCING forever (nothing
+                // later pops this entry), `_performStateRecovery` then defers
+                // on every attempt, and `_clearStalePlacementRegion` only
+                // cleans the placement region, not the working-grid stack.
+                // Without the release the placement region parks until the
+                // `PLACEMENT_STALE_CLEAR_MS` watchdog. `popPushedWorkingGrid`
+                // is marker-guarded (no-op when nothing was pushed) and lease
+                // release is idempotent; the outer `finally` re-releases
+                // `resultPlanLease` harmlessly.
+                popPushedWorkingGrid(bot, cowResult);
+                effectivePlacementLease?.release();
                 return {
                     executed: false,
                     aborted: true,

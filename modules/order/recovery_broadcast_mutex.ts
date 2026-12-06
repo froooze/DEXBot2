@@ -2,6 +2,14 @@
  * Synchronous, non-reentrant mutual-exclusion fence shared by COW broadcasts
  * and structural state recovery.
  *
+ * SCOPE: this fence serializes ONLY `cow-broadcast` (COW updateOrdersOnChainBatchCOW)
+ * against `structural-resync`. The name says "recovery", but ACCOUNTING state
+ * recovery (`order/accounting.ts` `_performStateRecovery`) does NOT acquire it.
+ * That path relies on `isPlanningActive()` (COW raises `_rebalanceState =
+ * REBALANCING` before planning) plus `readFillPipelineState()` re-checks before
+ * and after `syncFromOpenOrders`, not on this mutex. Do not assume
+ * `_recoveryBroadcastMutex.isHeld()` covers accounting recovery.
+ *
  * A check-then-broadcast `isRecoveryInFlight()` read is not enough: recovery
  * can start after the read but before a chain op is broadcast. JS runs each
  * synchronous section atomically, so `tryAcquire()` + `release()` gives a real

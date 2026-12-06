@@ -15,6 +15,7 @@ import type { ManagedOrder, ChainOrder } from './types.js';
 import type { GridGenesis } from './order/utils/math.js';
 import { hasExecutableActions } from './order/utils/validate.js';
 import { releasePlanLease } from './order/placement_lock.js';
+import { applyUnmappedStartupOrderSnapshot } from './order/grid_reconcile.js';
 import { getErrorMessage } from './utils/errors.js';
 import type { BotLike } from './types.js';
 const { isGridBloated } = grid;
@@ -450,21 +451,37 @@ async function recoverFromPersistedGrid(bot: BotLike) {
         // re-create them as duplicates. A reload that cannot reconcile with
         // chain did not complete its contract — fail so the caller escalates
         // to a structural resync (which defers the same way on a clean read).
+        // `deferEmpty: true`: an empty read is ambiguous (a lagging node that
+        // missed a just-broadcast tx) and must NOT be treated as "no live
+        // orders". An ambiguous/empty/truncated read routes through the
+        // ID-fallback below and, regardless, must not publish the unmapped-
+        // startup ownership snapshot (fail-closed) — only a COMPLETE read may
+        // clear or recompute `_unmappedStartupOrderIds`.
         let chainOpenOrders = await readOpenOrdersGuarded(chainOrders, accountRef, {
             log: (message: string, level?: string) => bot.manager.logger.log(message, level),
             label: 'RECOVERY',
             detail: 'full grid reload from persisted snapshot',
+            deferEmpty: true,
         });
+        // True only when `readOpenOrdersGuarded` returned a full, untruncated
+        // snapshot (not null) AND no partial ID-fallback was used. The
+        // unmapped-startup ownership snapshot is published ONLY when this is
+        // true; otherwise the previous `_unmappedStartupOrderIds` is kept.
+        let chainReadComplete = chainOpenOrders !== null;
         if (chainOpenOrders === null) {
-            // Window read truncated: fall back to an ID-based read of the order
-            // ids the persisted snapshot already tracks. This recovers the bot's
-            // own orders (including creates adopted by id after a refused COW
-            // commit, whose ids are now persisted) even when the account exceeds
-            // the get_full_accounts window — without virtualizing live ACTIVE
-            // slots. It cannot discover brand-new orphans whose ids are nowhere
-            // in the snapshot; those are prevented at source by the COW adoption
-            // path (adoptPlacedBatchFromChain reads by id immediately after
-            // broadcast). When no known ids are available, still defer.
+            // Window read truncated or empty: fall back to an ID-based read of
+            // the order ids the persisted snapshot already tracks. This
+            // recovers the bot's own orders (including creates adopted by id
+            // after a refused COW commit, whose ids are now persisted) even
+            // when the account exceeds the get_full_accounts window — without
+            // virtualizing live ACTIVE slots. It cannot discover brand-new
+            // orphans whose ids are nowhere in the snapshot, so the result is
+            // a PARTIAL read (`chainReadComplete=false`): those orphans are
+            // prevented at source by the COW adoption path
+            // (adoptPlacedBatchFromChain reads by id immediately after
+            // broadcast), and `_unmappedStartupOrderIds` must stay fail-closed
+            // rather than being recomputed from an incomplete list. When no
+            // known ids are available, still defer.
             const knownIds = (persistedGrid || [])
                 .map((s: unknown) => (s as { orderId?: string } | null)?.orderId)
                 .filter((id: unknown) => id && /^1\.7\.\d+$/.test(String(id)));
@@ -477,7 +494,6 @@ async function recoverFromPersistedGrid(bot: BotLike) {
                         (map as Map<string, ChainOrder>).forEach((o) => { if (o) byId.push(o); });
                     }
                     recoveredById = byId;
-                    recoveredById = byId;
                 } catch (byIdErr) {
                     bot.manager.logger.log(`[RECOVERY] ID-based fallback read failed: ${getErrorMessage(byIdErr)}`, 'warn');
                 }
@@ -488,6 +504,9 @@ async function recoverFromPersistedGrid(bot: BotLike) {
                     'warn'
                 );
                 chainOpenOrders = recoveredById;
+                // Partial: `knownIds` are exactly the persisted own ids; an
+                // unmapped live order has no slot and cannot appear here.
+                chainReadComplete = false;
             } else {
                 return { success: false, reason: 'truncated open-order read; full grid reload deferred' };
             }
@@ -553,6 +572,38 @@ async function recoverFromPersistedGrid(bot: BotLike) {
                 'warn'
             );
             return { success: false, reason: 'grid still bloated after reload' };
+        }
+
+        // Recompute the unmapped-startup ownership gate on the reload success
+        // path. `syncFromOpenOrders` above adopts every live chain order into
+        // a grid slot, but `_unmappedStartupOrderIds` was previously assigned
+        // ONLY inside `reconcileGridOrders`. A reload that reached here
+        // without a full reconcile left the pre-reload array stale, so a
+        // CREATE gate keyed on `_unmappedStartupOrderIds.length > 0` would
+        // block every CREATE for the rest of the process (no later reconcile
+        // necessarily runs). Recompute by identity now that adoption has
+        // settled; clears the bounded ownership-retry flags when nothing
+        // remains unmapped. Blocking unmatched orders already rejected above;
+        // permanently-held non-blocking unmatched orders are excluded so a
+        // hold cannot strand the gate.
+        const nonBlockingHeldIds = new Set<string>(
+            remainingUnmatched
+                .filter((u: unknown) => isNonBlockingUnmatchedOrder(u as Parameters<typeof isNonBlockingUnmatchedOrder>[0]))
+                .map((u: unknown) => String((u as { orderId?: unknown; chainOrderId?: unknown; id?: unknown })?.orderId
+                    ?? (u as { orderId?: unknown; chainOrderId?: unknown; id?: unknown })?.chainOrderId
+                    ?? (u as { orderId?: unknown; chainOrderId?: unknown; id?: unknown })?.id
+                    ?? ''))
+                .filter((id) => id)
+        );
+        // Only publish on a COMPLETE, untruncated, non-ambiguous read. On a
+        // partial read (`recoveredById` ID-fallback `knownIds`, empty/truncated
+        // `readOpenOrdersGuarded` null) the chain list cannot prove absence,
+        // so recomputing would clear the gate while an unowned order is still
+        // live — fail-closed: keep the previous `_unmappedStartupOrderIds`.
+        if (chainReadComplete) {
+            const reloadChainOrders = (Array.isArray(chainOpenOrders) ? chainOpenOrders : [])
+                .filter((o) => !nonBlockingHeldIds.has(String((o as { id?: unknown })?.id ?? '')));
+            applyUnmappedStartupOrderSnapshot(bot.manager, reloadChainOrders, nonBlockingHeldIds);
         }
 
         // Re-derive the target grid so a boundary crawl that aborted mid-batch

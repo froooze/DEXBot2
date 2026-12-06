@@ -129,7 +129,7 @@ const NAMES = {
         'findCrossedOrder', 'getPrecision',
     ],
     processedFillStore: ['ProcessedFillStore', 'PROCESSED_FILL_PERSISTENCE_MODES', 'resolveProcessedFillPersistenceMode'],
-    startupReconcile: ['attemptResumePersistedGridByPriceMatch', 'decideStartupGridAction', 'reconcileGridOrders'],
+    startupReconcile: ['attemptResumePersistedGridByPriceMatch', 'decideStartupGridAction', 'reconcileGridOrders', 'applyUnmappedStartupOrderSnapshot'],
     accountOrders: ['AccountOrders', 'createBotKey', 'sanitizeKey'],
     botSettings: [
         'assertNoDuplicateBotKeys', 'loadSettingsFile', 'normalizeBotEntries',
@@ -1436,6 +1436,9 @@ async function testDexbotClassPerformGridResyncForwardsOptions() {
         attemptResumePersistedGridByPriceMatch: async () => null,
         decideStartupGridAction: () => null,
         reconcileGridOrders: async () => null,
+        // dexbot_state_recovery imports this on the persisted-grid reload
+        // success path; the grid_reconcile mock must provide it.
+        applyUnmappedStartupOrderSnapshot: () => [],
     });
     defineEsmMockAbs(require.resolve('../modules/account_orders'), NAMES.accountOrders, {
         AccountOrders: class {},
