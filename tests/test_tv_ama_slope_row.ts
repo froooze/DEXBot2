@@ -68,9 +68,9 @@ check('third line exposes the five knobs with the requested bounds', () => {
         return { min: Number(m![1]), max: Number(m![2]) };
     };
     assert.deepStrictEqual(slider('as-lb'), { min: 1, max: 24 });
-    // EMA position is log-mapped to alpha 1 (left) → 0.0408 (right).
+    // EMA position is log-mapped to alpha 1 (left) → 0.0206 (right).
     assert.deepStrictEqual(slider('as-ema'), { min: 0, max: 1000 });
-    assert.ok(html.includes('logarithmic: left = 1 (off), right = 0.041'), 'EMA knob documents the log range');
+    assert.ok(html.includes('logarithmic: left = 1 (off), right = 0.021'), 'EMA knob documents the log range');
     assert.ok(html.includes('function asEmaToSlider(') && html.includes('function asSliderToEma('), 'log mapping helpers');
     assert.deepStrictEqual(slider('as-persist'), { min: 0, max: 10 });
     // maxS position is log-mapped to 0.05 → 0.2 %/bar.
@@ -100,8 +100,8 @@ check('default markers and reset use constants, not the bot config', () => {
         maxAsym: asConst('ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR', 0.15, 0.55),
     });
     const defaults = payload.amaSlopeDefaults;
-    assert.strictEqual(defaults.lb, 16, 'lb code default, not the bot-config seed');
-    assert.strictEqual(defaults.persist, 4, 'persist code default, not the general-settings value');
+    assert.strictEqual(defaults.lb, MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS, 'lb code default, not the bot-config seed');
+    assert.strictEqual(defaults.persist, MARKET_ADAPTER_CODE_DEFAULTS.AMA_SLOPE_PERSIST_BARS, 'persist code default, not the general-settings value');
     assert.strictEqual(defaults.maxAsym, MARKET_ADAPTER_CODE_DEFAULTS.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR, 'maxAsym code default');
     assert.ok(html.includes(`id="as-lb-val" data-default="${defaults.lb}"`), 'lb marker from constants');
     assert.ok(html.includes(`id="as-max-asym-val" data-default="${defaults.maxAsym}"`), 'maxAsym marker from constants');
@@ -145,8 +145,8 @@ check('controls are persisted and drive both compute paths', () => {
 check('pool charts keep the row with default seeds', () => {
     const html = render(null);
     const payload = JSON.parse(html.match(/<script id="payload" type="application\/json">([\s\S]*?)<\/script>/)![1]);
-    assert.strictEqual(payload.amaSlopeKnobs.lb, 16);
-    assert.strictEqual(payload.amaSlopeKnobs.ema, 0.25);
+    assert.strictEqual(payload.amaSlopeKnobs.lb, MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS);
+    assert.strictEqual(payload.amaSlopeKnobs.ema, MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA);
     assert.strictEqual(payload.amaSlopeKnobs.persist, MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS);
     assert.strictEqual(payload.amaSlopeKnobs.maxS, 0.1);
 });

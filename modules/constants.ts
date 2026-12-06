@@ -1470,16 +1470,18 @@ let MARKET_ADAPTER = {
     // DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS: Lookback window for measuring AMA trend.
     // Lower values react faster to recent price changes.
     // Higher values smooth the signal and require a more sustained move.
-    // 16 (was 20): the shorter window's slope is ~8% noisier (bar-to-bar wobble
-    // and zero-crossings), which by itself would add slope resets; the
-    // persistence gate (K=3) absorbs that, so resets/day stay matched — 962 vs
-    // 960 on the sample, 0.95/day either way. It buys a cleaner signal where it
-    // matters: AMA group delay 10→8 bars, reversal lag 22→20, and range-tilt
-    // wrong-way 13.7%→12.6%. Measured on the real 1h pools; see
+    // Default LB=1: canonical two-point window (no Huber robustness), raw
+    // per-bar log slope-of-AMA, still EMA-smoothed. The measured-sweet-spot
+    // note for LB=16 (was 20): the shorter window's slope is ~8% noisier
+    // (bar-to-bar wobble and zero-crossings), which by itself would add slope
+    // resets; the persistence gate absorbs that, so resets/day stay matched —
+    // 962 vs 960 on the sample, 0.95/day either way. It buys a cleaner signal
+    // where it matters: AMA group delay 10→8 bars, reversal lag 22→20, and
+    // range-tilt wrong-way 13.7%→12.6%. Measured on the real 1h pools; see
     // docs/AMA_SLOPE_WINDOW.md.
     // nob: lb (Lookback Bars). Editable in General Settings → 7) AMA-Slope
     // or per bot in bots.json (amaSlope.lookbackBars); the bot entry wins.
-    DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS: 16,
+    DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS: 1,
     // Slider range shared with the DW research chart and the bot editor's
     // AMA-Slope line, so both surfaces accept exactly the same lookback values.
     // DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN: 1 allows a two-point Huber window;
@@ -1515,17 +1517,16 @@ let MARKET_ADAPTER = {
 
     // DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA: Recursive EMA applied to the per-bar
     // Huber AMA slope (not to price). 1 = off (raw Huber), lower = heavier
-    // smoothing; mean lag is (1-alpha)/alpha bars (0.25 ~= 3 bars). Default 0.25
-    // is a lighter smoothing than the previous 0.2 (~1 bar less signal lag) and
-    // sits between the old 0.2 default and raw Huber. The range matches the DW
-    // research slider: MIN is the 48-bar variance-equivalent alpha 2/(48+1),
+    // smoothing; mean lag is (1-alpha)/alpha bars. Default 0.077 (~12 bars
+    // mean lag) vs previous 0.25 (~3 bars). The range matches the DW
+    // research slider: MIN is the 96-bar variance-equivalent alpha 2/(96+1),
     // MAX 1 disables the EMA.
     // Overridable per deployment in General Settings → 7) AMA-Slope
     // (`MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` in general.settings.json),
     // per market/bot via `amaSlope.emaAlpha`, or per bot in bots.json; the bot
     // entry wins.
-    DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA: 0.25,
-    DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN: 2 / 49,
+    DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA: 0.077,
+    DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN: 2 / 97,
     DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MAX: 1,
 
     // DYNAMIC_WEIGHT_AMA_HUBER: Single source of truth for the canonical AMA-slope
@@ -1569,9 +1570,10 @@ let MARKET_ADAPTER = {
     // AMA_SLOPE_PERSIST_BARS: consecutive confirming bars required before the
     // slope-delta grid reset (trigger B) fires once enabled. 1 = legacy behavior
     // (no persistence). Filters short-lived slope excursions without adding trend
-    // latency. Raised 3 -> 4 after fill-model sweeps showed fewer slope resets
-    // and lower churn with the slope signal itself unchanged.
-    AMA_SLOPE_PERSIST_BARS: 4,
+    // latency. Default 5; previously raised 3 -> 4 after fill-model sweeps
+    // showed fewer slope resets and lower churn with the slope signal itself
+    // unchanged.
+    AMA_SLOPE_PERSIST_BARS: 5,
 
     // AMA_SLOPE_PERSIST_BARS_MIN/MAX: bounds for the per-bot `persist` prompt
     // in `dexbot bot` → 7) AMA-Slope. 0 disables the gate and 1 is the same

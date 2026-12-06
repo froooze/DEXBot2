@@ -167,8 +167,12 @@ function simParams(extra = {}) {
     const r = simulateForParams(candles, amaValues, simParams({
         repositionThresholdPct: 50, // drift can never fire; isolate slope path
         asymmetricBounds: true,
-        // Isolate the raw slope trigger; production gates it (default K=3).
+        // Isolate the raw slope trigger; production gates it (default K=5).
         slopePersistBars: 1,
+        // Pin the smoothing this test is calibrated against, independent of
+        // the shipped AMA-slope defaults (LB=1, ema=0.077, K=5).
+        slopeLookbackBars: 16,
+        slopeEmaAlpha: 0.25,
     }));
     assert.strictEqual(r.driftTriggerCount, 0, 'drift trigger disabled by huge threshold');
     assert.strictEqual(r.slopeTriggerCount, 2, 'fires once on slope onset and once on decay (smooth regression)');

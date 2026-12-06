@@ -4287,10 +4287,14 @@ async function testClosedCandleGateSkipsCurrentPartialHour() {
         sourceRetries: 1,
         retryDelayMs: 0,
         maxStaleHours: 6,
+        // Pin the slope lookback this test is calibrated against, independent
+        // of the shipped AMA-slope default (LB=1): keeps warmup/rawKeepCount
+        // sizing (and the off-hour-skip coverage check) at 24 prehistory + 1.
+        amaSlope: { lookbackBars: 16 },
     };
 
     const result = await service.processBot(bot, state, cfg, new Map(), {});
-    const expectedAnalysisKeepCount = getAmaWarmupBars(1, 3, MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS, 2) + 1;
+    const expectedAnalysisKeepCount = getAmaWarmupBars(1, 3, 16, 2) + 1;
     const expectedRawKeepCount = expectedAnalysisKeepCount + 1;
 
     assert.strictEqual(result.ok, true, 'processBot should succeed');

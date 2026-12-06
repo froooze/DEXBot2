@@ -95,12 +95,12 @@ ema[i] = ema[i-1] + alpha * (huberSlope[i] - ema[i-1])
 definition, embedded verbatim into the DW research chart via
 `embedFunctionSources`. `alpha = 1` reproduces raw Huber bit-for-bit.
 
-Default `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA = 0.25` adds
-`(1-alpha)/alpha ≈ 3` bars of lag. At the previous 0.2 default it cut the worst
+Default `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA = 0.077` adds
+`(1-alpha)/alpha ≈ 12` bars of lag. At the previous 0.2 default it cut the worst
 bar-to-bar slope jump by ~60% (0.076 → 0.032 %/bar) without changing the slope
 distribution's median or p90; 0.25 is lighter (measured ~0.8 bar less lag on
-the 1h pool). Range `[2/49, 1]`: `2/49` is the
-48-bar variance-equivalent alpha (`2/(N+1)`);
+the 1h pool). Range `[2/97, 1]`: `2/97` is the
+96-bar variance-equivalent alpha (`2/(N+1)`);
 `1` disables smoothing.
 Override per deployment in `dexbot bot` → General Settings → `7) AMA-Slope`
 (key `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` in

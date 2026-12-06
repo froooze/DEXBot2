@@ -415,8 +415,10 @@ function simulateForParams(candles: SimCandle[], amaValues: number[], params: Si
     //   slopePersistBars persistence gate on trigger B
     //   bandTilt         apply applyAsymmetricBounds to the built band
     const slopeLookbackRaw = Number(params.slopeLookbackBars);
+    // This research CLI keeps its own LB>=2 contract (canonical LB=1 is
+    // live-only); clamp the inherited global default up to 2.
     const slopeLookbackBars = Number.isFinite(slopeLookbackRaw) && slopeLookbackRaw >= 2
-        ? Math.round(slopeLookbackRaw) : SLOPE_LOOKBACK_BARS;
+        ? Math.round(slopeLookbackRaw) : Math.max(2, Math.round(SLOPE_LOOKBACK_BARS));
     const slopePersistRaw = Number(params.slopePersistBars);
     const slopePersistBars = Number.isFinite(slopePersistRaw) && slopePersistRaw >= 1
         ? Math.round(slopePersistRaw)
