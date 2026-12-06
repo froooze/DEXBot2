@@ -37,7 +37,7 @@ function normalizeVolatilityThreshold(value: unknown, defaultValue = MARKET_ADAP
 
 /**
  * AMA-slope EMA alpha. 1 = off; finite positive values are clamped to
- * [2/25, 1] (2/25 = 24-bar variance-equivalent). Null, empty, non-finite
+ * [2/49, 1] (2/49 = 48-bar variance-equivalent). Null, empty, non-finite
  * and non-positive values fall back to the centralized default. Kept here so
  * config, applied value and reported payload agree.
  */

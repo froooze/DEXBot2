@@ -1482,7 +1482,11 @@ let MARKET_ADAPTER = {
     DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS: 16,
     // Slider range shared with the DW research chart and the bot editor's
     // AMA-Slope line, so both surfaces accept exactly the same lookback values.
-    DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN: 4,
+    // DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN: 1 allows a two-point Huber window;
+    // canonical LB=1 collapses to raw per-bar log slope (no robustness), still
+    // EMA-smoothed. LB=0 is invalid (rejected / clamped up to LB=1). Explicit
+    // no-Huber is exactly LB=1; it is NOT EMA applied to raw price/AMA.
+    DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN: 1,
     DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX: 24,
 
     // DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT: Average per-bar trend size that counts as "full strength" for AMA.
@@ -1514,14 +1518,14 @@ let MARKET_ADAPTER = {
     // smoothing; mean lag is (1-alpha)/alpha bars (0.25 ~= 3 bars). Default 0.25
     // is a lighter smoothing than the previous 0.2 (~1 bar less signal lag) and
     // sits between the old 0.2 default and raw Huber. The range matches the DW
-    // research slider: MIN is the 24-bar variance-equivalent alpha 2/(24+1),
+    // research slider: MIN is the 48-bar variance-equivalent alpha 2/(48+1),
     // MAX 1 disables the EMA.
     // Overridable per deployment in General Settings → 7) AMA-Slope
     // (`MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` in general.settings.json),
     // per market/bot via `amaSlope.emaAlpha`, or per bot in bots.json; the bot
     // entry wins.
     DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA: 0.25,
-    DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN: 2 / 25,
+    DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN: 2 / 49,
     DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MAX: 1,
 
     // DYNAMIC_WEIGHT_AMA_HUBER: Single source of truth for the canonical AMA-slope

@@ -100,6 +100,8 @@ function computeAmaSlopeEmaSeries(
     const bars = Number.isFinite(lookbackBars) && lookbackBars > 0 ? Math.ceil(lookbackBars) : 0;
     // A zero window is unusable for Huber, but research can script a custom
     // estimator (e.g. grid_reset_sim gate tests) that ignores the window.
+    // Canonical minimum is LB=1; LB=0 is invalid. LB=1 == no-Huber + EMA-only
+    // (two-point == OLS == Huber on two points == raw per-bar log slope).
     if (bars < 1 && estimator === computeHuberWindowSlopePct) return out;
     const er = Number.isFinite(erPeriod) && erPeriod > 0 ? Math.ceil(erPeriod) : 0;
     const a = Number.isFinite(alpha) && alpha > 0 && alpha <= 1 ? alpha : 1;

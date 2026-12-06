@@ -6,7 +6,11 @@ Related: `docs/GRID_RECALCULATION.md` §4, `market_adapter/README.md`,
 
 ## Decision
 
-- `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS`: **20 → 16** (Huber window).
+- `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS`: **20 → 16** (Huber window;
+  user-facing minimum is `DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN=1`; canonical
+  `LB=1` is a two-point window = raw per-bar log slope with no Huber robustness,
+  still followed by EMA; explicit no-Huber + EMA-only is exactly `LB=1`, NOT EMA
+  on raw price; `LB=0` is invalid (rejected / clamped up to `LB=1`).
 - `MARKET_ADAPTER.AMA_SLOPE_PERSIST_ENABLED`: **false → true**; gate length
   `AMA_SLOPE_PERSIST_BARS = 4` (initially 3, raised to 4 on 2026-12-02 after
   fill-model sweep evidence showed fewer slope resets and lower churn).
@@ -40,7 +44,11 @@ half-window 24 bars, via `backtest_ama_slope_huber.ts --truth-window 24`):
   absorbs at the decision layer (it never changes the slope value itself).
 
 16h is the knee; below it, returns diminish (14h buys 1 more bar of lag for
-+1.6% resets and +4% wobble).
++1.6% resets and +4% wobble). `LB=1` is allowed for testing but is outside the
+measured knee: it removes slope-window robustness/smoothing, can increase
+wobble/zc/resets unless EMA compensates, and `LB=1 + EMA=1` is raw noisy
+per-bar slope-of-AMA (zero slope-filter lag, not zero total lag; AMA lag + `K`
+remain).
 
 Reproduce:
 
@@ -91,8 +99,8 @@ Default `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA = 0.25` adds
 `(1-alpha)/alpha ≈ 3` bars of lag. At the previous 0.2 default it cut the worst
 bar-to-bar slope jump by ~60% (0.076 → 0.032 %/bar) without changing the slope
 distribution's median or p90; 0.25 is lighter (measured ~0.8 bar less lag on
-the 1h pool). Range `[2/25, 1]`: `2/25` is the
-24-bar variance-equivalent alpha (`2/(N+1)`), matching the DW lookback ceiling;
+the 1h pool). Range `[2/49, 1]`: `2/49` is the
+48-bar variance-equivalent alpha (`2/(N+1)`);
 `1` disables smoothing.
 Override per deployment in `dexbot bot` → General Settings → `7) AMA-Slope`
 (key `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` in

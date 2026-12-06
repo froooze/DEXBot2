@@ -83,7 +83,7 @@ function testNormalizerClampsAndDefaults() {
     assert.strictEqual(normalizeAmaSlopeEmaAlpha(2), MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MAX);
     const minAlpha = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN;
     assert.strictEqual(normalizeAmaSlopeEmaAlpha(minAlpha), minAlpha);
-    assert.strictEqual(normalizeAmaSlopeEmaAlpha(minAlpha / 2), minAlpha, 'below-min alpha clamps up to the 24-bar-equivalent floor');
+    assert.strictEqual(normalizeAmaSlopeEmaAlpha(minAlpha / 2), minAlpha, 'below-min alpha clamps up to the 48-bar-equivalent floor');
 }
 
 function testAmaSlopeWeightsUsesSuppliedSeries() {
@@ -181,8 +181,24 @@ function testDynamicWeightSeriesConsumesShapedSeries() {
     assert.ok(differences > 0, 'shaped series should change the AMA offset channel');
 }
 
+function testHuberLookbackOneIsRawPerBarLogSlope() {
+    const series = spike(ramp(60, 0.07), 40, 5);
+    const raw = computeAmaSlopeEmaSeries(series, ER, 1, 1);
+    for (let i = ER + 1; i < series.length; i++) {
+        const expected = (Math.log(series[i]) - Math.log(series[i - 1])) * 100;
+        assert.ok(Math.abs(raw[i] - expected) < 1e-9, `LB=1 must be raw per-bar log slope at bar ${i}`);
+        assert.strictEqual(
+            computeHuberWindowSlopePct(series, i, 1),
+            raw[i],
+            `canonical Huber LB=1 equals raw per-bar log slope at bar ${i}`
+        );
+    }
+    assert.strictEqual(computeHuberWindowSlopePct(series, series.length - 1, 0), null, 'LB=0 remains invalid');
+}
+
 async function run() {
     testAlphaOneIsRawHuberBitForBit();
+    testHuberLookbackOneIsRawPerBarLogSlope();
     testEmaRecurrenceAndSpikeDamping();
     testInvalidAlphaFallsBackToRaw();
     testNormalizerClampsAndDefaults();

@@ -265,8 +265,8 @@ Optional per-bot overrides stored in this bot's `bots.json` entry. Leaving a fie
 
 | Parameter | Type | Description |
 | :--- | :--- | :--- |
-| **`amaSlope.lookbackBars`** | number | `lb` — Huber slope window, `4`–`24` bars (default `16`) |
-| **`amaSlope.emaAlpha`** | number | `ema` — recursive EMA on the slope, `2/25`–`1`; `1` = off (default `0.25`) |
+| **`amaSlope.lookbackBars`** | number | `lb` — Huber slope window, `1`–`24` bars (default `16`; `1` = raw per-bar log slope, no robustness) |
+| **`amaSlope.emaAlpha`** | number | `ema` — recursive EMA on the slope, `2/49`–`1`; `1` = off (default `0.25`) |
 | **`amaSlope.persistBars`** | number | `persist` — consecutive confirming bars before a slope-triggered reset, `0`–`10`; `0`/`1` = no persistence (default `4`). The price/Drift trigger is not gated |
 | **`amaSlope.maxSlopePct`** | number | `maxS%` — per-bar slope that saturates the offset; minimum `0.05`, no upper cap (default `0.1`) |
 | **`asymmetricBounds.maxAsymmetryFactor`** | number | `maxAsym` — grid range tilt, `0`–`0.65`; values above the ceiling are capped with a warning (default `0.33`) |
@@ -322,8 +322,8 @@ Grouped exactly as `dexbot bot` → `6) General settings` shows them:
 
 | Setting | Default | Description |
 | :--- | :--- | :--- |
-| AMA-Slope Lookback Bars | `16` | `lb` — slope window, `4`–`24` bars (same range as the dynamic-weight research chart) |
-| AMA-Slope EMA alpha | `0.25` | `ema` — `2/25`–`1`; `1` disables smoothing |
+| AMA-Slope Lookback Bars | `16` | `lb` — slope window, `1`–`24` bars (same range as the dynamic-weight research chart; `1` = raw per-bar log slope, no robustness) |
+| AMA-Slope EMA alpha | `0.25` | `ema` — `2/49`–`1`; `1` disables smoothing |
 | AMA Max Slope %/bar | `0.1` | `maxS%` — minimum `0.05`, no upper cap |
 | Max Asymmetry Factor | `0.33` | `maxAsym` — grid range tilt; hard ceiling `0.65`, above which input is capped with a warning |
 

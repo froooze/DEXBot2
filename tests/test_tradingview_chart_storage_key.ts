@@ -367,11 +367,12 @@ check('slope window: the chart resolver clamps to the centralized lookback bound
     const max = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX;
     assert.strictEqual(resolve({ lookbackBars: 500 }, {}), max,
         'an out-of-range high window must clamp to the centralized maximum');
-    assert.strictEqual(resolve({ lookbackBars: 2 }, {}), min,
+    assert.strictEqual(resolve({ lookbackBars: 0.4 }, {}), min,
         'an out-of-range low window must clamp to the centralized minimum');
+    assert.strictEqual(resolve({ lookbackBars: min }, {}), min, 'Huber LB=1 (two-point window) must pass through');
     const validWindow = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS;
     assert.strictEqual(resolve({ lookbackBars: validWindow }, {}), validWindow, 'a valid window must pass through unchanged');
-    assert.strictEqual(resolve(null, { rangeSlope: { lookbackBars: 2 } }), min,
+    assert.strictEqual(resolve(null, { rangeSlope: { lookbackBars: 0.4 } }), min,
         'the payload fallback must respect the same bounds');
     assert.strictEqual(resolve(null, {}), MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS,
         'a missing window must fall back to the centralized default');

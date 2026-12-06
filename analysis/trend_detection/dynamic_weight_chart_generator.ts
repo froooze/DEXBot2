@@ -136,7 +136,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
     const REGI_MIN = 0,       REGI_MAX = 2;
     // AMA slope EMA: range and default come from MARKET_ADAPTER so the chart
     // and the live adapter always start from the same value. Left = off (1),
-    // right = the variance-equivalent alpha 2/(N+1) at the lb slider's ceiling.
+    // right = the variance-equivalent alpha 2/(N+1) at the configured EMA floor.
     const EMA_MIN = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN;
     const EMA_MAX = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MAX;
     const EMA_EQ_BARS = Math.round(2 / EMA_MIN - 1);

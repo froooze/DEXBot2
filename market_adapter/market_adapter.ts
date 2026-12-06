@@ -847,6 +847,8 @@ function resolveAmaSlopeEmaAlphaFromGeneralSettings(settings: Record<string, unk
 /** Clamped lookback; null = invalid, so a 0/NaN never produces a zero window. */
 function normalizeAmaSlopeLookbackValue(raw: unknown): number | null {
     const n = Number(raw);
+    // Canonical minimum is LB=1; LB=0 / negative / non-finite is rejected
+    // (clamped up to MIN by callers' chart logic, or returns null here).
     if (!Number.isFinite(n) || n <= 0) return null;
     return Math.max(
         MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN,

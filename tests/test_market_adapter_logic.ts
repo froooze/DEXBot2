@@ -321,7 +321,8 @@ const validLookback = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX;
     assert.strictEqual(cfg.amaSlope.neutralZonePct, 0, 'other amaSlope fields must be preserved');
 }
 
-assert.strictEqual(resolveAmaSlopeLookbackBarsFromGeneralSettings({ MARKET_ADAPTER: { DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS: 2 } }), MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN, 'lookback below DW chart min should clamp up');
+assert.strictEqual(resolveAmaSlopeLookbackBarsFromGeneralSettings({ MARKET_ADAPTER: { DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS: 0.5 } }), MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN, 'lookback below DW chart min should clamp up');
+assert.strictEqual(resolveAmaSlopeLookbackBarsFromGeneralSettings({ MARKET_ADAPTER: { DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS: 1 } }), 1, 'Huber LB=1 is allowed');
 assert.strictEqual(resolveAmaSlopeLookbackBarsFromGeneralSettings({ MARKET_ADAPTER: { DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS: 500 } }), MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX, 'lookback above DW chart max should clamp down');
 assert.strictEqual(resolveAmaMaxSlopePctFromGeneralSettings({ MARKET_ADAPTER: { DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT: 0.01 } }), null, 'max slope below DW chart min should be ignored');
 assert.strictEqual(resolveMaxAsymmetryFactorFromGeneralSettings({ MARKET_ADAPTER: { ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR: 2 } }), MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR_MAX, 'max asymmetry should clamp to the ceiling');
