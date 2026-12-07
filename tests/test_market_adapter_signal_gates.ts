@@ -139,15 +139,18 @@ function testAtrSeriesExposesValidRangeCount() {
         [4, 0, Number.NaN, Number.NaN, Number.NaN, 10],
         [5, 0, 202, 198, 200, 10],
         [6, 0, 203, 197, 201, 10],
+        [7, 0, 204, 196, 202, 10],
+        [8, 0, 205, 195, 203, 10], // 3rd TR in post-break segment -> ready
     ];
 
     const stats: any = {};
     const series = computeATRSeries(candles, 3, stats);
-    assert.strictEqual(stats.validRanges, 3, 'stats.validRanges should count only consecutive valid true ranges (chain breaks across the invalid candle)');
+    assert.strictEqual(stats.validRanges, 5, 'stats.validRanges should count valid true ranges across the whole series (including post-break segments)');
     assert.strictEqual(series.length, candles.length, 'series length should still match input rows');
+    assert.ok((series[series.length - 1] ?? 0) > 0, 'series should be ready once the post-break segment reaches period');
 
     // calculateATR uses the same path: mixed valid/invalid input stays finite.
-    assert.ok(Number.isFinite(calculateATR(candles, 3)), 'calculateATR should remain finite when some valid ranges exist');
+    assert.ok(Number.isFinite(calculateATR(candles, 3)), 'calculateATR should remain finite when a segment is ready');
 
     // Embedded chart copy must accept the optional stats arg without changing behavior.
     const html = generateVolatilityHTML({
@@ -167,23 +170,88 @@ function testAtrSeriesExposesValidRangeCount() {
         series,
         'embedded chart ATR should match the canonical module when called with the stats out-param'
     );
-    assert.strictEqual(embeddedStats.validRanges, 3, 'embedded chart ATR should populate the same stats out-param');
+    assert.strictEqual(embeddedStats.validRanges, 5, 'embedded chart ATR should populate the same stats out-param');
 
-    // A trailing invalid row must not collapse the ATR to 0: the final value is
-    // the last computed running ATR over the valid ranges, not the last series slot.
-    const trailingInvalid = candles.concat([[7, 0, Number.NaN, Number.NaN, Number.NaN, 10]]);
+    // A trailing invalid row must not collapse a ready ATR to 0.
+    const trailingInvalid = candles.concat([[9, 0, Number.NaN, Number.NaN, Number.NaN, 10]]);
     const trailingStats: any = {};
     const trailingSeries = computeATRSeries(trailingInvalid, 3, trailingStats);
     assert.strictEqual(trailingSeries[trailingSeries.length - 1], 0, 'invalid trailing row should be 0 in the series');
-    assert.strictEqual(trailingStats.validRanges, 3, 'trailing invalid row should not add a valid range');
+    assert.strictEqual(trailingStats.validRanges, 5, 'trailing invalid row should not add a valid range');
     assert.ok(
         Number.isFinite(trailingStats.atr) && trailingStats.atr > 0,
         'stats.atr should hold the last computed ATR despite the trailing invalid row'
     );
     assert.ok(
         Number.isFinite(calculateATR(trailingInvalid, 3)) && calculateATR(trailingInvalid, 3) > 0,
-        'calculateATR should return the last computed ATR even when the final row is invalid'
+        'calculateATR should return the last ready ATR even when the final row is invalid'
     );
+}
+
+function testAtrUsesEmaSmoothingNotWilder() {
+    // Distinguishes EMA(alpha=2/(P+1)) from Wilder/RMA(alpha=1/P).
+    // TRs are [1, 2, 4, 8] (high==low==close). P=3 => EMA alpha = 0.5.
+    // SMA seed (index 3, 3rd TR): (1+2+4)/3 = 7/3.
+    // EMA step (index 4, 4th TR): 0.5*8 + 0.5*(7/3) = 31/6.
+    // Wilder/RMA would give (7/3 * 2 + 8) / 3 = 38/9.
+    const rows = [100, 101, 103, 107, 115].map((close, i) => [i, close, close, close, close, 0]);
+    const series = computeATRSeries(rows, 3);
+    assert.deepStrictEqual(series.slice(0, 3), [0, 0, 0], 'ATR should be in warmup before period TRs are available');
+    assert.ok(Math.abs((series[3] ?? 0) - (7 / 3)) < 1e-12, `ATR SMA seed should be 7/3, got ${series[3]}`);
+    assert.ok(Math.abs((series[4] ?? 0) - (31 / 6)) < 1e-12, `EMA-smoothed ATR should be 31/6, got ${series[4]}`);
+    assert.ok(Math.abs((series[4] ?? 0) - (38 / 9)) > 1e-6, 'ATR must not use Wilder/RMA smoothing');
+}
+
+function testAtrScalarMatchesSeriesAfterBreakWarmup() {
+    // Regression: after a chain break, calculateATR must not return a partial
+    // new-segment warmup value when the current segment is not ready.
+    // k = 0 partial TRs after break (first post-break candle establishes prevClose only).
+    const k0 = [
+        [1, 0, 101, 99, 100, 10],
+        [2, 0, 102, 98, 101, 10],
+        [3, 0, 103, 97, 102, 10], // ready for period 2
+        [4, 0, Number.NaN, Number.NaN, Number.NaN, 10], // break
+        [5, 0, 210, 190, 200, 10], // first valid after break, no TR yet
+    ];
+    assert.strictEqual(computeATRSeries(k0, 2).at(-1), 0, 'series should be warmup with 0 post-break TRs');
+    assert.strictEqual(calculateATR(k0, 2), 0, 'calculateATR should return 0 with 0 post-break TRs');
+
+    // k = 1 partial TR after break (period 2 needs 2 TRs).
+    const k1 = [
+        [1, 0, 101, 99, 100, 10],
+        [2, 0, 102, 98, 101, 10],
+        [3, 0, 103, 97, 102, 10], // ready for period 2
+        [4, 0, Number.NaN, Number.NaN, Number.NaN, 10], // break
+        [5, 0, 200, 200, 200, 10], // first valid after break, no TR
+        [6, 0, 210, 190, 200, 10], // 1st TR in new segment (not ready)
+    ];
+    assert.strictEqual(computeATRSeries(k1, 2).at(-1), 0, 'series should be warmup with 1 post-break TR (period 2)');
+    assert.strictEqual(calculateATR(k1, 2), 0, 'calculateATR should return 0 with 1 post-break TR (period 2)');
+
+    // Same as k=1 but ending with a trailing invalid row after the partial rewarm.
+    const k1TrailingInvalid = [
+        [1, 0, 101, 99, 100, 10],
+        [2, 0, 102, 98, 101, 10],
+        [3, 0, 103, 97, 102, 10], // ready for period 2
+        [4, 0, Number.NaN, Number.NaN, Number.NaN, 10], // break
+        [5, 0, 200, 200, 200, 10], // first valid after break, no TR
+        [6, 0, 210, 190, 200, 10], // 1st TR in new segment (not ready)
+        [7, 0, Number.NaN, Number.NaN, Number.NaN, 10], // trailing invalid
+    ];
+    assert.strictEqual(computeATRSeries(k1TrailingInvalid, 2).at(-1), 0, 'series should be 0 when trailing invalid ends an unready post-break segment');
+    assert.strictEqual(calculateATR(k1TrailingInvalid, 2), 0, 'calculateATR should return 0 when trailing invalid ends an unready post-break segment');
+
+    // Trailing invalid after a ready segment must still return the last ready ATR.
+    const trailingInvalid = [
+        [1, 0, 101, 99, 100, 10],
+        [2, 0, 102, 98, 101, 10],
+        [3, 0, 103, 97, 102, 10],
+        [4, 0, Number.NaN, Number.NaN, Number.NaN, 10],
+    ];
+    const trailingSeries = computeATRSeries(trailingInvalid, 2);
+    assert.strictEqual(trailingSeries.at(-1), 0, 'trailing invalid row is 0 in series');
+    assert.ok(Number.isFinite(calculateATR(trailingInvalid, 2)) && calculateATR(trailingInvalid, 2) > 0,
+        'calculateATR should keep last ready ATR when a trailing invalid row ends an already-ready segment');
 }
 
 function testKalmanWarmupIsConfigurable() {
@@ -638,6 +706,8 @@ function main() {
     testAtrSupportsObjectCandles();
     testAtrAllInvalidCandlesReturnNaN();
     testAtrSeriesExposesValidRangeCount();
+    testAtrUsesEmaSmoothingNotWilder();
+    testAtrScalarMatchesSeriesAfterBreakWarmup();
     testKalmanWarmupIsConfigurable();
     testRegimeMultiplierReturnsSeries();
     testDynamicWeightChartUsesErPlusLookbackWarmup();

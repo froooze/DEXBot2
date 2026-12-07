@@ -1624,7 +1624,8 @@ let MARKET_ADAPTER = {
     DYNAMIC_WEIGHT_SYM_GAIN_MAX: 2,
 
     // DYNAMIC_WEIGHT_ATR_PERIOD_DEFAULT: ATR lookback used by the live volatility penalty
-    // and the volatility research chart. 14 is the standard Wilder ATR window; 24 is the tuned default.
+    // and the volatility research chart. The raw true range is EMA-smoothed (alpha = 2/(period+1),
+    // SMA-seeded). 14 is a common ATR window; 24 is the tuned default.
     // Overridable per market pair or per bot via market_adapter_settings.json.
     DYNAMIC_WEIGHT_ATR_PERIOD_DEFAULT: 24,
 

@@ -113,19 +113,19 @@ function generateHTML(data: VolatilityChartInput, title = 'ATR Volatility Resear
         .ctrl input[type="range"] { width: 78px; height: 3px; margin-right: 0; }
         .ctrl .val { font-weight: bold; font-size: 11px; min-width: 36px; display: inline-block; text-align: right; margin-left: 0; }
         .ctrl.thr label { min-width: 26px; }
-        .ctrl.atr label { min-width: 28px; }
+        .ctrl.ema label { min-width: 28px; }
         .ctrl.exp label { min-width: 24px; }
         .ctrl.scale label { min-width: 38px; }
         .ctrl.clamp label { min-width: 36px; }
         .ctrl.thr input[type="range"] { accent-color: #8b949e; }
         .ctrl.thr .val { color: #8b949e; }
-        .ctrl.atr input[type="range"] { accent-color: #3fb950; }
-        .ctrl.atr .val { color: #3fb950; }
-        .ctrl.atr input[type="range"] { margin-right: -6px; }
+        .ctrl.ema input[type="range"] { accent-color: #3fb950; }
+        .ctrl.ema .val { color: #3fb950; }
+        .ctrl.ema input[type="range"] { margin-right: -6px; }
         .ctrl.exp input[type="range"] { accent-color: #58a6ff; }
         .ctrl.exp .val { color: #58a6ff; }
         .ctrl.thr input[type="range"],
-        .ctrl.atr input[type="range"],
+        .ctrl.ema input[type="range"],
         .ctrl.exp input[type="range"],
         .ctrl.scale input[type="range"],
         .ctrl.clamp input[type="range"] { width: 138px; }
@@ -178,7 +178,7 @@ function generateHTML(data: VolatilityChartInput, title = 'ATR Volatility Resear
                 <div class="legend-item">Weff: <span id="l-weff" class="legend-val" style="color:#3fb950;">-</span></div>
                 <div class="group-sep"></div>
                 <div class="ctrl thr"><label for="threshold-slider">thr</label><input type="range" id="threshold-slider" min="0" max="500" step="1" value="${Math.round(defaultThreshold * 1000)}"><span class="val" id="threshold-value">${defaultThreshold.toFixed(3)}</span></div>
-                <div class="ctrl atr"><label for="atr-slider">atr</label><input type="range" id="atr-slider" min="${MARKET_ADAPTER.DYNAMIC_WEIGHT_ATR_PERIOD_MIN}" max="${MARKET_ADAPTER.DYNAMIC_WEIGHT_ATR_PERIOD_MAX}" step="1" value="${Math.round(defaultAtrPeriod)}"><span class="val" id="atr-value">${Math.round(defaultAtrPeriod)}</span></div>
+                <div class="ctrl ema"><label for="atr-slider">ema</label><input type="range" id="atr-slider" min="${MARKET_ADAPTER.DYNAMIC_WEIGHT_ATR_PERIOD_MIN}" max="${MARKET_ADAPTER.DYNAMIC_WEIGHT_ATR_PERIOD_MAX}" step="1" value="${Math.round(defaultAtrPeriod)}"><span class="val" id="atr-value">${Math.round(defaultAtrPeriod)}</span></div>
                 <div class="ctrl clamp"><label for="clamp-slider">clamp</label><input type="range" id="clamp-slider" min="100" max="${Math.round(MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX * 1000)}" step="1" value="${Math.round(defaultClamp * 1000)}"><span class="val" id="clamp-value">${defaultClamp.toFixed(3)}</span></div>
                 <div class="ctrl exp"><label for="exponent-slider">exp</label><input type="range" id="exponent-slider" min="0" max="1000" step="1" value="${Math.round((Math.log(Math.min(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MAX, Math.max(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MIN, defaultExponent))) - Math.log(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MIN)) / (Math.log(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MAX) - Math.log(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MIN)) * 1000)}"><span class="val" id="exponent-value">${defaultExponent.toFixed(3)}</span></div>
                 <div class="ctrl scale"><label for="scale-slider">scaleX</label><input type="range" id="scale-slider" min="0" max="1000" step="1" value="${Math.round((Math.log(Math.min(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MAX, Math.max(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MIN, defaultScaleX))) - Math.log(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MIN)) / (Math.log(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MAX) - Math.log(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MIN)) * 1000)}"><span class="val" id="scale-value">${defaultScaleX.toFixed(2)}x</span></div>
