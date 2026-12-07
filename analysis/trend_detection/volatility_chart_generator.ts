@@ -110,7 +110,7 @@ function generateHTML(data: VolatilityChartInput, title = 'ATR Volatility Resear
         .legend-val { font-family: monospace; font-weight: bold; }
         .ctrl { pointer-events: auto; display: inline-flex; align-items: center; gap: 3px; margin-left: 0; }
         .ctrl label { color: #8b949e; font-size: 11px; min-width: 34px; text-align: right; }
-        .ctrl input[type="range"] { width: 138px; height: 3px; margin-right: 0; }
+        .ctrl input[type="range"] { width: 78px; height: 3px; margin-right: 0; }
         .ctrl .val { font-weight: bold; font-size: 11px; min-width: 36px; display: inline-block; text-align: right; margin-left: 0; }
         .ctrl.thr label { min-width: 26px; }
         .ctrl.atr label { min-width: 28px; }
@@ -179,9 +179,9 @@ function generateHTML(data: VolatilityChartInput, title = 'ATR Volatility Resear
                 <div class="group-sep"></div>
                 <div class="ctrl thr"><label for="threshold-slider">thr</label><input type="range" id="threshold-slider" min="0" max="500" step="1" value="${Math.round(defaultThreshold * 1000)}"><span class="val" id="threshold-value">${defaultThreshold.toFixed(3)}</span></div>
                 <div class="ctrl atr"><label for="atr-slider">atr</label><input type="range" id="atr-slider" min="${MARKET_ADAPTER.DYNAMIC_WEIGHT_ATR_PERIOD_MIN}" max="${MARKET_ADAPTER.DYNAMIC_WEIGHT_ATR_PERIOD_MAX}" step="1" value="${Math.round(defaultAtrPeriod)}"><span class="val" id="atr-value">${Math.round(defaultAtrPeriod)}</span></div>
-                <div class="ctrl clamp"><label for="clamp-slider">clamp</label><input type="range" id="clamp-slider" min="100" max="1000" step="1" value="${Math.round(defaultClamp * 1000)}"><span class="val" id="clamp-value">${defaultClamp.toFixed(3)}</span></div>
-                <div class="ctrl exp"><label for="exponent-slider">exp</label><input type="range" id="exponent-slider" min="500" max="1000" step="1" value="${Math.round(defaultExponent * 1000)}"><span class="val" id="exponent-value">${defaultExponent.toFixed(3)}</span></div>
-                <div class="ctrl scale"><label for="scale-slider">scaleX</label><input type="range" id="scale-slider" min="100" max="10000" step="1" value="${Math.round(defaultScaleX * 100)}"><span class="val" id="scale-value">${defaultScaleX.toFixed(2)}x</span></div>
+                <div class="ctrl clamp"><label for="clamp-slider">clamp</label><input type="range" id="clamp-slider" min="100" max="${Math.round(MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX * 1000)}" step="1" value="${Math.round(defaultClamp * 1000)}"><span class="val" id="clamp-value">${defaultClamp.toFixed(3)}</span></div>
+                <div class="ctrl exp"><label for="exponent-slider">exp</label><input type="range" id="exponent-slider" min="0" max="1000" step="1" value="${Math.round((Math.log(Math.min(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MAX, Math.max(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MIN, defaultExponent))) - Math.log(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MIN)) / (Math.log(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MAX) - Math.log(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MIN)) * 1000)}"><span class="val" id="exponent-value">${defaultExponent.toFixed(3)}</span></div>
+                <div class="ctrl scale"><label for="scale-slider">scaleX</label><input type="range" id="scale-slider" min="0" max="1000" step="1" value="${Math.round((Math.log(Math.min(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MAX, Math.max(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MIN, defaultScaleX))) - Math.log(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MIN)) / (Math.log(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MAX) - Math.log(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MIN)) * 1000)}"><span class="val" id="scale-value">${defaultScaleX.toFixed(2)}x</span></div>
                 <div class="signal-summary">
                     <div class="signal-bar" id="signal-bar" title="Signal distribution">
                         <div id="signal-below" class="signal-seg below" style="width:0%"></div>
@@ -212,10 +212,10 @@ function generateHTML(data: VolatilityChartInput, title = 'ATR Volatility Resear
         const MIN_WEIGHT = data.minWeight ?? ${JSON.stringify(defaultMinWeight)};
         const MAX_WEIGHT = data.maxWeight ?? ${JSON.stringify(defaultMaxWeight)};
         const BASELINE_WEIGHT = 0.5;
-        const EXP_LOG_MIN = Math.log(0.5);
-        const EXP_LOG_MAX = Math.log(1.0);
-        const SCALE_LOG_MIN = Math.log(1.0);
-        const SCALE_LOG_MAX = Math.log(100.0);
+        const EXP_LOG_MIN = Math.log(${JSON.stringify(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MIN)});
+        const EXP_LOG_MAX = Math.log(${JSON.stringify(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MAX)});
+        const SCALE_LOG_MIN = Math.log(${JSON.stringify(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MIN)});
+        const SCALE_LOG_MAX = Math.log(${JSON.stringify(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MAX)});
         const candleRows = Array.isArray(data.candles) ? data.candles : [];
         const baseVarianceSeries = Array.isArray(data.varianceSeries) ? data.varianceSeries : [];
 
@@ -266,13 +266,14 @@ function generateHTML(data: VolatilityChartInput, title = 'ATR Volatility Resear
             return Math.round((Math.log(clamped) - SCALE_LOG_MIN) / (SCALE_LOG_MAX - SCALE_LOG_MIN) * 1000);
         }
 
+        const CLAMP_MAX = ${JSON.stringify(MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX)};
         function clampValToSlider(val) {
-            const clamped = Math.max(0.1, Math.min(1.0, val));
+            const clamped = Math.max(0.1, Math.min(CLAMP_MAX, val));
             return Math.round(clamped * 1000);
         }
 
         function clampSliderToVal(pos) {
-            return Math.max(0.1, Math.min(1.0, pos / 1000));
+            return Math.max(0.1, Math.min(CLAMP_MAX, pos / 1000));
         }
 
         /* Sync with market_adapter/core/strategies/atr/calculator.ts computeATRSeries() — injected above */
@@ -518,7 +519,7 @@ function generateHTML(data: VolatilityChartInput, title = 'ATR Volatility Resear
             currentAtrPeriod = Math.max(${MARKET_ADAPTER.DYNAMIC_WEIGHT_ATR_PERIOD_MIN}, Math.min(${MARKET_ADAPTER.DYNAMIC_WEIGHT_ATR_PERIOD_MAX}, Math.round(currentAtrPeriod)));
             currentExponent = Math.max(Math.exp(EXP_LOG_MIN), Math.min(Math.exp(EXP_LOG_MAX), currentExponent));
             currentScaleX = Math.max(Math.exp(SCALE_LOG_MIN), Math.min(Math.exp(SCALE_LOG_MAX), currentScaleX));
-            currentClamp = Math.max(0.1, Math.min(1.0, currentClamp));
+            currentClamp = Math.max(0.1, Math.min(CLAMP_MAX, currentClamp));
             document.getElementById('atr-slider').value = currentAtrPeriod;
             document.getElementById('atr-value').textContent = String(currentAtrPeriod);
             document.getElementById('threshold-slider').value = Math.round(currentThreshold * 1000);

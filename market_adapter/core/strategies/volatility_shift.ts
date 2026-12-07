@@ -5,7 +5,7 @@
  * model, the volatility research tool, and the browser-embedded chart scripts.
  *
  * Signal path (mirrors the live adapter):
- *   rawDelta            = -weightVariance^exponent * scaleX
+ *   rawDelta            = -weightVariance^exponent * scaleX * gain
  *   clampedRawDelta     = clamp(rawDelta, -clampValue, 0)
  *   symmetricDelta      = |clampedRawDelta| < threshold ? 0 : clampedRawDelta
  *   effectiveWeight     = clamp(baselineWeight + symmetricDelta, minWeight, maxWeight)
@@ -22,6 +22,7 @@ interface VolatilityShiftOpts {
     minWeight?: number;
     maxWeight?: number;
     baselineWeight?: number;
+    gain?: number;
     [key: string]: unknown;
 }
 
@@ -34,6 +35,7 @@ function computeVolatilityShift(weightVariance: number, opts: VolatilityShiftOpt
         minWeight = -1,
         maxWeight = 2,
         baselineWeight = 0.5,
+        gain = 1.0,
     } = opts;
 
     const safeVariance = Number.isFinite(weightVariance) && weightVariance > 0 ? weightVariance : 0;
@@ -41,13 +43,14 @@ function computeVolatilityShift(weightVariance: number, opts: VolatilityShiftOpt
     const safeScaleX = Number.isFinite(scaleX) && scaleX >= 0 ? scaleX : 10.0;
     const safeThreshold = Number.isFinite(threshold) && threshold >= 0 ? threshold : 0.1;
     const safeClamp = Number.isFinite(clampValue) && clampValue >= 0 ? clampValue : 0.5;
+    const safeGain = Number.isFinite(gain) && gain >= 0 ? gain : 1.0;
     // Effective ranges (mirrors MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_*_MIN/MAX
     // in modules/constants.ts; the live service normalizes to these same bounds
     // at its config read point, so this is a safety net for direct callers).
-    const effectiveExponent = Math.max(0.5, Math.min(1.0, safeExponent));
+    const effectiveExponent = Math.max(0.5, Math.min(1.5, safeExponent));
     const effectiveScaleX = Math.max(1.0, Math.min(100.0, safeScaleX));
 
-    const rawDelta = -Math.pow(safeVariance, effectiveExponent) * effectiveScaleX;
+    const rawDelta = -Math.pow(safeVariance, effectiveExponent) * effectiveScaleX * safeGain;
     const clampedRawDelta = Math.max(safeClamp * -1, Math.min(0, rawDelta));
     const symmetricDelta = Math.abs(clampedRawDelta) < safeThreshold ? 0 : clampedRawDelta;
     const effectiveWeight = Math.max(minWeight, Math.min(maxWeight, baselineWeight + symmetricDelta));

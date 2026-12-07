@@ -22,11 +22,12 @@ import {
 } from './strategies/ama_slope_model.js';
 import {
     normalizeAtrPeriod,
-    normalizeMaxVolatilityOffset,
     normalizeVolatilityThreshold,
     normalizeAmaSlopeEmaAlpha,
     normalizeDynamicWeightGain,
     deriveDynamicWeightOffsetClamp,
+    normalizeDynamicWeightSymGain,
+    deriveDynamicWeightSymOffsetClamp,
 } from './config_normalizers.js';
 import {
     buildKalmanVelocitySeries,
@@ -942,7 +943,9 @@ class MarketAdapterService {
         const gain = normalizeDynamicWeightGain(cfg.gain);
         // Offset cap is bonded to gain (scale): gain=1 -> 0.5, gain=2 -> 1.0, gain=0 -> disabled.
         const mo = deriveDynamicWeightOffsetClamp(gain);
-        const volatilityClamp = normalizeMaxVolatilityOffset(cfg.maxVolatilityOffset);
+        const symGain = normalizeDynamicWeightSymGain((cfg as any).symGain ?? (cfg as any).dynamicWeight?.symGain);
+        // Volatility/symmetric shift cap is bonded to symGain (same scale rule).
+        const volatilityClamp = deriveDynamicWeightSymOffsetClamp(symGain);
         const volatilityThreshold = normalizeVolatilityThreshold(cfg.volatilityThreshold);
         // Normalize volatility knobs into their effective ranges at the single
         // read point so config, applied value and reported payload always
@@ -975,8 +978,9 @@ class MarketAdapterService {
         const slopeCfg = {
             ...(cfg.amaSlope || {}),
             erPeriod:              botAma.erPeriod,
-            maxSlopeOffset:        cfg.maxSlopeOffset,
+            maxSlopeOffset:        mo,
             maxVolatilityOffset:   volatilityClamp,
+            symGain,
             volatilityExponent,
             volatilityScaleX,
             volatilityThreshold,
@@ -1162,6 +1166,8 @@ class MarketAdapterService {
             volatilityThreshold,
             volatilityExponent,
             volatilityScaleX,
+            symGain,
+            maxVolatilityOffset: volatilityClamp,
         };
         const kalmanReport = {
             maxVolatilityOffset: volatilityClamp,

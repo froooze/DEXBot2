@@ -57,6 +57,7 @@ interface AmaSlopeOpts {
     erPeriod?: unknown;
     maxSlopeOffset?: unknown;
     maxVolatilityOffset?: unknown;
+    symGain?: unknown;
     clipThreshold?: unknown;
     /** Optional pre-computed (EMA-shaped) slope series from computeAmaSlopeEmaSeries.
      *  Must be index-aligned with amaValues: the element at N-1 is used for a
@@ -92,6 +93,10 @@ function computeAmaSlopeWeights(amaValues: unknown, weightVariance: number, opts
         ? rawMaxSlopeOffset
         : MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP;
     const maxVolatilityOffset = normalizeMaxVolatilityOffset(Number(opts.maxVolatilityOffset));
+    const rawSymGain = Number(opts.symGain ?? (opts as any).volatilityGain ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN);
+    const symGain = Number.isFinite(rawSymGain) && rawSymGain >= 0
+        ? Math.max(MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN_MIN, Math.min(MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN_MAX, rawSymGain))
+        : MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN;
     const clipThreshold = Number(opts.clipThreshold ?? Infinity);
     const hasDirectionalOffset = Number.isFinite(maxSlopeOffset) && maxSlopeOffset > 0;
     const safeWeightVariance = Number.isFinite(weightVariance) && weightVariance > 0 ? weightVariance : 0;
@@ -175,6 +180,7 @@ function computeAmaSlopeWeights(amaValues: unknown, weightVariance: number, opts
         scaleX: safeVolatilityScaleX,
         threshold: volatilityThreshold,
         clampValue: maxVolatilityOffset,
+        gain: symGain,
     });
 
     const roundedSymmetricDelta = (roundTo(shift.symmetricDelta, 100)) || 0;

@@ -29,6 +29,7 @@ import {
     normalizeVolatilityThreshold,
     normalizeAmaSlopeEmaAlpha,
     normalizeDynamicWeightGain,
+    normalizeDynamicWeightSymGain,
 } from './core/config_normalizers.js';
 import {
     resetMarketAdapterWhitelistCache,
@@ -333,6 +334,7 @@ function applyMarketAdapterOverrides(target: AdapterTargetCfg, overrides: Adapte
         'alpha',
         'dw',
         'gain',
+        'symGain',
         'kalmanSmoothPct',
         'kalmanDispScaleMult',
         'kalmanDispThresholdMult',
@@ -948,13 +950,21 @@ function applyBotEntrySignalOverrides(merged: AdapterTargetCfg, bot: Record<stri
             };
         }
     }
-    // Per-bot dynamic-weight gain (scale). Bonds the offset cap to gain:
-    // gain=1 -> 0.5, gain=2 -> 1.0, gain=0 -> disabled.
+    // Per-bot dynamic-weight gains (scale). Bond offset caps to gain:
+    // gain=1 -> cap 0.5, gain=2 -> cap 1.0, gain=0 -> disabled.
     const dw = bot?.dynamicWeight;
-    if (dw && typeof dw === 'object' && (dw as Record<string, unknown>).gain != null && (dw as Record<string, unknown>).gain !== '') {
-        merged.gain = normalizeDynamicWeightGain((dw as Record<string, unknown>).gain);
-    } else if ((bot as Record<string, unknown>).gain != null && (bot as Record<string, unknown>).gain !== '') {
-        merged.gain = normalizeDynamicWeightGain((bot as Record<string, unknown>).gain);
+    if (dw && typeof dw === 'object') {
+        const dwObj = dw as Record<string, unknown>;
+        const asym = dwObj.asymGain ?? dwObj.gain;
+        if (asym != null && asym !== '') merged.gain = normalizeDynamicWeightGain(asym);
+        if (dwObj.symGain != null && dwObj.symGain !== '') merged.symGain = normalizeDynamicWeightSymGain(dwObj.symGain);
+    } else {
+        if ((bot as Record<string, unknown>).gain != null && (bot as Record<string, unknown>).gain !== '') {
+            merged.gain = normalizeDynamicWeightGain((bot as Record<string, unknown>).gain);
+        }
+        if ((bot as Record<string, unknown>).symGain != null && (bot as Record<string, unknown>).symGain !== '') {
+            merged.symGain = normalizeDynamicWeightSymGain((bot as Record<string, unknown>).symGain);
+        }
     }
 }
 

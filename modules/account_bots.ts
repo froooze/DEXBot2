@@ -1178,8 +1178,8 @@ interface BotDraft extends UnknownRecord {
     amaSlope?: { lookbackBars?: number; emaAlpha?: number; maxSlopePct?: number; persistBars?: number };
     /** Per-bot grid range asymmetry; absent = global/default. */
     asymmetricBounds?: { maxAsymmetryFactor?: number; [key: string]: unknown };
-    /** Optional per-bot dynamic-weight settings (gain scales output and bonded cap). */
-    dynamicWeight?: { gain?: number; [key: string]: unknown };
+    /** Optional per-bot dynamic-weight settings (gains scale output and bonded caps). */
+    dynamicWeight?: { gain?: number; asymGain?: number; symGain?: number; [key: string]: unknown };
     weightDistribution: { sell: number; buy: number };
 }
 
@@ -1425,22 +1425,22 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
                  console.log(`${sec}7) AMA-Slope:${r} ${val}lb:${r} ${data.amaSlope?.lookbackBars ?? globalAma.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS}, ${val}ema:${r} ${data.amaSlope?.emaAlpha ?? globalAma.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA}, ${val}persist:${r} ${data.amaSlope?.persistBars ?? globalAma.AMA_SLOPE_PERSIST_BARS}, ${val}maxS%:${r} ${data.amaSlope?.maxSlopePct ?? globalAma.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT}, ${val}maxAsym:${r} ${data.asymmetricBounds?.maxAsymmetryFactor ?? globalAma.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR}`);
              }
              {
-                 // Dynamic-weight gain scales output and is bonded to the offset cap
-                 // (gain=1 -> cap 0.5, gain=2 -> cap 1.0, gain=0 -> disabled). Greyed
-                 // when the Weight adapter flag is off.
+                 // Dynamic-weight gains scale output and bonded caps (gain=1 -> cap 0.5,
+                 // gain=2 -> cap 1.0, gain=0 -> disabled). Greyed when Weight flag is off.
                  const dim = !flags.dynamicWeight;
                  const sec = dim ? COLORS.gray : COLORS.yellowBold;
                  const val = dim ? COLORS.gray : COLORS.orange;
                  const r = dim ? '' : COLORS.reset;
-                 const gainRaw = Number((data as any).dynamicWeight?.gain ?? (data as any).gain ?? globalAma.DYNAMIC_WEIGHT_GAIN);
-                 const gain = Number.isFinite(gainRaw)
-                     ? Math.max(MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MIN, Math.min(MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MAX, gainRaw))
+                 const dw = (data as any).dynamicWeight || {};
+                 const asymRaw = Number(dw.asymGain ?? dw.gain ?? (data as any).gain ?? globalAma.DYNAMIC_WEIGHT_GAIN);
+                 const asymGain = Number.isFinite(asymRaw)
+                     ? Math.max(MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MIN, Math.min(MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MAX, asymRaw))
                      : MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN;
-                 const cap = Math.max(0, Math.min(
-                     MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX,
-                     MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP * gain
-                 ));
-                 console.log(`${sec}8) Dynamic:${r}   ${val}gain:${r} ${gain}, ${val}cap:${r} ${cap.toFixed(2)}`);
+                 const symRaw = Number(dw.symGain ?? (data as any).symGain ?? globalAma.DYNAMIC_WEIGHT_SYM_GAIN);
+                 const symGain = Number.isFinite(symRaw)
+                     ? Math.max(MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN_MIN, Math.min(MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN_MAX, symRaw))
+                     : MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN;
+                 console.log(`${sec}8) Dynamic:${r}   ${val}asymGain:${r} ${asymGain}, ${val}symGain:${r} ${symGain}`);
              }
              console.log('--------------------------------------------------');
              console.log(`${COLORS.greenBold}S) Save & Exit${COLORS.reset}`);
@@ -1643,19 +1643,27 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
                 break;
             }
             case '8': {
-                // Per-bot dynamic-weight gain (scale). Bonded to offset cap:
+                // Per-bot dynamic-weight gains. Bonded to caps:
                 // gain=1 -> cap 0.5, gain=2 -> cap 1.0, gain=0 -> disabled.
                 const dw = (data as any).dynamicWeight || {};
-                const currentGain = Number((dw as any).gain ?? (data as any).gain ?? globalAma.DYNAMIC_WEIGHT_GAIN);
-                const gain = await askNumberWithBounds(
-                    'Dynamic Weight gain/scale (0 disables, 1=cap 0.50, 2=cap 1.00)',
-                    Number.isFinite(currentGain) ? currentGain : MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN,
+                const currentAsym = Number(dw.asymGain ?? dw.gain ?? (data as any).gain ?? globalAma.DYNAMIC_WEIGHT_GAIN);
+                const asymGain = await askNumberWithBounds(
+                    'Asymmetric gain/scale (0 disables, 1=cap 0.50, 2=cap 1.00)',
+                    Number.isFinite(currentAsym) ? currentAsym : MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN,
                     MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MIN,
                     MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MAX
                 );
-                if (gain === '\x1b') break;
-                if (typeof gain !== 'number') break;
-                (data as any).dynamicWeight = { ...(dw || {}), gain };
+                if (asymGain === '\x1b') break;
+                const currentSym = Number(dw.symGain ?? (data as any).symGain ?? globalAma.DYNAMIC_WEIGHT_SYM_GAIN);
+                const symGain = await askNumberWithBounds(
+                    'Symmetric/volatility gain/scale (0 disables, 1=cap 0.50, 2=cap 1.00)',
+                    Number.isFinite(currentSym) ? currentSym : MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN,
+                    MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN_MIN,
+                    MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN_MAX
+                );
+                if (symGain === '\x1b') break;
+                if (typeof asymGain !== 'number' || typeof symGain !== 'number') break;
+                (data as any).dynamicWeight = { ...(dw || {}), gain: asymGain, asymGain, symGain };
                 showMenu = true;
                 break;
             }

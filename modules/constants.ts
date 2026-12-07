@@ -1612,11 +1612,16 @@ let MARKET_ADAPTER = {
     DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP: 0.5,
     DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX: 1.0,
 
-    // DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP: Maximum symmetric downward shift from volatility.
-    // Overridable per market pair or per bot via market_adapter_settings.json.
+    // DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP: Base maximum symmetric downward shift from volatility at symGain=1.
+    // Effective cap is bonded to DYNAMIC_WEIGHT_SYM_GAIN (scale): base * symGain, capped at
+    // DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX. Overridable as a base via market_adapter_settings.json.
     // ⚠ Mirrored inline in market_adapter/core/strategies/volatility_shift.ts (browser-embedded
     //   copies stay import-free); update BOTH when changing this value.
     DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP: 0.5,
+    DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX: 1.0,
+    DYNAMIC_WEIGHT_SYM_GAIN: 1.0,
+    DYNAMIC_WEIGHT_SYM_GAIN_MIN: 0,
+    DYNAMIC_WEIGHT_SYM_GAIN_MAX: 2,
 
     // DYNAMIC_WEIGHT_ATR_PERIOD_DEFAULT: ATR lookback used by the live volatility penalty
     // and the volatility research chart. 14 is the standard Wilder ATR window.
@@ -1625,8 +1630,8 @@ let MARKET_ADAPTER = {
 
     // DYNAMIC_WEIGHT_ATR_PERIOD_MIN / MAX: Hard bounds for the ATR lookback, applied by
     // normalizeAtrPeriod and the volatility research chart slider.
-    DYNAMIC_WEIGHT_ATR_PERIOD_MIN: 3,
-    DYNAMIC_WEIGHT_ATR_PERIOD_MAX: 30,
+    DYNAMIC_WEIGHT_ATR_PERIOD_MIN: 8,
+    DYNAMIC_WEIGHT_ATR_PERIOD_MAX: 72,
 
     // DYNAMIC_WEIGHT_MIN_WEIGHT / MAX_WEIGHT: Final weight clamp after all adjustments.
     // ⚠ Mirrored inline in market_adapter/core/strategies/volatility_shift.ts (browser-embedded
@@ -1681,7 +1686,7 @@ let MARKET_ADAPTER = {
     //   copies stay import-free); update BOTH when changing this value.
     DYNAMIC_WEIGHT_VOLATILITY_EXPONENT: 1.0,
     DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MIN: 0.5,
-    DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MAX: 1.0,
+    DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MAX: 1.5,
 
     // DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_DEFAULT: Overall strength multiplier of the ATR-based
     // volatility penalty. Higher = more aggressive shrinking of unused inventory.

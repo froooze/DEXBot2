@@ -82,5 +82,34 @@ function deriveDynamicWeightOffsetClamp(
     return Math.max(0, Math.min(m, b * g));
 }
 
-export { normalizeAtrPeriod, normalizeMaxVolatilityOffset, normalizeVolatilityThreshold, normalizeAmaSlopeEmaAlpha, normalizeDynamicWeightGain, deriveDynamicWeightOffsetClamp }
+/**
+ * Dynamic-weight symmetric/volatility gain (scale). Same range semantics as
+ * asymmetric gain: 0 disables volatility shift, 1 = base cap (0.5), 2 = max (1.0).
+ */
+function normalizeDynamicWeightSymGain(value: unknown, defaultValue = MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN) {
+    if (value == null || value === '') return defaultValue;
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return defaultValue;
+    return Math.max(
+        MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN_MIN,
+        Math.min(MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN_MAX, numeric)
+    );
+}
+
+/**
+ * Effective symmetric (volatility) shift cap bonded to symGain.
+ * symGain=1 -> base cap (0.5), symGain=2 -> max cap (1.0), symGain=0 -> 0.
+ */
+function deriveDynamicWeightSymOffsetClamp(
+    gain: unknown,
+    base = MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP,
+    max = MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX,
+) {
+    const g = normalizeDynamicWeightSymGain(gain);
+    const b = Number.isFinite(base) && base >= 0 ? base : MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP;
+    const m = Number.isFinite(max) && max >= 0 ? max : MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX;
+    return Math.max(0, Math.min(m, b * g));
+}
+
+export { normalizeAtrPeriod, normalizeMaxVolatilityOffset, normalizeVolatilityThreshold, normalizeAmaSlopeEmaAlpha, normalizeDynamicWeightGain, deriveDynamicWeightOffsetClamp, normalizeDynamicWeightSymGain, deriveDynamicWeightSymOffsetClamp }
 
