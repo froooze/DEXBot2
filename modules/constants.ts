@@ -1458,7 +1458,7 @@ let MARKET_ADAPTER = {
     // (used by the volatility research tool)
     // ⚠ Mirrored inline in market_adapter/core/strategies/volatility_shift.ts (browser-embedded
     //   copies stay import-free); update BOTH when changing this value.
-    DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_THRESHOLD: 0.1,
+    DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_THRESHOLD: 0.15,
 
     // DYNAMIC_WEIGHT_CLIP_PERCENTILE: Outlier filter for unusually large AMA/Kalman moves.
     // Higher values suppress more extreme spikes before they influence dynamic weights.
@@ -1598,9 +1598,9 @@ let MARKET_ADAPTER = {
     DYNAMIC_WEIGHT_DW: 0.5,
 
     // DYNAMIC_WEIGHT_GAIN: Overall strength (scale) of the blended dynamic-weight signal.
-    // Also scales the asymmetric offset cap: effective cap = ASYMMETRIC_OFFSET_CLAMP_BASE * gain,
+    // Also scales the asymmetric offset cap: effective cap = DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP * gain,
     // clamped to [0, DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX]. gain=1 -> cap 0.5, gain=2 -> cap 1.0.
-    // 0 disables the dynamic-weight offset entirely.
+    // 0 disables the asymmetric dynamic-weight offset; symmetric volatility uses DYNAMIC_WEIGHT_SYM_GAIN.
     // nob: gain
     DYNAMIC_WEIGHT_GAIN: 1.0,
     DYNAMIC_WEIGHT_GAIN_MIN: 0,
@@ -1624,9 +1624,9 @@ let MARKET_ADAPTER = {
     DYNAMIC_WEIGHT_SYM_GAIN_MAX: 2,
 
     // DYNAMIC_WEIGHT_ATR_PERIOD_DEFAULT: ATR lookback used by the live volatility penalty
-    // and the volatility research chart. 14 is the standard Wilder ATR window.
+    // and the volatility research chart. 14 is the standard Wilder ATR window; 24 is the tuned default.
     // Overridable per market pair or per bot via market_adapter_settings.json.
-    DYNAMIC_WEIGHT_ATR_PERIOD_DEFAULT: 14,
+    DYNAMIC_WEIGHT_ATR_PERIOD_DEFAULT: 24,
 
     // DYNAMIC_WEIGHT_ATR_PERIOD_MIN / MAX: Hard bounds for the ATR lookback, applied by
     // normalizeAtrPeriod and the volatility research chart slider.
@@ -1679,28 +1679,25 @@ let MARKET_ADAPTER = {
     // DYNAMIC_WEIGHT_VOLATILITY_EXPONENT: Controls how quickly the volatility penalty ramps up.
     // Higher values delay the penalty in calm markets and make it matter more in higher volatility.
     // Lower values make the penalty start affecting weights earlier.
-    // Effective range is clamped to [0.5, 1.0]; values outside are normalized to the
+    // Effective range is clamped to [1.0, 1.5]; values outside are normalized to the
     // nearest bound before use so config and applied values always agree.
     // Overridable per market pair or per bot via market_adapter_settings.json.
     // ⚠ Mirrored inline in market_adapter/core/strategies/volatility_shift.ts (browser-embedded
     //   copies stay import-free); update BOTH when changing this value.
-    DYNAMIC_WEIGHT_VOLATILITY_EXPONENT: 1.0,
-    DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MIN: 0.5,
+    DYNAMIC_WEIGHT_VOLATILITY_EXPONENT: 1.25,
+    DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MIN: 1.0,
     DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MAX: 1.5,
 
     // DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_DEFAULT: Overall strength multiplier of the ATR-based
     // volatility penalty. Higher = more aggressive shrinking of unused inventory.
-    // Effective range is clamped to [1, 100]; values outside are normalized to the
+    // Effective range is clamped to [10, 200]; values outside are normalized to the
     // nearest bound before use so config and applied values always agree.
-    // 10.0 is a recommended start that leaves orders on the book during
-    // mild volatility. Increase to 20-30 if you want the bot to pull orders more
-    // aggressively during volatile periods.
     // Overridable per market pair or per bot via market_adapter_settings.json.
     // ⚠ Mirrored inline in market_adapter/core/strategies/volatility_shift.ts (browser-embedded
     //   copies stay import-free); update BOTH when changing this value.
-    DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_DEFAULT: 10.0,
-    DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MIN: 1.0,
-    DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MAX: 100.0,
+    DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_DEFAULT: 40.0,
+    DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MIN: 10.0,
+    DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MAX: 200.0,
 
     // ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR: Maximum ratio tilt applied to min/max
     // grid bounds when the AMA slope indicates a strong trend. Reciprocal /
