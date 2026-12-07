@@ -1178,6 +1178,8 @@ interface BotDraft extends UnknownRecord {
     amaSlope?: { lookbackBars?: number; emaAlpha?: number; maxSlopePct?: number; persistBars?: number };
     /** Per-bot grid range asymmetry; absent = global/default. */
     asymmetricBounds?: { maxAsymmetryFactor?: number; [key: string]: unknown };
+    /** Optional per-bot dynamic-weight settings (gain scales output and bonded cap). */
+    dynamicWeight?: { gain?: number; [key: string]: unknown };
     weightDistribution: { sell: number; buy: number };
 }
 
@@ -1422,6 +1424,24 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
                  // (no boolean repeated here — see 6) Adapter)
                  console.log(`${sec}7) AMA-Slope:${r} ${val}lb:${r} ${data.amaSlope?.lookbackBars ?? globalAma.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS}, ${val}ema:${r} ${data.amaSlope?.emaAlpha ?? globalAma.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA}, ${val}persist:${r} ${data.amaSlope?.persistBars ?? globalAma.AMA_SLOPE_PERSIST_BARS}, ${val}maxS%:${r} ${data.amaSlope?.maxSlopePct ?? globalAma.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT}, ${val}maxAsym:${r} ${data.asymmetricBounds?.maxAsymmetryFactor ?? globalAma.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR}`);
              }
+             {
+                 // Dynamic-weight gain scales output and is bonded to the offset cap
+                 // (gain=1 -> cap 0.5, gain=2 -> cap 1.0, gain=0 -> disabled). Greyed
+                 // when the Weight adapter flag is off.
+                 const dim = !flags.dynamicWeight;
+                 const sec = dim ? COLORS.gray : COLORS.yellowBold;
+                 const val = dim ? COLORS.gray : COLORS.orange;
+                 const r = dim ? '' : COLORS.reset;
+                 const gainRaw = Number((data as any).dynamicWeight?.gain ?? (data as any).gain ?? globalAma.DYNAMIC_WEIGHT_GAIN);
+                 const gain = Number.isFinite(gainRaw)
+                     ? Math.max(MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MIN, Math.min(MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MAX, gainRaw))
+                     : MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN;
+                 const cap = Math.max(0, Math.min(
+                     MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX,
+                     MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP * gain
+                 ));
+                 console.log(`${sec}8) Dynamic:${r}   ${val}gain:${r} ${gain}, ${val}cap:${r} ${cap.toFixed(2)}`);
+             }
              console.log('--------------------------------------------------');
              console.log(`${COLORS.greenBold}S) Save & Exit${COLORS.reset}`);
              console.log(`${COLORS.white}C) Cancel (Discard changes)${COLORS.reset}`);
@@ -1429,7 +1449,7 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
         }
 
         const choice = (await readInput('Select section to edit or action: ', {
-            validate: (input: string) => ['1', '2', '3', '4', '5', '6', '7', 's', 'c'].includes(input.toLowerCase())
+            validate: (input: string) => ['1', '2', '3', '4', '5', '6', '7', '8', 's', 'c'].includes(input.toLowerCase())
         })).trim().toLowerCase();
 
         if (choice === '\x1b') {
@@ -1619,6 +1639,23 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
                     || typeof k !== 'number' || typeof mp !== 'number' || typeof asym !== 'number') break;
                 data.amaSlope = { ...botAma, lookbackBars: lb, emaAlpha: ema, maxSlopePct: mp, persistBars: k };
                 data.asymmetricBounds = { ...(data.asymmetricBounds || {}), maxAsymmetryFactor: asym };
+                showMenu = true;
+                break;
+            }
+            case '8': {
+                // Per-bot dynamic-weight gain (scale). Bonded to offset cap:
+                // gain=1 -> cap 0.5, gain=2 -> cap 1.0, gain=0 -> disabled.
+                const dw = (data as any).dynamicWeight || {};
+                const currentGain = Number((dw as any).gain ?? (data as any).gain ?? globalAma.DYNAMIC_WEIGHT_GAIN);
+                const gain = await askNumberWithBounds(
+                    'Dynamic Weight gain/scale (0 disables, 1=cap 0.50, 2=cap 1.00)',
+                    Number.isFinite(currentGain) ? currentGain : MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN,
+                    MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MIN,
+                    MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MAX
+                );
+                if (gain === '\x1b') break;
+                if (typeof gain !== 'number') break;
+                (data as any).dynamicWeight = { ...(dw || {}), gain };
                 showMenu = true;
                 break;
             }

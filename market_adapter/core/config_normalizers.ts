@@ -51,5 +51,36 @@ function normalizeAmaSlopeEmaAlpha(value: unknown, defaultValue = MARKET_ADAPTER
     );
 }
 
-export { normalizeAtrPeriod, normalizeMaxVolatilityOffset, normalizeVolatilityThreshold, normalizeAmaSlopeEmaAlpha }
+/**
+ * Dynamic-weight gain (scale). 0 disables the dynamic-weight offset; 1 is the
+ * neutral default; 2 is the maximum (maps to the maximum offset cap). Null,
+ * empty and non-finite values fall back to the centralized default.
+ */
+function normalizeDynamicWeightGain(value: unknown, defaultValue = MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN) {
+    if (value == null || value === '') return defaultValue;
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return defaultValue;
+    return Math.max(
+        MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MIN,
+        Math.min(MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MAX, numeric)
+    );
+}
+
+/**
+ * Effective asymmetric offset cap bonded to gain (scale). gain=1 -> base cap
+ * (0.5), gain=2 -> max cap (1.0), gain=0 -> 0 (disabled). Centralized so the
+ * live service, chart generator and any UI stay consistent.
+ */
+function deriveDynamicWeightOffsetClamp(
+    gain: unknown,
+    base = MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP,
+    max = MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX,
+) {
+    const g = normalizeDynamicWeightGain(gain);
+    const b = Number.isFinite(base) && base >= 0 ? base : MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP;
+    const m = Number.isFinite(max) && max >= 0 ? max : MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX;
+    return Math.max(0, Math.min(m, b * g));
+}
+
+export { normalizeAtrPeriod, normalizeMaxVolatilityOffset, normalizeVolatilityThreshold, normalizeAmaSlopeEmaAlpha, normalizeDynamicWeightGain, deriveDynamicWeightOffsetClamp }
 

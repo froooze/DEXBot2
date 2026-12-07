@@ -1597,15 +1597,20 @@ let MARKET_ADAPTER = {
     // nob: dw (Displacement Weight)
     DYNAMIC_WEIGHT_DW: 0.5,
 
-    // DYNAMIC_WEIGHT_GAIN: Overall strength of the blended dynamic-weight signal.
-    // Higher values make dynamic weights more aggressive.
-    // Lower values keep weights closer to the static baseline.
+    // DYNAMIC_WEIGHT_GAIN: Overall strength (scale) of the blended dynamic-weight signal.
+    // Also scales the asymmetric offset cap: effective cap = ASYMMETRIC_OFFSET_CLAMP_BASE * gain,
+    // clamped to [0, DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX]. gain=1 -> cap 0.5, gain=2 -> cap 1.0.
+    // 0 disables the dynamic-weight offset entirely.
     // nob: gain
     DYNAMIC_WEIGHT_GAIN: 1.0,
+    DYNAMIC_WEIGHT_GAIN_MIN: 0,
+    DYNAMIC_WEIGHT_GAIN_MAX: 2,
 
-    // DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP: Maximum directional offset away from neutral.
-    // Overridable per market pair or per bot via market_adapter_settings.json.
+    // DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP: Base maximum directional offset away from neutral at gain=1.
+    // The effective cap is bonded to DYNAMIC_WEIGHT_GAIN (scale): base * gain, capped at
+    // DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX. Overridable as a base via market_adapter_settings.json.
     DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP: 0.5,
+    DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX: 1.0,
 
     // DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP: Maximum symmetric downward shift from volatility.
     // Overridable per market pair or per bot via market_adapter_settings.json.

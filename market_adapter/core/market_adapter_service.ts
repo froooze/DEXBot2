@@ -25,6 +25,8 @@ import {
     normalizeMaxVolatilityOffset,
     normalizeVolatilityThreshold,
     normalizeAmaSlopeEmaAlpha,
+    normalizeDynamicWeightGain,
+    deriveDynamicWeightOffsetClamp,
 } from './config_normalizers.js';
 import {
     buildKalmanVelocitySeries,
@@ -937,7 +939,9 @@ class MarketAdapterService {
         const emaAlpha = normalizeAmaSlopeEmaAlpha(cfg.amaSlope?.emaAlpha ?? cfg.amaSlopeEmaAlpha);
         const kalMaxS = cfg.kalmanSlope?.maxSlopePct
             ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_KALMAN_MAX_SLOPE_PCT;
-        const mo = cfg.maxSlopeOffset ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP;
+        const gain = normalizeDynamicWeightGain(cfg.gain);
+        // Offset cap is bonded to gain (scale): gain=1 -> 0.5, gain=2 -> 1.0, gain=0 -> disabled.
+        const mo = deriveDynamicWeightOffsetClamp(gain);
         const volatilityClamp = normalizeMaxVolatilityOffset(cfg.maxVolatilityOffset);
         const volatilityThreshold = normalizeVolatilityThreshold(cfg.volatilityThreshold);
         // Normalize volatility knobs into their effective ranges at the single
@@ -1032,7 +1036,7 @@ class MarketAdapterService {
 
         const alpha = cfg.alpha ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_ALPHA;
         const dw = cfg.dw ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_DW;
-        const gain = cfg.gain ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN;
+        // gain/mo (offsetClamp) were normalized above so the cap stays bonded to scale.
         const kalmanSmoothPct = cfg.kalmanSmoothPct ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_KALMAN_SMOOTH_PCT_DEFAULT;
         const kalmanDispScaleMult = cfg.kalmanDispScaleMult ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_KALMAN_DISP_SCALE_MULT_DEFAULT;
         const kalmanDispThresholdMult = cfg.kalmanDispThresholdMult ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_KALMAN_DISP_THRESHOLD_MULT_DEFAULT;
@@ -1066,7 +1070,7 @@ class MarketAdapterService {
                 : Infinity;
         }
 
-        const offsetClamp = cfg.maxSlopeOffset ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP;
+        const offsetClamp = mo;
         const outputThreshold = minOutputThreshold;
 
         // Per-bar directional offset series — canonical implementation shared

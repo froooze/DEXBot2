@@ -28,6 +28,7 @@ import {
     normalizeMaxVolatilityOffset,
     normalizeVolatilityThreshold,
     normalizeAmaSlopeEmaAlpha,
+    normalizeDynamicWeightGain,
 } from './core/config_normalizers.js';
 import {
     resetMarketAdapterWhitelistCache,
@@ -946,6 +947,14 @@ function applyBotEntrySignalOverrides(merged: AdapterTargetCfg, bot: Record<stri
                 ...(minSlots != null ? { minScaleSlots: minSlots } : {}),
             };
         }
+    }
+    // Per-bot dynamic-weight gain (scale). Bonds the offset cap to gain:
+    // gain=1 -> 0.5, gain=2 -> 1.0, gain=0 -> disabled.
+    const dw = bot?.dynamicWeight;
+    if (dw && typeof dw === 'object' && (dw as Record<string, unknown>).gain != null && (dw as Record<string, unknown>).gain !== '') {
+        merged.gain = normalizeDynamicWeightGain((dw as Record<string, unknown>).gain);
+    } else if ((bot as Record<string, unknown>).gain != null && (bot as Record<string, unknown>).gain !== '') {
+        merged.gain = normalizeDynamicWeightGain((bot as Record<string, unknown>).gain);
     }
 }
 

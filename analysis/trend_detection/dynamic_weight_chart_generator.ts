@@ -111,7 +111,8 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
     // payload transport, and client paste-clamp bounds.
     const LB_MIN = CHART_LOOKBACK_BARS_BOUNDS.MIN;
     const LB_MAX = CHART_LOOKBACK_BARS_BOUNDS.MAX;
-    const GAIN_MIN = 0.5,     GAIN_MAX = 2.0;
+    const GAIN_MIN = MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MIN;
+    const GAIN_MAX = MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MAX;
     const AMA_MS_MIN = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN;
     // The editor checks only a minimum for amaS% (no upper cap), so the
     // research slider's 0.2 bound is a floor, not a clamp: widen the axis to
@@ -184,11 +185,9 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
     const clampedLb = Math.min(Math.max(lookbackBars, LB_MIN), LB_MAX);
     const lbInitSlider = Math.round((Math.log(clampedLb) - LB_LOG_MIN_N) / (LB_LOG_MAX_N - LB_LOG_MIN_N) * 1000);
 
-    // Log mapping for gain slider
-    const GAIN_LOG_MIN_N = Math.log(GAIN_MIN);
-    const GAIN_LOG_MAX_N = Math.log(GAIN_MAX);
+    // Linear mapping for gain slider (range includes 0 = disabled).
     const clampedGain = Math.min(Math.max(defaultGain, GAIN_MIN), GAIN_MAX);
-    const gainInitSlider = Math.round((Math.log(clampedGain) - GAIN_LOG_MIN_N) / (GAIN_LOG_MAX_N - GAIN_LOG_MIN_N) * 1000);
+    const gainInitSlider = Math.round(((clampedGain - GAIN_MIN) / (GAIN_MAX - GAIN_MIN)) * 1000);
 
     // Log mapping for slope saturation sliders
     const AMA_MS_LOG_MIN_N = Math.log(AMA_MS_MIN);
@@ -467,7 +466,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
                 <div class="ctrl kdt"><label for="kdt-slider">kdt</label><input type="range" id="kdt-slider" min="${KDT_MIN * 100}" max="${KDT_MAX * 100}" value="${Math.round(defaultKalmanDispThresholdMult * 100)}" title="Kalman displacement threshold multiplier (${KDT_MIN}x to ${KDT_MAX}x)"><span class="val" id="kdt-value">${defaultKalmanDispThresholdMult.toFixed(2)}x</span></div>
                 <div class="ctrl kfs"><label for="kfs-slider">kfs</label><input type="range" id="kfs-slider" min="${KFS_MIN}" max="${KFS_MAX}" value="${defaultKalmanSmoothSpanPct}" title="Adaptive EMA span ratio (${KFS_MIN}% span / ${KFS_MAX}% span; floor fixed at 0)"><span class="val" id="kfs-value">${defaultKalmanSmoothSpanPct}%</span></div>
                 <div class="ctrl cf"><label for="cf-slider">cf</label><input type="range" id="cf-slider" min="${CF_MIN}" max="${CF_MAX}" value="${defaultSignalConfirmBars}" title="Signal confirmation bars (0 disables latching; otherwise flips after N opposite echo bars)"><span class="val" id="cf-value">${defaultSignalConfirmBars}</span></div>
-                <div class="ctrl off"><label for="gain-slider">gain</label><input type="range" id="gain-slider" min="0" max="1000" value="${gainInitSlider}" title="Output Gain (${GAIN_MIN.toFixed(1)}-${GAIN_MAX.toFixed(1)})"><span class="val" id="gain-value">${clampedGain.toFixed(3)}</span></div>
+                <div class="ctrl off"><label for="gain-slider">gain</label><input type="range" id="gain-slider" min="0" max="1000" value="${gainInitSlider}" title="Output gain/scale (${GAIN_MIN.toFixed(1)}-${GAIN_MAX.toFixed(1)}). Bonds offset cap = base×gain (gain=1 → cap ${MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP.toFixed(2)}, gain=2 → cap ${MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX.toFixed(2)}). 0 disables dynamic weight."><span class="val" id="gain-value">${clampedGain.toFixed(3)}</span></div>
                 <div class="ctrl regime"><label for="regime-slider">regi</label><input type="range" id="regime-slider" min="0" max="${REGI_MAX * 100}" value="${regimeInitSlider}" title="Regime Sensitivity"><span class="val" id="regime-value">${defaultRegimeSensitivity.toFixed(2)}</span></div>
                 <button class="copy-btn" id="copy-params-btn">copy</button>
                 <button class="paste-btn" id="paste-params-btn">paste</button>
@@ -486,7 +485,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         </div>
     </div>
 
-    <script id="payload" type="application/json">${serializeJsonForScript({ dates, prices, hurstArr, peArr, hurstSegments, peSegments, ama3Prices, amaSeedSmaLine, kalmanVelocityPctRaw, kalmanVelocityPct, kalmanDisplacementPct, kalmanIsReady, signals, alpha: defaultAlpha, gain: defaultGain, kalmanSmoothPct: defaultKalmanSmoothPct, kalmanDispScaleMult: defaultKalmanDispScaleMult, kalmanDispThresholdMult: defaultKalmanDispThresholdMult, kalmanSmoothSpanPct: defaultKalmanSmoothSpanPct, signalConfirmBars: defaultSignalConfirmBars, neutralZonePct: defaultNeutralZone, dispWeight: defaultDispWeight, amaMaxSlopePct: defaultAmaMaxSlopePct, kalmanMaxSlopePct: defaultKalmanMaxSlopePct, clipPct: defaultClipPct, minOutputThreshold: defaultMinOutputThreshold, outputClamp: defaultOutputClamp, regimeSensitivity: defaultRegimeSensitivity, absoluteThreshold: defaultAbsoluteThreshold, lookbackBars, amaErPeriod, amaSlowPeriod, amaWarmupBars, amaSlopeReadyBars, realBarCount, amaPercentiles, kalPercentiles, amaSlopeLogMin: AMA_MS_LOG_MIN_N, amaSlopeLogMax: AMA_MS_LOG_MAX_N, kalSlopeLogMin: KAL_MS_LOG_MIN_N, kalSlopeLogMax: KAL_MS_LOG_MAX_N, lbLogMin: LB_LOG_MIN_N, lbLogMax: LB_LOG_MAX_N, gainLogMin: GAIN_LOG_MIN_N, gainLogMax: GAIN_LOG_MAX_N, sliderRanges: SLIDER_RANGES, amaSlopeEmaAlpha: clampedEma, dispScaleMinPct: defaultDispScaleMinPct, weightMin: MARKET_ADAPTER.DYNAMIC_WEIGHT_MIN_WEIGHT, weightMax: MARKET_ADAPTER.DYNAMIC_WEIGHT_MAX_WEIGHT, marketAdapter: ma, amaWeightConfig, hNodes: [0.5 + MARKET_ADAPTER.HURST_ZONE_BAND, 0.5, 0.5 - MARKET_ADAPTER.HURST_ZONE_BAND], pNodes: MARKET_ADAPTER.PE_NODES, regimeTable: MARKET_ADAPTER.REGIME_TABLE })}</script>
+    <script id="payload" type="application/json">${serializeJsonForScript({ dates, prices, hurstArr, peArr, hurstSegments, peSegments, ama3Prices, amaSeedSmaLine, kalmanVelocityPctRaw, kalmanVelocityPct, kalmanDisplacementPct, kalmanIsReady, signals, alpha: defaultAlpha, gain: defaultGain, kalmanSmoothPct: defaultKalmanSmoothPct, kalmanDispScaleMult: defaultKalmanDispScaleMult, kalmanDispThresholdMult: defaultKalmanDispThresholdMult, kalmanSmoothSpanPct: defaultKalmanSmoothSpanPct, signalConfirmBars: defaultSignalConfirmBars, neutralZonePct: defaultNeutralZone, dispWeight: defaultDispWeight, amaMaxSlopePct: defaultAmaMaxSlopePct, kalmanMaxSlopePct: defaultKalmanMaxSlopePct, clipPct: defaultClipPct, minOutputThreshold: defaultMinOutputThreshold, outputClamp: defaultOutputClamp, outputClampBase: MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP, outputClampMax: MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX, regimeSensitivity: defaultRegimeSensitivity, absoluteThreshold: defaultAbsoluteThreshold, lookbackBars, amaErPeriod, amaSlowPeriod, amaWarmupBars, amaSlopeReadyBars, realBarCount, amaPercentiles, kalPercentiles, amaSlopeLogMin: AMA_MS_LOG_MIN_N, amaSlopeLogMax: AMA_MS_LOG_MAX_N, kalSlopeLogMin: KAL_MS_LOG_MIN_N, kalSlopeLogMax: KAL_MS_LOG_MAX_N, lbLogMin: LB_LOG_MIN_N, lbLogMax: LB_LOG_MAX_N, sliderRanges: SLIDER_RANGES, amaSlopeEmaAlpha: clampedEma, dispScaleMinPct: defaultDispScaleMinPct, weightMin: MARKET_ADAPTER.DYNAMIC_WEIGHT_MIN_WEIGHT, weightMax: MARKET_ADAPTER.DYNAMIC_WEIGHT_MAX_WEIGHT, marketAdapter: ma, amaWeightConfig, hNodes: [0.5 + MARKET_ADAPTER.HURST_ZONE_BAND, 0.5, 0.5 - MARKET_ADAPTER.HURST_ZONE_BAND], pNodes: MARKET_ADAPTER.PE_NODES, regimeTable: MARKET_ADAPTER.REGIME_TABLE })}</script>
 
     <script>
         const data = JSON.parse(document.getElementById('payload').textContent);
@@ -506,7 +505,10 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         const ABSOLUTE_THRESHOLD = data.absoluteThreshold ?? ${JSON.stringify(defaultAbsoluteThreshold)};
         const WEIGHT_MIN = data.weightMin ?? ${JSON.stringify(MARKET_ADAPTER.DYNAMIC_WEIGHT_MIN_WEIGHT)};
         const WEIGHT_MAX = data.weightMax ?? ${JSON.stringify(MARKET_ADAPTER.DYNAMIC_WEIGHT_MAX_WEIGHT)};
-        const OUTPUT_CLAMP = data.outputClamp ?? ${JSON.stringify(defaultOutputClamp)};
+        // Cap is bonded to gain (scale): gain=1 -> base (0.5), gain=2 -> max (1.0), gain=0 -> disabled.
+        const OUTPUT_CLAMP_BASE = data.outputClampBase ?? ${JSON.stringify(MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP)};
+        const OUTPUT_CLAMP_MAX_CAP = data.outputClampMax ?? ${JSON.stringify(MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX)};
+        const outputClampForGain = (g) => Math.max(0, Math.min(OUTPUT_CLAMP_MAX_CAP, OUTPUT_CLAMP_BASE * g));
         const weightDistribution = ${serializeJsonForScript(DEFAULT_CONFIG.weightDistribution)};
         const STATIC_SELL = Number.isFinite(weightDistribution.sell) ? weightDistribution.sell : ${JSON.stringify(DEFAULT_CONFIG.weightDistribution.sell)};
         const STATIC_BUY = Number.isFinite(weightDistribution.buy) ? weightDistribution.buy : ${JSON.stringify(DEFAULT_CONFIG.weightDistribution.buy)};
@@ -538,10 +540,11 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         const lbSliderToVal = (pos) => Math.round(Math.exp(LB_LOG_MIN + (pos / 1000) * (LB_LOG_MAX - LB_LOG_MIN)));
         const lbValToSlider = (val) => Math.round((Math.log(Math.max(SR.lookbackBars[0], val)) - LB_LOG_MIN) / (LB_LOG_MAX - LB_LOG_MIN) * 1000);
 
-        const GAIN_LOG_MIN = data.gainLogMin;
-        const GAIN_LOG_MAX = data.gainLogMax;
-        const gainSliderToVal = (pos) => Math.exp(GAIN_LOG_MIN + (pos / 1000) * (GAIN_LOG_MAX - GAIN_LOG_MIN));
-        const gainValToSlider = (val) => Math.round((Math.log(Math.max(Math.exp(GAIN_LOG_MIN), val)) - GAIN_LOG_MIN) / (GAIN_LOG_MAX - GAIN_LOG_MIN) * 1000);
+        const gainSliderToVal = (pos) => SR.gain[0] + (pos / 1000) * (SR.gain[1] - SR.gain[0]);
+        const gainValToSlider = (val) => {
+            const clamped = Math.max(SR.gain[0], Math.min(SR.gain[1], Number(val)));
+            return Math.round(((clamped - SR.gain[0]) / (SR.gain[1] - SR.gain[0])) * 1000);
+        };
 
         let currentClipPct = data.clipPct ?? ${JSON.stringify(defaultClipPct)};
         // The AMA clip threshold always comes from dynamicClipThreshold, which
@@ -722,7 +725,8 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         function recalcWeights() {
             // Normalize each channel by the configured clamp so alpha remains a pure ratio knob.
             // Gain then scales the blended output linearly after the dead-band decision.
-            currentOutputAxisMax = Math.max(0.5, OUTPUT_CLAMP);
+            const effectiveOutputClamp = outputClampForGain(currentGain);
+            currentOutputAxisMax = Math.max(0.5, effectiveOutputClamp);
             const outputThreshold = currentMinOutputThreshold;
             const n = data.realBarCount;
 
@@ -755,7 +759,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
                 neutralZonePct: currentNz,
                 amaMaxSlopePct: currentAmaMaxSlopePct,
                 kalmanMaxSlopePct: currentKalmanMaxSlopePct,
-                offsetClamp: OUTPUT_CLAMP,
+                offsetClamp: effectiveOutputClamp,
                 dispScaleMinPct: currentDispScaleMinPct,
                 alpha: currentAlpha,
                 dw: currentDw,
@@ -995,9 +999,13 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
             };
         }
 
-        function makeClampLineHook(scaleKey, clampValue, label = 'clamp') {
+        function makeClampLineHook(scaleKey, clampValueOrGetter, labelOrPrefix = 'clamp') {
             return u => {
                 const { ctx, bbox } = u;
+                const clampValue = typeof clampValueOrGetter === 'function' ? clampValueOrGetter() : clampValueOrGetter;
+                const label = typeof clampValueOrGetter === 'function'
+                    ? (labelOrPrefix + ' ' + clampValue.toFixed(2))
+                    : labelOrPrefix;
                 ctx.save();
                 ctx.beginPath(); ctx.rect(bbox.left, bbox.top, bbox.width, bbox.height); ctx.clip();
 
@@ -1031,10 +1039,10 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
             };
         }
 
-        function makeClampPairHooks(scaleKey, clampValue) {
+        function makeClampPairHooks(scaleKey, clampValueOrGetter) {
             return [
-                makeClampLineHook(scaleKey, clampValue, 'clamp ' + clampValue.toFixed(2)),
-                makeClampLineHook(scaleKey, -clampValue, 'clamp -' + clampValue.toFixed(2)),
+                makeClampLineHook(scaleKey, clampValueOrGetter, 'clamp'),
+                makeClampLineHook(scaleKey, typeof clampValueOrGetter === 'function' ? () => -clampValueOrGetter() : -clampValueOrGetter, 'clamp'),
             ];
         }
 
@@ -1170,7 +1178,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
                 hooks: { draw: [
                     makePctFillHook(combinedOff, 'ow', 'rgba(108,117,125,0.08)', 'rgba(108,117,125,0.06)', null),
                     makePctFillHook(echoCombinedOff, 'ow', 'rgba(46,160,67,0.18)', 'rgba(248,81,73,0.18)', null),
-                    ...makeClampPairHooks('ow', OUTPUT_CLAMP)
+                    ...makeClampPairHooks('ow', () => outputClampForGain(currentGain))
                 ] }
             }, [data.dates, combinedOff, echoCombinedOff], document.getElementById('output-chart'));
 
