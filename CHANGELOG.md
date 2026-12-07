@@ -2,6 +2,40 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.8.1] - 2026-12-07 - TradingView/Vol Tooling, Bot Rename Migration & Dynamic-Weight Retune
+
+### 2026-12-07
+
+- **Analysis(tv/chart)**: add a Refresh button to generated TradingView chart HTML (plain `<form method="post" action="/__refresh">`, no JavaScript required for the refresh trigger) and a local live-refresh server mode (`dexbot tv <target> … --serve [port]`, `--port N`). The server binds `127.0.0.1`, serves the generated self-contained chart, and on Refresh re-runs the generating command in a fresh child process to the same chart file before answering `303` back to `/`, so the tab reloads with regenerated data. Concurrent refreshes are serialized; the chart CLI forwards argv and documents the serve flags; README covers the serve flow and the `file://` limitation. Tests: `tests/test_tv_refresh.ts`.
+- **Chore(release)**: bump package version to 1.8.1 and sync versioned manifests/docs (`package.json`, `package-lock.json`, claw manifests, versioned docs/tests) via `scripts/sync-version`; update `CHANGELOG.md` and `docs/EVOLUTION.md`.
+
+- **Fix(market-adapter/atr)**: replace ATR post-warmup smoothing with EMA of raw true range (SMA-seeded, `alpha=2/(period+1)`) in the canonical `computeATRSeries` (used by live adapter, `dexbot vol`/analysis and embedded chart generator), so the volatility signal reacts/decays faster for the same period while chain-break/warmup semantics are preserved; scalar `calculateATR` uses explicit ready-segment state so post-break unready segments (including trailing-invalid endings) do not return a stale partial ATR. Rename the vol-chart period slider label from `atr` to `ema` and align ATR period comments. Tests: EMA-vs-Wilder regression and post-break readiness coverage.
+- **Fix(market-adapter/dynamic-weight)**: follow-up consistency fixes for the gain/symGain retune — drop dead `maxSlopeOffset`/`maxVolatilityOffset` config merge, keep `gain`/`symGain` (+ `asymGain` alias) as active knobs, sync mirrored volatility/AMA-slope defaults, treat null/empty as not provided (not zero), fall back invalid ATR periods to the market-adapter default while keeping valid periods unbounded in config paths, wire volatility chart `outputClamp` base/max overrides into gain-bonded clamp hooks, and align editor/docs/tests/naming with gain/symGain caps.
+- **Fix(config/volatility)**: retune volatility-shift defaults/ranges (threshold 0.1 → 0.15, ATR default 14 → 24, exponent 1.0 → 1.2 with range 0.75..1.5, scaleX default 10 → 35 with range 3..150) and mirror the effective clamps in the browser-embedded volatility strategy.
+- **Fix(config/dynamic-weight)**: add symmetric gain `symGain` (bonded to symmetric/volatility clamp: `symGain=1 -> 0.5`, `2 -> 1.0`, `0 -> disabled`, capped at configured max) alongside asymmetric gain bonding; bot editor line 8) Dynamic shows/edits `asymGain` and `symGain` (no separate cap knob). Fix volatility chart `scaleX`/`exp` slider min/max mapping (log mapping mismatch made exp bottom out at ~0.707 instead of 0.5) and shrink slider width by 25%.
+- **Feat(config/dynamic-weight)**: bond dynamic-weight gain to the directional offset cap — effective asymmetric offset cap derives as `base*gain` (gain=1 -> cap 0.5, gain=2 -> cap 1.0, gain=0 -> disabled), capped at the configured maximum; add `DYNAMIC_WEIGHT_GAIN_MIN/MAX` and `DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX`, centralize normalization/derivation, accept per-bot `dynamicWeight.gain` override, and update bot editor / DW chart to the linear 0..2 gain control.
+
+### 2026-12-06
+
+- **Feat(config/ama-slope)**: default AMA-slope to `LB=1`, `ema=0.077`, `K=5` and raise the EMA max smoothing to 96h (`DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN` 2/49 → 2/97, range `[2/97, 1]`); propagate through adapter/TV slider/grid reset/analysis charts, update local shipped `profiles/general.settings.json` (LB 16→1, persist 3→5), and keep research backtest CLI on its own `LB>=2` contract while noting it inherits global ema/K unless pinned. No behavior change for users who pin values.
+- **Feat(config/ama-slope)**: allow Huber `LB=1` (canonical two-point window; OLS == Huber, raw per-bar `ln(AMA[t]/AMA[t-1])*100`, still EMA-smoothed; `LB=0` invalid; `EMA=1` disables EMA separately) and restore the 48h EMA max (`DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN` 2/25 → 2/49). Propagate MIN=1 to adapter normalization, `dexbot tv` lb slider, grid reset/clip, docs/tests; reject `n<=0`/non-finite in the adapter. Defaults/lookbacks unchanged.
+
+### 2026-12-05
+
+- **Feat(cli/analysis)**: add `dexbot vol <bot|pool|AssetA/AssetB>` volatility research chart command for the ATR-based symmetric weight-shift, reusing the shared chart pipeline (target resolution, candle fetch/cache, source flags, auto-naming) via `scripts/vol.ts` and a `vol` renderer row; preserve generated chart titles in `analysis/analyze_volatility.ts` (`--title`). Docs updated to list `vol` alongside `tv`/`dw`.
+- **Fix(config/ama-slope)**: narrow AMA-Slope lookback range to 4–24 and match EMA floor to the 24-bar variance-equivalent (`DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN` 2/49 → 2/25), keeping defaults (lb 16, alpha 0.25) inside range; align constants/normalizer/docs/tests/chart tooltip and drop the stale numeric group-delay figure from the smoothing benchmark. Stored lb>24 or emaAlpha<0.08 clamp on load.
+
+### 2026-12-04
+
+- **Feat(bot-editor)**: migrate persisted bot state on rename (`dexbot bot` → Modify). A centralized migration moves/rewrites every name/keyed artifact (order snapshots, dynamic-grid/credit state, reset triggers, fund allocations, adapter bot maps, candle caches, logs, PM2 entries) under the same file locks as regular writers, refuses occupied/locked targets, and handles case-only, nested-name and compressed-log cases; the editor reports migrated/conflicted/failed items and reminds to restart. Risk: a running bot must be stopped and restarted under the new name; partially occupied targets are left untouched.
+
+### 2026-12-03
+
+- **Fix(analysis/tv)**: keep TV AMA-Slope threshold and band config in sync with live — carry the resolved `slopeDeltaThresholdFactorPct` through grid-sim config and recompute the effective threshold in band/grid-reset replay/sim when a factor-based threshold is active (explicit per-bar thresholds stay fixed); prefer `gridSimCfg` for neutral zone, clip percentile, max slope offset, min scale slots and max-asym fallback so the TV band tilt matches the live/sim config.
+- **Fix(analysis/tv)**: reflect AMA-price 1% reset steps in the TV range overlay — use replay accepted center/slope series whenever a grid-reset sim is available so the Range band steps on 1% AMA-price resets and reflects slope-persistence overlay; keep the local slope-only fallback only for pool/no-gridSim charts and align the band midline with the accepted center.
+- **Fix(analysis/tv)**: align TV AMA-Slope preview with knob config — make panel visibility UI-only (knob values always drive range-band and grid-sim preview), build grid-sim replay whenever gridSim config exists and pass `acceptedSlopePct` for persist/tilt parity, and adjust `maxAsym` knob range to 0.15–0.55.
+- **Feat(analysis/market-adapter)**: add an AMA-Slope toolbar row to the TradingView chart (lb/ema/persist/maxS/maxAsym; EMA and maxS use log sliders) with preview/reset behavior driven by code defaults (not deployment/bot overrides), and fix config resolution by carrying `amaSlope.persistBars`/`persistEnabled` and `asymmetricBounds.minScaleSlots` through bot-entry signal overrides so live adapter and TV replay honor the bot entry. Export `MARKET_ADAPTER_CODE_DEFAULTS`; docs/tests updated.
+
 ## [1.8.0] - 2026-11-30 - Shared-Account Runtime, Clean-Slate Resets, Fill-Authoritative Counters & AMA Slope EMA, Cross-Pool Charts & Config Knobs
 
 ### 2026-12-06
