@@ -943,7 +943,11 @@ class MarketAdapterService {
         const gain = normalizeDynamicWeightGain(cfg.gain);
         // Offset cap is bonded to gain (scale): gain=1 -> 0.5, gain=2 -> 1.0, gain=0 -> disabled.
         const mo = deriveDynamicWeightOffsetClamp(gain);
-        const symGain = normalizeDynamicWeightSymGain((cfg as any).symGain ?? (cfg as any).dynamicWeight?.symGain);
+        const cfgRec = cfg as unknown as Record<string, unknown>;
+        const dwCfg = (cfgRec.dynamicWeight && typeof cfgRec.dynamicWeight === 'object')
+            ? (cfgRec.dynamicWeight as Record<string, unknown>)
+            : null;
+        const symGain = normalizeDynamicWeightSymGain(cfgRec.symGain ?? dwCfg?.symGain);
         // Volatility/symmetric shift cap is bonded to symGain (same scale rule).
         const volatilityClamp = deriveDynamicWeightSymOffsetClamp(symGain);
         const volatilityThreshold = normalizeVolatilityThreshold(cfg.volatilityThreshold);

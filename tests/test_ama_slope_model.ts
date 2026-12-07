@@ -36,8 +36,8 @@ const MIN_LEN = SMALL_OPTS.erPeriod + SMALL_OPTS.lookbackBars + 1;
 const MODEL_NEUTRAL_WEIGHT = 0.5;
 const HALF_POWER_VOL_OPTS = {
     ...SMALL_OPTS,
-    volatilityExponent: 0.5,
-    volatilityScaleX: 1.0,
+    volatilityExponent: 1.0,
+    volatilityScaleX: 10.0,
 };
 const HALF_POWER_SLOPE_VOL_OPTS = {
     ...HALF_POWER_VOL_OPTS,
@@ -163,12 +163,12 @@ function testNegativeSlopeFullSaturation() {
 }
 
 // ─── Volatility penalty (symmetricDelta) ────────────────────────────────────
-// New formula: symmetricDelta = -weightVariance^exponent * (scalePct / 100)
+// Formula: symmetricDelta = -weightVariance^exponent * scaleX * symGain (clamped to [-cap, 0])
 // Penalty is always ≤ 0: high ATR → lower weights (wider grid). Zero ATR → no effect.
-// Threshold: |symmetricDelta| must be >= 0.1 (default) to apply, otherwise suppressed to 0.
+// Threshold: |symmetricDelta| must be >= volatilityThreshold (default 0.15) to apply, otherwise suppressed to 0.
 
 function testZeroVolatilityNoPenalty() {
-    // weightVariance=0 → pow(0, 0.5)=0 → symmetricDelta=0 (no penalty, no bonus)
+    // weightVariance=0 → rawDelta=0 → symmetricDelta=0 (no penalty, no bonus)
     const opts = { ...HALF_POWER_VOL_OPTS };
     const result = computeAmaSlopeWeights(flatSeries(MIN_LEN, 100), 0, opts);
     assert.strictEqual(result.symmetricDelta, 0);
@@ -176,8 +176,8 @@ function testZeroVolatilityNoPenalty() {
 }
 
 function testBelowVolatilityThresholdSuppressed() {
-    // weightVariance=0.0025, exponent=0.5, scaleX=1.0 → sqrt(0.0025)=0.05 * 1.0 = 0.05 → delta=-0.05
-    // |0.05| < 0.1 threshold → suppressed to 0
+    // weightVariance=0.0025, exponent=1.0, scaleX=10.0 → 0.0025*10=0.025 → delta=-0.025
+    // |0.025| < default threshold (0.15) → suppressed to 0
     const opts = { ...HALF_POWER_VOL_OPTS };
     const result = computeAmaSlopeWeights(flatSeries(MIN_LEN, 100), 0.0025, opts);
     assert.strictEqual(result.symmetricDelta, 0);
@@ -185,24 +185,24 @@ function testBelowVolatilityThresholdSuppressed() {
 }
 
 function testAtVolatilityThresholdPasses() {
-    // weightVariance=0.01, exponent=0.5, scaleX=1.0 → sqrt(0.01)=0.1 * 1.0 = 0.1 → delta=-0.1
-    // |0.1| >= 0.1 threshold → passes through
+    // weightVariance=0.015, exponent=1.0, scaleX=10.0 → 0.015*10=0.15 → delta=-0.15
+    // |0.15| >= default threshold (0.15) → passes through
     const opts = { ...HALF_POWER_VOL_OPTS };
-    const result = computeAmaSlopeWeights(flatSeries(MIN_LEN, 100), 0.01, opts);
-    assert.strictEqual(result.symmetricDelta, -0.10);
-    assert.deepStrictEqual(derivedWeights(result), { sellW: 0.40, buyW: 0.40 });
+    const result = computeAmaSlopeWeights(flatSeries(MIN_LEN, 100), 0.015, opts);
+    assert.strictEqual(result.symmetricDelta, -0.15);
+    assert.deepStrictEqual(derivedWeights(result), { sellW: 0.35, buyW: 0.35 });
 }
 
 function testMidVolatilityPenalty() {
-    // weightVariance=0.04, exponent=0.5, scaleX=1.0 → sqrt(0.04)=0.2 * 1.0 = 0.2 → delta=-0.2
+    // weightVariance=0.04, exponent=1.0, scaleX=10.0 → 0.04*10=0.4 → delta=-0.4
     const opts = { ...HALF_POWER_VOL_OPTS };
     const result = computeAmaSlopeWeights(flatSeries(MIN_LEN, 100), 0.04, opts);
-    assert.strictEqual(result.symmetricDelta, -0.20);
-    assert.deepStrictEqual(derivedWeights(result), { sellW: 0.30, buyW: 0.30 });
+    assert.strictEqual(result.symmetricDelta, -0.40);
+    assert.deepStrictEqual(derivedWeights(result), { sellW: 0.10, buyW: 0.10 });
 }
 
 function testHighVolatilityPenaltyMaxed() {
-    // weightVariance=0.25, exponent=0.5, scaleX=1.0 → sqrt(0.25)=0.5 * 1.0 = 0.5 → delta=-0.5
+    // weightVariance=0.25, exponent=1.0, scaleX=10.0 → 0.25*10=2.5 → clamped to -0.5
     // Clamped to the configured symmetric shift bound.
     const opts = { ...HALF_POWER_VOL_OPTS };
     const result = computeAmaSlopeWeights(flatSeries(MIN_LEN, 100), 0.25, opts);
@@ -211,7 +211,7 @@ function testHighVolatilityPenaltyMaxed() {
 }
 
 function testVolatilityAboveMaxClamped() {
-    // weightVariance=1.0 is already max (pow(1, 0.5) = 1), so same as testHighVolatilityPenaltyMaxed
+    // weightVariance=1.0, exponent=1.0, scaleX=10.0 → 10.0, clamped to max symmetric shift (-0.5)
     const opts = { ...HALF_POWER_VOL_OPTS };
     const result = computeAmaSlopeWeights(flatSeries(MIN_LEN, 100), 1.0, opts);
     assert.strictEqual(result.symmetricDelta, -0.5);
@@ -227,8 +227,8 @@ function testVolatilityPenaltyNeverPositive() {
 function testCustomVolatilityThreshold() {
     // Custom threshold=0.4: delta=-0.3 should be suppressed
     const opts = { ...HALF_POWER_VOL_OPTS, volatilityThreshold: 0.4 };
-    // weightVariance=0.09 → sqrt(0.09)=0.3 * 1.0 = 0.3 → |0.3| < 0.4 → suppressed
-    const result = computeAmaSlopeWeights(flatSeries(MIN_LEN, 100), 0.09, opts);
+    // weightVariance=0.03 → 0.03 * 10.0 = 0.3 → |0.3| < 0.4 → suppressed
+    const result = computeAmaSlopeWeights(flatSeries(MIN_LEN, 100), 0.03, opts);
     assert.strictEqual(result.symmetricDelta, 0);
 }
 
@@ -278,10 +278,10 @@ function testCombinedUptrendZeroVol() {
 }
 
 function testCombinedUptrendHighVol() {
-    // slopeOffset=+0.5 (full UP), weightVariance=0.04, exponent=0.5, scaleX=1.0 → delta=-0.2
+    // slopeOffset=+0.5 (full UP), weightVariance=0.02, exponent=1.0, scaleX=10.0 → delta=-0.2
     const values = rampSeries(MIN_LEN, 100, 6);
     const opts = { ...HALF_POWER_SLOPE_VOL_OPTS };
-    const result = computeAmaSlopeWeights(values, 0.04, opts);
+    const result = computeAmaSlopeWeights(values, 0.02, opts);
     assert.deepStrictEqual(derivedWeights(result), { sellW: -0.2, buyW: 0.8 });
 }
 
@@ -323,11 +323,11 @@ function testZeroMaxSlopeOffsetKeepsConfidenceFinite() {
     assert.strictEqual(result.confidence, 0);
 }
 
-// ─── Volatility penalty table (exponent=0.5, scalePct=50) ───────────
+// ─── Volatility penalty table (exponent=1.0, scaleX=10) ───────────
 
 function testNeutralSlopeVolatilityTable() {
-    // exponent=0.5, scaleX=1.0: symmetricDelta = -weightVariance^0.5 * 1.0
-    // threshold=0.1: penalty suppressed when |delta| < 0.1
+    // exponent=1.0, scaleX=10.0: symmetricDelta = -weightVariance^1.0 * 10.0
+    // default threshold=0.15: penalty suppressed when |delta| < 0.15
     const opts = { ...HALF_POWER_SLOPE_VOL_OPTS };
     const flat = flatSeries(MIN_LEN, 100);
 
@@ -336,22 +336,22 @@ function testNeutralSlopeVolatilityTable() {
     assert.strictEqual(r.symmetricDelta, 0);
     assert.deepStrictEqual(derivedWeights(r), { sellW: 0.5, buyW: 0.5 });
 
-    // ATR/price = 0.0025 → sqrt(0.0025)=0.05 * 1.0 = 0.05 → |0.05| < 0.1 → suppressed → neutral weights
-    r = computeAmaSlopeWeights(flat, 0.0025, opts);
+    // ATR/price = 0.005 → 0.005*10=0.05 → |0.05| < 0.15 → suppressed → neutral weights
+    r = computeAmaSlopeWeights(flat, 0.005, opts);
     assert.strictEqual(r.symmetricDelta, 0);
     assert.deepStrictEqual(derivedWeights(r), { sellW: 0.5, buyW: 0.5 });
 
-    // ATR/price = 0.01 → sqrt(0.01)=0.1 * 1.0 = 0.1 → |0.1| >= 0.1 → delta=-0.10
-    r = computeAmaSlopeWeights(flat, 0.01, opts);
-    assert.strictEqual(r.symmetricDelta, -0.10);
-    assert.deepStrictEqual(derivedWeights(r), { sellW: 0.40, buyW: 0.40 });
+    // ATR/price = 0.015 → 0.015*10=0.15 → |0.15| >= 0.15 → delta=-0.15
+    r = computeAmaSlopeWeights(flat, 0.015, opts);
+    assert.strictEqual(r.symmetricDelta, -0.15);
+    assert.deepStrictEqual(derivedWeights(r), { sellW: 0.35, buyW: 0.35 });
 
-    // ATR/price = 0.04 → sqrt(0.04)=0.2 * 1.0 = 0.2 → delta=-0.20
+    // ATR/price = 0.04 → 0.04*10=0.4 → delta=-0.40
     r = computeAmaSlopeWeights(flat, 0.04, opts);
-    assert.strictEqual(r.symmetricDelta, -0.20);
-    assert.deepStrictEqual(derivedWeights(r), { sellW: 0.30, buyW: 0.30 });
+    assert.strictEqual(r.symmetricDelta, -0.40);
+    assert.deepStrictEqual(derivedWeights(r), { sellW: 0.10, buyW: 0.10 });
 
-    // ATR/price = 0.25 → sqrt(0.25)=0.5 * 1.0 = 0.5 → delta=-0.5 (clamped)
+    // ATR/price = 0.25 → 0.25*10=2.5 → clamped to -0.5
     r = computeAmaSlopeWeights(flat, 0.25, opts);
     assert.strictEqual(r.symmetricDelta, -0.5);
     assert.deepStrictEqual(derivedWeights(r), { sellW: 0.0, buyW: 0.0 });
@@ -369,21 +369,24 @@ function testUptrendSlopeOffsetTable() {
     assert.ok(Math.abs(r.rawSlopeOffset - (Math.log(1.02) * 100 / 3) * 0.5) < 1e-12);
     assert.deepStrictEqual(derivedWeights(r), { sellW: 0.17, buyW: 0.83 });
 
-    // ATR/price = 0.0025 → suppressed → same as zero vol
+    // ATR/price = 0.0025 → 0.025, suppressed (< default threshold 0.15) → same as zero vol
     r = computeAmaSlopeWeights(values, 0.0025, opts);
     assert.strictEqual(r.symmetricDelta, 0);
     assert.deepStrictEqual(derivedWeights(r), { sellW: 0.17, buyW: 0.83 });
 
-    // ATR/price = 0.01 → delta=-0.10
-    r = computeAmaSlopeWeights(values, 0.01, opts);
-    assert.deepStrictEqual(derivedWeights(r), { sellW: 0.07, buyW: 0.73 });
+    // ATR/price = 0.015 → 0.15, passes threshold → delta=-0.15
+    r = computeAmaSlopeWeights(values, 0.015, opts);
+    assert.strictEqual(r.symmetricDelta, -0.15);
+    assert.deepStrictEqual(derivedWeights(r), { sellW: 0.02, buyW: 0.68 });
 
-    // ATR/price = 0.04 → delta=-0.20
+    // ATR/price = 0.04 → 0.4 → delta=-0.40
     r = computeAmaSlopeWeights(values, 0.04, opts);
-    assert.deepStrictEqual(derivedWeights(r), { sellW: -0.03, buyW: 0.63 });
+    assert.strictEqual(r.symmetricDelta, -0.40);
+    assert.deepStrictEqual(derivedWeights(r), { sellW: -0.23, buyW: 0.43 });
 
-    // ATR/price = 0.25 → delta=-0.5
+    // ATR/price = 0.25 → 2.5, clamped to -0.5
     r = computeAmaSlopeWeights(values, 0.25, opts);
+    assert.strictEqual(r.symmetricDelta, -0.5);
     assert.deepStrictEqual(derivedWeights(r), { sellW: -0.33, buyW: 0.33 });
 }
 

@@ -43,7 +43,8 @@ function testResolveBotCfgWiresMissingPairAndBotOverrides() {
                 assetASymbol: 'IOB.XRP',
                 assetBSymbol: 'BTS',
                 marketAdapterSettings: {
-                    maxSlopeOffset: 0.33,
+                    gain: 0.8,
+                    symGain: 0.6,
                     dispScaleMinPct: 0.25,
                     hurstZoneBand: 0.08,
                     peNodes: [0.58, 0.70, 0.82],
@@ -59,7 +60,8 @@ function testResolveBotCfgWiresMissingPairAndBotOverrides() {
                 },
                 botOverrides: {
                     'AAA-BBB': {
-                        maxSlopeOffset: 0.44,
+                        gain: 1.5,
+                        symGain: 1.2,
                         dispScaleMinPct: 0.35,
                         hurstZoneBand: 0.09,
                         peNodes: [0.57, 0.69, 0.81],
@@ -90,7 +92,8 @@ function testResolveBotCfgWiresMissingPairAndBotOverrides() {
 
     const merged = resolveBotCfg(bot, { ...DEFAULTS });
 
-    assert.strictEqual(merged.maxSlopeOffset, 0.44, 'bot override should win for maxSlopeOffset');
+    assert.strictEqual(merged.gain, 1.5, 'bot override should win for gain');
+    assert.strictEqual(merged.symGain, 1.2, 'bot override should win for symGain');
     assert.strictEqual(merged.dispScaleAtrMult, undefined, 'removed dispScaleAtrMult should not be carried forward');
     assert.strictEqual(merged.dispScaleMinPct, 0.35, 'bot override should win for dispScaleMinPct');
     assert.strictEqual(merged.hurstZoneBand, 0.09, 'bot override should win for hurstZoneBand');
@@ -114,7 +117,8 @@ function testResolveBotCfgWiresMissingPairOverridesWithoutBotOverride() {
                 assetASymbol: 'IOB.XRP',
                 assetBSymbol: 'BTS',
                 marketAdapterSettings: {
-                    maxSlopeOffset: 0.31,
+                    gain: 0.7,
+                    symGain: 0.9,
                     dispScaleMinPct: 0.2,
                     hurstZoneBand: 0.07,
                     peNodes: [0.59, 0.71, 0.83],
@@ -145,7 +149,8 @@ function testResolveBotCfgWiresMissingPairOverridesWithoutBotOverride() {
 
     const merged = resolveBotCfg(bot, { ...DEFAULTS });
 
-    assert.strictEqual(merged.maxSlopeOffset, 0.31, 'pair override should apply for maxSlopeOffset');
+    assert.strictEqual(merged.gain, 0.7, 'pair override should apply for gain');
+    assert.strictEqual(merged.symGain, 0.9, 'pair override should apply for symGain');
     assert.strictEqual(merged.dispScaleAtrMult, undefined, 'removed dispScaleAtrMult should not be carried forward');
     assert.strictEqual(merged.dispScaleMinPct, 0.2, 'pair override should apply for dispScaleMinPct');
     assert.strictEqual(merged.hurstZoneBand, 0.07, 'pair override should apply for hurstZoneBand');
@@ -286,13 +291,15 @@ function testResolveBotCfgSanitizesAtrPeriodAndVolatilityClampOverrides() {
                 assetBSymbol: 'BTS',
                 marketAdapterSettings: {
                     atrPeriod: 0,
-                    maxVolatilityOffset: -0.5,
+                    gain: 0.7,
+                    symGain: 0.6,
                     volatilityThreshold: -1,
                 },
                 botOverrides: {
                     'AAA-BBB': {
                         atrPeriod: 14.5,
-                        maxVolatilityOffset: 0,
+                        gain: 0,
+                        symGain: 1.2,
                         volatilityThreshold: Number.NaN,
                     },
                 },
@@ -315,11 +322,8 @@ function testResolveBotCfgSanitizesAtrPeriodAndVolatilityClampOverrides() {
     const merged = resolveBotCfg(bot, { ...DEFAULTS });
 
     assert.strictEqual(merged.atrPeriod, 15, 'positive fractional ATR period should be normalized to an integer');
-    assert.strictEqual(
-        merged.maxVolatilityOffset,
-        0,
-        'zero volatility clamp overrides should remain valid and disable the symmetric shift'
-    );
+    assert.strictEqual(merged.gain, 0, 'bot override should win for gain (0 disables dynamic weight)');
+    assert.strictEqual(merged.symGain, 1.2, 'bot override should win for symGain');
     assert.strictEqual(
         merged.volatilityThreshold,
         MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_THRESHOLD,
@@ -408,7 +412,7 @@ function testResolveBotCfgPrefersExactPairOverFlippedFallback() {
                 assetASymbol: 'BTS',
                 assetBSymbol: 'IOB.XRP',
                 marketAdapterSettings: {
-                    maxSlopeOffset: 0.11,
+                    gain: 0.3,
                 },
             },
             {
@@ -416,7 +420,7 @@ function testResolveBotCfgPrefersExactPairOverFlippedFallback() {
                 assetASymbol: 'IOB.XRP',
                 assetBSymbol: 'BTS',
                 marketAdapterSettings: {
-                    maxSlopeOffset: 0.22,
+                    gain: 1.7,
                 },
             },
         ],
@@ -434,7 +438,7 @@ function testResolveBotCfgPrefersExactPairOverFlippedFallback() {
     };
 
     const merged = resolveBotCfg(bot, { ...DEFAULTS });
-    assert.strictEqual(merged.maxSlopeOffset, 0.22, 'exact pair orientation should win over a flipped fallback match');
+    assert.strictEqual(merged.gain, 1.7, 'exact pair orientation should win over a flipped fallback match');
 }
 
 function testResolveBotCfgMergesPartialKalmanOverride() {

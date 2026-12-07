@@ -206,13 +206,14 @@ The research tool intentionally sets ATR to zero to isolate the directional sign
 
 - `weightVariance` = `atr / amaPrice`
 - `volatilityExponent` = power applied to the variance
-- `volatilityScaleX` = penalty multiplier in x-factor units (10× default, 1×–100× in the volatility chart)
+- `volatilityScaleX` = penalty multiplier (default 40×, range 10×–200× in the volatility chart)
+- `symGain` = symmetric/volatility gain (scales penalty and bonds its cap)
 - `volatilityThreshold` = minimum absolute shift before the penalty is allowed through
-- `MAX_SYMMETRIC_SHIFT` = default cap on the downward shift (overrideable in live settings)
+- `symCap` = symmetric shift cap bonded to `symGain` (`symGain=1 -> 0.5`, `symGain=2 -> 1.0`)
 
 ```text
-rawSymmetricDelta = -pow(weightVariance, volatilityExponent) * volatilityScaleX
-clampedRawDelta   = clamp(rawSymmetricDelta, -MAX_SYMMETRIC_SHIFT, 0)
+rawSymmetricDelta = -pow(weightVariance, volatilityExponent) * volatilityScaleX * symGain
+clampedRawDelta   = clamp(rawSymmetricDelta, -symCap, 0)
 symmetricDelta    = |clampedRawDelta| < volatilityThreshold ? 0 : clampedRawDelta
 ```
 
@@ -288,7 +289,7 @@ The lookup table can be customized per-market or per-bot (see [Custom Configurat
 ```
 amaSlope% = ((AMA_now − AMA_lb_bars_ago) / AMA_lb_bars_ago × 100) / lb
 amaClip = clamp(amaSlope%, ±clipThreshold)    // percentile-based clip
-amaOff  = clamp(amaClip / amaS% × outputClamp, ±outputClamp)
+amaOff  = clamp(amaClip / amaS% × asymCap, ±asymCap)
 ```
 
 ### Kalman Composite Offset
@@ -297,7 +298,7 @@ kalClip   = clamp(velocity%, ±clipThreshold)   // percentile-based clip
 dispConf  = min(|displacement%| / dsp, 1)       // displacement confidence, 0–1
 momAlign  = sign(kalClip) == sign(displacement%) ? 1 : 0
 kalComp   = kalClip × (1 − dw + dw × dispConf × momAlign)
-kalOff    = clamp(kalComp / kalS% × outputClamp, ±outputClamp)
+kalOff    = clamp(kalComp / kalS% × asymCap, ±asymCap)
 ```
 
 ### Regime Multiplier
@@ -309,31 +310,36 @@ finalMult = min(rawMult, 1.0)                  // dampen-only: regime never ampl
 
 ### Final Weight (clamp-normalized blend + gain)
 
-Each channel is normalized by the configured output clamp before blending, so α stays a pure ratio knob. The dead-band is applied to that pre-gain blended shape first; `gain` then scales the surviving signal linearly at the end:
+Each channel is normalized by the asymmetric cap before blending, so α stays a pure ratio knob. The dead-band is applied to that pre-gain blended shape first; `gain` then scales the surviving signal linearly at the end:
 
 ```
-cap            = configured channel clamp
-channelNorm    = max(|cap|, ε)
+asymCap        = clamp(DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP * gain, 0, DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX)
+channelNorm    = max(|asymCap|, ε)
 blendedOff     = (α × (amaOff / channelNorm) + (1 − α) × (kalOff / channelNorm))
 gatedOff       = |blendedOff × finalMult| < minOutputThreshold ? 0 : (blendedOff × finalMult)
-off            = gatedOff × gain
-sellW = 0.5 + off
-buyW  = 0.5 − off
+
+# Live adapter (clampFinalOutput=true)
+off = clamp(gatedOff * gain, -asymCap, +asymCap)
+
+# Research chart (clampFinalOutput=false; shows unclamped move above runtime cap)
+offResearch = gatedOff * gain
 ```
 
-The research chart intentionally plots the unclamped `off` series so moves above the runtime cap stay visible. The clamp guides still show where the live adapter would stop applying additional directional offset.
+In production the final weights also include configured static base weights and symmetric volatility penalty, then are clamped to weight bounds.
+
+The research chart intentionally plots the unclamped `offResearch` series so moves above the runtime cap stay visible. The clamp guides still show where the live adapter would stop applying additional directional offset.
 
 `th%` maps to `minOutputThreshold`. It is applied after the AMA/Kalman blend and regime multiplier, but before `gain`, so it controls which small blended moves are zeroed out rather than how the remaining moves are scaled.
 
 ## Parameter Relationships
 
-### amaS% / kalS% + maxSlopeOffset + gain
+### amaS% / kalS% + gain / symGain
 
 These knobs have separate jobs:
 - `amaS%` = gear ratio for how quickly AMA slope reaches full directional strength
 - `kalS%` = gear ratio for how quickly the Kalman composite reaches full directional strength
-- `maxSlopeOffset` / `outputClamp` = channel clamp used to normalize the AMA and Kalman rails
-- `gain` = final output scale after the blended shape has already been decided
+- `gain` = asymmetric output scale; also bonds the asymmetric channel cap (`gain=1 -> 0.5`, `gain=2 -> 1.0`, `0` disables)
+- `symGain` = symmetric/volatility scale; also bonds the volatility cap (`symGain=1 -> 0.5`, `symGain=2 -> 1.0`, `0` disables)
 
 ### α (blend)
 - 0 = pure Kalman (momentum + displacement composite)

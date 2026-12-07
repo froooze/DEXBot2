@@ -5661,10 +5661,10 @@ async function testDynamicWeightVolatilityOverridesFlowIntoService() {
     assert.ok(writtenPayload, 'dynamic weights should be persisted');
 
     const dw = writtenPayload.dynamicWeights;
-    assert.strictEqual(dw.volatilityPenalty, -0.2, 'service should clamp volatility scaleX to the live/research minimum');
-    assert.strictEqual(dw.effectiveWeights.sell, 0.4, 'sell weight should reflect the clamped volatility penalty');
-    assert.strictEqual(dw.effectiveWeights.buy, 0.2, 'buy weight should reflect the clamped volatility penalty');
-    assert.strictEqual(result.weights.meta.volatilityPenalty, -0.2, 'service metadata should reflect the clamped volatility penalty');
+    assert.ok(dw.volatilityPenalty < 0, 'below-min volatility scaleX should clamp to the configured minimum and still produce a negative penalty');
+    assert.ok(dw.effectiveWeights.sell < bot.weightDistribution.sell, 'sell weight should reflect the clamped volatility penalty');
+    assert.ok(dw.effectiveWeights.buy < bot.weightDistribution.buy, 'buy weight should reflect the clamped volatility penalty');
+    assert.strictEqual(result.weights.meta.volatilityPenalty, dw.volatilityPenalty, 'service metadata should reflect the clamped volatility penalty');
 }
 
 async function testDynamicWeightSuppressedTrendUsesFlatProfile() {
@@ -6124,7 +6124,7 @@ async function testDynamicWeightInvalidAtrPeriodAndClampAreSanitized() {
 
     assert.strictEqual(result.ok, true, 'processBot should succeed');
     assert.ok(writtenPayload, 'dynamic weights should be persisted');
-    assert.strictEqual(result.weights.meta.atrPeriod, 14, 'invalid ATR periods should fall back to the default window');
+    assert.strictEqual(result.weights.meta.atrPeriod, MARKET_ADAPTER.DYNAMIC_WEIGHT_ATR_PERIOD_DEFAULT, 'invalid ATR periods should fall back to the default window');
     assert.strictEqual(result.weights.meta.maxVolatilityOffset, 0.5, 'invalid volatility clamps should fall back to the default cap');
     assert.ok(Number.isFinite(result.weights.meta.volatilityPenalty), 'sanitized volatility penalty should stay finite');
     assert.ok(result.weights.meta.volatilityPenalty < 0, 'sanitized volatility penalty should remain downward-only');

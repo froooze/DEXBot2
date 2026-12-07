@@ -1,6 +1,6 @@
 'use strict';
 
-import { normalizeAtrPeriod } from '../../config_normalizers.js';
+import { MARKET_ADAPTER } from '../../../../modules/constants.js';
 
 /**
  * Average True Range (ATR) Service
@@ -106,8 +106,15 @@ function computeATRSeries(candles: unknown, period = 14, stats: AtrStats | null 
  * @param {number} period - ATR period
  * @returns {number} Average True Range value
  */
+function normalizeAtrPeriodUnbounded(period: unknown, defaultValue = MARKET_ADAPTER.DYNAMIC_WEIGHT_ATR_PERIOD_DEFAULT): number {
+    if (period == null || period === '') return defaultValue;
+    const value = Number(period);
+    if (!Number.isFinite(value) || value <= 0) return defaultValue;
+    return Math.max(1, Math.round(value));
+}
+
 function calculateATR(candles: unknown, period = 14): number {
-    const safePeriod = normalizeAtrPeriod(period);
+    const safePeriod = normalizeAtrPeriodUnbounded(period);
     if (!Array.isArray(candles)) return Number.NaN;
     if (candles.length < safePeriod + 1) return 0;
 

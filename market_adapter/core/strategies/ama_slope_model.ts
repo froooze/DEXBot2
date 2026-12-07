@@ -4,6 +4,7 @@ import { clamp } from '../../../modules/order/utils/math.js';
 import { MARKET_ADAPTER } from '../../../modules/constants.js';
 import { roundTo } from '../../../modules/order/utils/math.js';
 import {
+    normalizeDynamicWeightSymGain,
     normalizeMaxVolatilityOffset,
     normalizeVolatilityThreshold,
 } from '../config_normalizers.js';
@@ -36,9 +37,9 @@ const DEFAULT_ER_PERIOD = MARKET_ADAPTER.AMAS[_DEFAULT_AMA_KEY].erPeriod;
  * @param {number}   [opts.lookbackBars=MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS]  Bars to look back for slope
  * @param {number}   [opts.maxSlopePct=MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT]  Average per-bar slope % that saturates slopeOffset
  * @param {number}   [opts.neutralZonePct=MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_NEUTRAL_ZONE_PCT]  Dead-band around zero average slope
- * @param {number}   [opts.volatilityExponent=1.0]      Exponent for ATR-based penalty
- * @param {number}   [opts.volatilityScaleX=10.0]       Scale factor penalty (10.0 = normal start)
- * @param {number}   [opts.volatilityThreshold=0.1]      Minimum |symmetricDelta| before penalty applies
+ * @param {number}   [opts.volatilityExponent=MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT]      Exponent for ATR-based penalty
+ * @param {number}   [opts.volatilityScaleX=MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_DEFAULT]       Scale factor penalty
+ * @param {number}   [opts.volatilityThreshold=MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_THRESHOLD]      Minimum |symmetricDelta| before penalty applies
  * @param {number}   [opts.erPeriod=DEFAULT_ER_PERIOD]  AMA warm-up bars to skip in isReady guard
  * @param {number}   [opts.maxSlopeOffset=MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP]  Per-bot cap on buy/sell asymmetry offset
  * @param {number}   [opts.maxVolatilityOffset=MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP]  Per-bot cap on volatility shift
@@ -82,7 +83,7 @@ function computeAmaSlopeWeights(amaValues: unknown, weightVariance: number, opts
     const neutralZonePct = Number(opts.neutralZonePct ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_NEUTRAL_ZONE_PCT);
     const volatilityExponent = Number(opts.volatilityExponent ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT);
     const volatilityScaleX = Number(opts.volatilityScaleX ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_DEFAULT);
-    const volatilityThreshold = normalizeVolatilityThreshold(Number(opts.volatilityThreshold));
+    const volatilityThreshold = normalizeVolatilityThreshold(opts.volatilityThreshold);
     const erPeriod = Number.isFinite(Number(opts.erPeriod)) && Number(opts.erPeriod) > 0
         ? Math.ceil(Number(opts.erPeriod))
         : DEFAULT_ER_PERIOD;
@@ -92,11 +93,10 @@ function computeAmaSlopeWeights(amaValues: unknown, weightVariance: number, opts
     const maxSlopeOffset = Number.isFinite(rawMaxSlopeOffset) && rawMaxSlopeOffset >= 0
         ? rawMaxSlopeOffset
         : MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP;
-    const maxVolatilityOffset = normalizeMaxVolatilityOffset(Number(opts.maxVolatilityOffset));
-    const rawSymGain = Number(opts.symGain ?? (opts as any).volatilityGain ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN);
-    const symGain = Number.isFinite(rawSymGain) && rawSymGain >= 0
-        ? Math.max(MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN_MIN, Math.min(MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN_MAX, rawSymGain))
-        : MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN;
+    const maxVolatilityOffset = normalizeMaxVolatilityOffset(opts.maxVolatilityOffset);
+    const symGain = normalizeDynamicWeightSymGain(
+        opts.symGain ?? (opts as Record<string, unknown>).volatilityGain
+    );
     const clipThreshold = Number(opts.clipThreshold ?? Infinity);
     const hasDirectionalOffset = Number.isFinite(maxSlopeOffset) && maxSlopeOffset > 0;
     const safeWeightVariance = Number.isFinite(weightVariance) && weightVariance > 0 ? weightVariance : 0;

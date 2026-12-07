@@ -822,7 +822,8 @@ Main override knobs live in `profiles/market_adapter_settings.json`:
 |---------|---------|
 | `alpha` | AMA vs Kalman blend |
 | `dw` | Kalman displacement weighting |
-| `gain` | Output amplitude |
+| `gain` | Dynamic-weight output amplitude/scale (asym). Also bonds asymmetric offset cap: `mo = clamp(DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP * gain, 0, DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX)` (`gain=1 -> 0.5`, `gain=2 -> 1.0`, `0` disables) |
+| `symGain` | Symmetric/volatility output amplitude/scale. Also bonds symmetric volatility cap: `mv = clamp(DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP * symGain, 0, DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX)` (`symGain=1 -> 0.5`, `symGain=2 -> 1.0`, `0` disables) |
 | `amaSlopePercentMode` | Slope override units: `perBar` for percent per bar, or `window`/unset for legacy cumulative percent over the lookback |
 | `amaSlope.lookbackBars` | AMA slope lookback; slope is averaged per bar over this window (default 1) |
 | `amaSlope.persistBars` | Slope-delta persistence gate: consecutive confirming bars required before the slope reset fires (default `MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS`, 5; the constants layer merges `profiles/general.settings.json`, so a `MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS` entry there sets the global default). `1` = legacy fire-on-first-crossing; `0` = disable. Negative/absent values fall through to the global flag. Editable per bot in `dexbot bot` → `7) AMA-Slope` (`persist`, `0`–`10`); the bots.json entry beats the global value in the live adapter and in the TV replay |
@@ -832,8 +833,6 @@ Main override knobs live in `profiles/market_adapter_settings.json`:
 | `amaSlope.maxSlopePct` | Average AMA slope saturation |
 | `amaSlopeDeltaThresholdPercent` | Average AMA slope delta threshold for slope-based resets |
 | `minOutputThreshold` | Minimum trend output before directional shift applies |
-| `maxSlopeOffset` | Cap for asymmetric trend offset |
-| `maxVolatilityOffset` | Cap for symmetric ATR penalty |
 | `clipPercentile` | Outlier filter for AMA/Kalman velocity (clips top N% of values) |
 | `absoluteThreshold` | Dead band before regime filtering |
 | `atrPeriod` | ATR lookback |

@@ -35,6 +35,19 @@ function normalizeVolatilityThreshold(value: unknown, defaultValue = MARKET_ADAP
     return normalizeNonNegative(value, defaultValue);
 }
 
+function normalizeBounded(value: unknown, defaultValue: number, min: number, max: number) {
+    if (value == null || value === '') return defaultValue;
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return defaultValue;
+    return Math.max(min, Math.min(max, numeric));
+}
+
+function deriveBondedClamp(gain: number, base: unknown, max: unknown, fallbackBase: number, fallbackMax: number) {
+    const b = Number.isFinite(base as number) && (base as number) >= 0 ? (base as number) : fallbackBase;
+    const m = Number.isFinite(max as number) && (max as number) >= 0 ? (max as number) : fallbackMax;
+    return Math.max(0, Math.min(m, b * gain));
+}
+
 /**
  * AMA-slope EMA alpha. 1 = off; finite positive values are clamped to
  * [2/97, 1] (2/97 = 96-bar variance-equivalent). Null, empty, non-finite
@@ -57,13 +70,7 @@ function normalizeAmaSlopeEmaAlpha(value: unknown, defaultValue = MARKET_ADAPTER
  * empty and non-finite values fall back to the centralized default.
  */
 function normalizeDynamicWeightGain(value: unknown, defaultValue = MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN) {
-    if (value == null || value === '') return defaultValue;
-    const numeric = Number(value);
-    if (!Number.isFinite(numeric)) return defaultValue;
-    return Math.max(
-        MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MIN,
-        Math.min(MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MAX, numeric)
-    );
+    return normalizeBounded(value, defaultValue, MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MIN, MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MAX);
 }
 
 /**
@@ -76,10 +83,13 @@ function deriveDynamicWeightOffsetClamp(
     base = MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP,
     max = MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX,
 ) {
-    const g = normalizeDynamicWeightGain(gain);
-    const b = Number.isFinite(base) && base >= 0 ? base : MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP;
-    const m = Number.isFinite(max) && max >= 0 ? max : MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX;
-    return Math.max(0, Math.min(m, b * g));
+    return deriveBondedClamp(
+        normalizeDynamicWeightGain(gain),
+        base,
+        max,
+        MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP,
+        MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX,
+    );
 }
 
 /**
@@ -87,13 +97,7 @@ function deriveDynamicWeightOffsetClamp(
  * asymmetric gain: 0 disables volatility shift, 1 = base cap (0.5), 2 = max (1.0).
  */
 function normalizeDynamicWeightSymGain(value: unknown, defaultValue = MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN) {
-    if (value == null || value === '') return defaultValue;
-    const numeric = Number(value);
-    if (!Number.isFinite(numeric)) return defaultValue;
-    return Math.max(
-        MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN_MIN,
-        Math.min(MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN_MAX, numeric)
-    );
+    return normalizeBounded(value, defaultValue, MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN_MIN, MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN_MAX);
 }
 
 /**
@@ -105,10 +109,13 @@ function deriveDynamicWeightSymOffsetClamp(
     base = MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP,
     max = MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX,
 ) {
-    const g = normalizeDynamicWeightSymGain(gain);
-    const b = Number.isFinite(base) && base >= 0 ? base : MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP;
-    const m = Number.isFinite(max) && max >= 0 ? max : MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX;
-    return Math.max(0, Math.min(m, b * g));
+    return deriveBondedClamp(
+        normalizeDynamicWeightSymGain(gain),
+        base,
+        max,
+        MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP,
+        MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX,
+    );
 }
 
 export { normalizeAtrPeriod, normalizeMaxVolatilityOffset, normalizeVolatilityThreshold, normalizeAmaSlopeEmaAlpha, normalizeDynamicWeightGain, deriveDynamicWeightOffsetClamp, normalizeDynamicWeightSymGain, deriveDynamicWeightSymOffsetClamp }

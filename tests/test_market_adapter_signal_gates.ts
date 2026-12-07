@@ -441,14 +441,18 @@ function testDynamicWeightChartShowsOutputClampGuide() {
         gain: 0.8,
     }, 'Dynamic Weight Test');
 
-    assert.match(html, /const OUTPUT_CLAMP = data\.outputClamp \?\? 0\.5;/,
-        'bottom output panel should resolve the clamp from payload data or the runtime default');
-    assert.match(html, /makeClampPairHooks\('ow', OUTPUT_CLAMP\)/,
-        'bottom output panel should draw both clamp guide lines');
-    assert.match(html, /makeClampLineHook\(scaleKey, -clampValue, 'clamp -' \+ clampValue\.toFixed\(2\)\)/,
+    assert.match(html, /const OUTPUT_CLAMP_BASE = data\.outputClampBase \?\? [\d.]+;/,
+        'bottom output panel should resolve the bonded clamp base from payload data or the runtime default');
+    assert.match(html, /const OUTPUT_CLAMP_MAX_CAP = data\.outputClampMax \?\? [\d.]+;/,
+        'bottom output panel should resolve the bonded clamp max from payload data or the runtime default');
+    assert.match(html, /const outputClampForGain = \(g\) => Math\.max\(0, Math\.min\(OUTPUT_CLAMP_MAX_CAP, OUTPUT_CLAMP_BASE \* g\)\);/,
+        'bottom output panel should derive the clamp from gain (bonded cap)');
+    assert.match(html, /makeClampPairHooks\('ow', \(\) => outputClampForGain\(currentGain\)\)/,
+        'bottom output panel should draw both clamp guide lines from the gain-bonded clamp');
+    assert.match(html, /typeof clampValueOrGetter === 'function'\s*\?\s*\(\) => -clampValueOrGetter\(\)\s*:\s*-clampValueOrGetter/,
         'bottom output panel should include the mirrored negative clamp guide');
-    assert.match(html, /const OUTPUT_CLAMP = data\.outputClamp \?\? 0\.5;[\s\S]*function recalcInputs\(\)/,
-        'output clamp constant should be declared before recalcInputs uses it');
+    assert.match(html, /const outputClampForGain = \(g\) =>[\s\S]*function recalcInputs\(\)/,
+        'output clamp helper should be declared before recalcInputs uses it');
 }
 
 // Source-level assertions must read the TypeScript sources, not the compiled

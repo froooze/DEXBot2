@@ -25,7 +25,6 @@ import { roundTo } from '../modules/order/utils/math.js';
 import { usesAmaGridPrice } from '../modules/dexbot_maintenance_runtime.js';
 import {
     normalizeAtrPeriod,
-    normalizeMaxVolatilityOffset,
     normalizeVolatilityThreshold,
     normalizeAmaSlopeEmaAlpha,
     normalizeDynamicWeightGain,
@@ -322,7 +321,6 @@ function applyMarketAdapterOverrides(target: AdapterTargetCfg, overrides: Adapte
         'sourceRetries',
         'retryDelayMs',
         'kibanaRequestTimeoutMs',
-        'maxSlopeOffset',
         'staleTailThreshold',
         'absoluteThreshold',
         'minOutputThreshold',
@@ -342,9 +340,8 @@ function applyMarketAdapterOverrides(target: AdapterTargetCfg, overrides: Adapte
         'signalConfirmBars',
         'dispScaleMinPct',
     ]);
-    if (overrides.maxVolatilityOffset != null) {
-        target.maxVolatilityOffset = normalizeMaxVolatilityOffset(overrides.maxVolatilityOffset);
-    }
+    // Accept asymGain as a legacy/alias for gain (bot-level path already does).
+    if (overrides.gain == null && overrides.asymGain != null) target.gain = overrides.asymGain;
     // Per-field merge for asymmetricBounds so a bot-level override (e.g. only
     // minScaleSlots) does not wipe a market-level maxAsymmetryFactor. Mirrors how
     // amaSlope/kalmanSlope are merged across the globals/pair/bot layers.
@@ -953,19 +950,12 @@ function applyBotEntrySignalOverrides(merged: AdapterTargetCfg, bot: Record<stri
     // Per-bot dynamic-weight gains (scale). Bond offset caps to gain:
     // gain=1 -> cap 0.5, gain=2 -> cap 1.0, gain=0 -> disabled.
     const dw = bot?.dynamicWeight;
-    if (dw && typeof dw === 'object') {
-        const dwObj = dw as Record<string, unknown>;
-        const asym = dwObj.asymGain ?? dwObj.gain;
-        if (asym != null && asym !== '') merged.gain = normalizeDynamicWeightGain(asym);
-        if (dwObj.symGain != null && dwObj.symGain !== '') merged.symGain = normalizeDynamicWeightSymGain(dwObj.symGain);
-    } else {
-        if ((bot as Record<string, unknown>).gain != null && (bot as Record<string, unknown>).gain !== '') {
-            merged.gain = normalizeDynamicWeightGain((bot as Record<string, unknown>).gain);
-        }
-        if ((bot as Record<string, unknown>).symGain != null && (bot as Record<string, unknown>).symGain !== '') {
-            merged.symGain = normalizeDynamicWeightSymGain((bot as Record<string, unknown>).symGain);
-        }
-    }
+    const dwObj = (dw && typeof dw === 'object') ? (dw as Record<string, unknown>) : null;
+    const botObj = bot as unknown as Record<string, unknown>;
+    const asym = dwObj?.asymGain ?? dwObj?.gain ?? botObj.asymGain ?? botObj.gain;
+    const sym = dwObj?.symGain ?? botObj.symGain;
+    if (asym != null && asym !== '') merged.gain = normalizeDynamicWeightGain(asym);
+    if (sym != null && sym !== '') merged.symGain = normalizeDynamicWeightSymGain(sym);
 }
 
 function applyRuntimeDefaultsFromGeneralSettings(cfg: AdapterTargetCfg, provided: { deltaThresholdPercent?: boolean } = {}, settingsOverride?: Record<string, unknown>) {

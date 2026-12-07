@@ -99,6 +99,7 @@ import { PATHS } from './paths.js';
 import { SETTINGS_FILE, readGeneralSettings, writeGeneralSettings } from './general_settings.js';
 import { parseJsonWithComments } from './order/utils/system.js';
 import { assertNoDuplicateBotKeys, loadSettingsFile, normalizeBotEntry } from './bot_settings.js';
+import { normalizeDynamicWeightGain, normalizeDynamicWeightSymGain } from '../market_adapter/core/config_normalizers.js';
 import type { BotEntry, BotSettingsFile } from './bot_settings.js';
 import type { UnknownRecord } from './types.js';
 import { getWhitelistFlags, hasWhitelistEntry, setWhitelistFlags, renameWhitelistEntry, removeWhitelistEntry, whitelistFile, AMA_ONLY_WHITELIST_FLAGS } from './market_adapter_whitelist.js';
@@ -1422,7 +1423,7 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
                  const val = dim ? COLORS.gray : COLORS.orange;
                  const r = dim ? '' : COLORS.reset;
                  // (no boolean repeated here — see 6) Adapter)
-                 console.log(`${sec}7) AMA-Slope:${r} ${val}lb:${r} ${data.amaSlope?.lookbackBars ?? globalAma.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS}, ${val}ema:${r} ${data.amaSlope?.emaAlpha ?? globalAma.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA}, ${val}persist:${r} ${data.amaSlope?.persistBars ?? globalAma.AMA_SLOPE_PERSIST_BARS}, ${val}maxS%:${r} ${data.amaSlope?.maxSlopePct ?? globalAma.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT}, ${val}maxAsym:${r} ${data.asymmetricBounds?.maxAsymmetryFactor ?? globalAma.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR}`);
+                 console.log(`${sec}7) AMA-Slope:${r} ${val}lb:${r} ${data.amaSlope?.lookbackBars ?? globalAma.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS}, ${val}ema:${r} ${data.amaSlope?.emaAlpha ?? globalAma.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA}, ${val}persist:${r} ${data.amaSlope?.persistBars ?? globalAma.AMA_SLOPE_PERSIST_BARS} | ${val}maxS%:${r} ${data.amaSlope?.maxSlopePct ?? globalAma.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT}, ${val}maxAsym:${r} ${data.asymmetricBounds?.maxAsymmetryFactor ?? globalAma.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR}`);
              }
              {
                  // Dynamic-weight gains scale output and bonded caps (gain=1 -> cap 0.5,
@@ -1431,15 +1432,12 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
                  const sec = dim ? COLORS.gray : COLORS.yellowBold;
                  const val = dim ? COLORS.gray : COLORS.orange;
                  const r = dim ? '' : COLORS.reset;
-                 const dw = (data as any).dynamicWeight || {};
-                 const asymRaw = Number(dw.asymGain ?? dw.gain ?? (data as any).gain ?? globalAma.DYNAMIC_WEIGHT_GAIN);
-                 const asymGain = Number.isFinite(asymRaw)
-                     ? Math.max(MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MIN, Math.min(MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MAX, asymRaw))
-                     : MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN;
-                 const symRaw = Number(dw.symGain ?? (data as any).symGain ?? globalAma.DYNAMIC_WEIGHT_SYM_GAIN);
-                 const symGain = Number.isFinite(symRaw)
-                     ? Math.max(MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN_MIN, Math.min(MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN_MAX, symRaw))
-                     : MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN;
+                 const dataRec = data as unknown as Record<string, unknown>;
+                 const dw = (data.dynamicWeight && typeof data.dynamicWeight === 'object')
+                     ? (data.dynamicWeight as Record<string, unknown>)
+                     : {};
+                 const asymGain = normalizeDynamicWeightGain(dw.asymGain ?? dw.gain ?? dataRec.gain ?? globalAma.DYNAMIC_WEIGHT_GAIN, globalAma.DYNAMIC_WEIGHT_GAIN);
+                 const symGain = normalizeDynamicWeightSymGain(dw.symGain ?? dataRec.symGain ?? globalAma.DYNAMIC_WEIGHT_SYM_GAIN, globalAma.DYNAMIC_WEIGHT_SYM_GAIN);
                  console.log(`${sec}8) Dynamic:${r}   ${val}asymGain:${r} ${asymGain}, ${val}symGain:${r} ${symGain}`);
              }
              console.log('--------------------------------------------------');
@@ -1643,27 +1641,29 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
                 break;
             }
             case '8': {
-                // Per-bot dynamic-weight gains. Bonded to caps:
-                // gain=1 -> cap 0.5, gain=2 -> cap 1.0, gain=0 -> disabled.
-                const dw = (data as any).dynamicWeight || {};
-                const currentAsym = Number(dw.asymGain ?? dw.gain ?? (data as any).gain ?? globalAma.DYNAMIC_WEIGHT_GAIN);
+                // Per-bot dynamic-weight gains. Bonded to caps derived from global MARKET_ADAPTER settings.
+                const dataRec = data as unknown as Record<string, unknown>;
+                const dw = (data.dynamicWeight && typeof data.dynamicWeight === 'object')
+                    ? (data.dynamicWeight as Record<string, unknown>)
+                    : {};
+                const currentAsym = normalizeDynamicWeightGain(dw.asymGain ?? dw.gain ?? dataRec.gain ?? globalAma.DYNAMIC_WEIGHT_GAIN, globalAma.DYNAMIC_WEIGHT_GAIN);
                 const asymGain = await askNumberWithBounds(
-                    'Asymmetric gain/scale (0 disables, 1=cap 0.50, 2=cap 1.00)',
-                    Number.isFinite(currentAsym) ? currentAsym : MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN,
-                    MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MIN,
-                    MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN_MAX
+                    `Asymmetric gain/scale (0 disables, 1=cap ${Number(globalAma.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP).toFixed(2)}, 2=cap ${Number(globalAma.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX).toFixed(2)})`,
+                    currentAsym,
+                    globalAma.DYNAMIC_WEIGHT_GAIN_MIN,
+                    globalAma.DYNAMIC_WEIGHT_GAIN_MAX
                 );
                 if (asymGain === '\x1b') break;
-                const currentSym = Number(dw.symGain ?? (data as any).symGain ?? globalAma.DYNAMIC_WEIGHT_SYM_GAIN);
+                const currentSym = normalizeDynamicWeightSymGain(dw.symGain ?? dataRec.symGain ?? globalAma.DYNAMIC_WEIGHT_SYM_GAIN, globalAma.DYNAMIC_WEIGHT_SYM_GAIN);
                 const symGain = await askNumberWithBounds(
-                    'Symmetric/volatility gain/scale (0 disables, 1=cap 0.50, 2=cap 1.00)',
-                    Number.isFinite(currentSym) ? currentSym : MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN,
-                    MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN_MIN,
-                    MARKET_ADAPTER.DYNAMIC_WEIGHT_SYM_GAIN_MAX
+                    `Symmetric/volatility gain/scale (0 disables, 1=cap ${Number(globalAma.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP).toFixed(2)}, 2=cap ${Number(globalAma.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX).toFixed(2)})`,
+                    currentSym,
+                    globalAma.DYNAMIC_WEIGHT_SYM_GAIN_MIN,
+                    globalAma.DYNAMIC_WEIGHT_SYM_GAIN_MAX
                 );
                 if (symGain === '\x1b') break;
                 if (typeof asymGain !== 'number' || typeof symGain !== 'number') break;
-                (data as any).dynamicWeight = { ...(dw || {}), gain: asymGain, asymGain, symGain };
+                data.dynamicWeight = { ...(dw || {}), gain: asymGain, asymGain, symGain };
                 showMenu = true;
                 break;
             }
@@ -1773,13 +1773,12 @@ async function promptGeneralSettings() {
           console.log(`${COLORS.yellowBold}5) Updater:${COLORS.reset}      [${updaterStatus}] ${COLORS.orange}Branch:${COLORS.reset} ${settings.UPDATER.BRANCH}, ${COLORS.orange}Interval:${COLORS.reset} ${currentSched.days}d, ${COLORS.orange}Time:${COLORS.reset} ${currentSched.time}`);
           const noticeStatus = settings.UPDATER.NOTICE_ENABLED !== false ? `${COLORS.green}ON${COLORS.reset}` : `${COLORS.red}OFF${COLORS.reset}`;
           console.log(`   ${COLORS.orange}New-version notice:${COLORS.reset} [${noticeStatus}] ${COLORS.gray}(startup hint only, never auto-updates)${COLORS.reset}`);
-          console.log(`${COLORS.yellowBold}7) AMA-Slope:${COLORS.reset}  ${COLORS.orange}lb:${COLORS.reset} ${settings.MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS} (${MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN}-${MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX}), ${COLORS.orange}ema:${COLORS.reset} ${settings.MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA} (${MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN.toFixed(3)}-1), ${COLORS.orange}maxS%:${COLORS.reset} ${settings.MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT} (>= ${MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN}), ${COLORS.orange}maxAsym:${COLORS.reset} ${settings.MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR}`);
           console.log('--------------------------------------------------');
           console.log(`${COLORS.greenBold}S) Save & Exit${COLORS.reset}`);
           console.log(`${COLORS.white}C) Cancel (Discard changes)${COLORS.reset}`);
 
          const choice = (await readInput('Select section to edit or action: ', {
-              validate: (input: string) => ['1', '2', '3', '4', '5', '7', 's', 'c'].includes(input)
+              validate: (input: string) => ['1', '2', '3', '4', '5', 's', 'c'].includes(input)
          })).trim().toLowerCase();
 
         if (choice === '\x1b') {

@@ -7,9 +7,9 @@
  * Computes the symmetric volatility shift used by the market adapter.
  *
  * Signal path:
- *   ATR(period, default 14) -> weightVariance = atr / amaPrice
- *   rawSymmetricDelta = -pow(weightVariance, volatilityExponent) * volatilityScaleX
- *   clampedRawDelta = clamp(rawSymmetricDelta, -DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP, 0)
+ *   ATR(period) -> weightVariance = atr / amaPrice
+ *   rawSymmetricDelta = -pow(weightVariance, volatilityExponent) * volatilityScaleX * symGain
+ *   clampedRawDelta = clamp(rawSymmetricDelta, -clamp, 0)   (clamp bonded to symGain in live service)
  *   symmetricDelta = |clampedRawDelta| < volatilityThreshold ? 0 : clampedRawDelta
  *
  * The live adapter adds this penalty to both sides after the trend term is built.
