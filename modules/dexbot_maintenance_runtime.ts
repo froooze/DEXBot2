@@ -15,7 +15,15 @@ import { resolveTradedSide } from './order/fill_ledger.js';
 import { path } from './path_api.js';
 import * as chainOrders from './chain_orders.js';
 import * as grid from './order/grid.js';
-import { ORDER_STATES, ORDER_TYPES, TIMING, BTS_PRECISION, NATIVE_CLIENT } from './constants.js';
+import {
+    BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES,
+    ORDER_STATES,
+    ORDER_TYPES,
+    TIMING,
+    BTS_PRECISION,
+    NATIVE_CLIENT,
+    normalizeNonNegativeFiniteNumber,
+} from './constants.js';
 import { BOT_LIVE_CONFIG_KEYS } from './runtime_settings.js';
 import { migrateLegacyOrderKeys } from './bot_defaults.js';
 import { acquireIfNotHeld } from './order/async_lock.js';
@@ -30,7 +38,6 @@ import * as fundRegistry from './fund_registry.js';
 import * as bitsharesModule from './bitshares_client.js';
 const { BitShares } = bitsharesModule;
 import { BroadcastUncertainError } from './dexbot_credential_client.js';
-import { BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES } from './dexbot_cow_runtime.js';
 import * as configModule from './config.js';
 const { Config } = configModule;
 import { getErrorField, getErrorMessage } from './utils/errors.js';
@@ -4533,7 +4540,12 @@ function getMetrics(bot: BotLike) {
         ? bot.manager._lastUnmatchedChainOrders
         : [];
     const bootstrapFundDrift = bot.manager?._bootstrapFundDrift;
-    const blockedCycles = Math.max(0, Number(bootstrapFundDrift?.blockedCycles) || 0);
+    const blockedCycles = normalizeNonNegativeFiniteNumber(bootstrapFundDrift?.blockedCycles);
+    const rawEscalatedAt = bootstrapFundDrift?.escalatedAt;
+    const escalatedAt = typeof rawEscalatedAt === 'number' && Number.isFinite(rawEscalatedAt)
+        ? rawEscalatedAt
+        : null;
+    const escalated = blockedCycles >= BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES && escalatedAt !== null;
     // Deliberate holds (reason suffixed `-deferred`) never block the pipeline,
     // but they DO lock funds until an operator clears them. Surface the split
     // so the permanent holds are visible in status/metrics instead of only in
@@ -4558,10 +4570,10 @@ function getMetrics(bot: BotLike) {
         bootstrapFundDrift: bootstrapFundDrift
             ? {
                 reason: bootstrapFundDrift.reason,
-                detectedAt: bootstrapFundDrift.detectedAt,
+                detectedAt: normalizeNonNegativeFiniteNumber(bootstrapFundDrift.detectedAt),
                 blockedCycles,
-                escalated: blockedCycles >= BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES,
-                escalatedAt: bootstrapFundDrift.escalatedAt ?? null,
+                escalated,
+                escalatedAt,
             }
             : null,
         recentFillsTracked: bot._recentlyProcessedFills.size,

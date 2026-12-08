@@ -239,6 +239,7 @@ const {
     ORDER_STATES,
     ORDER_TYPES,
     REBALANCE_STATES,
+    normalizeNonNegativeFiniteNumber,
 } = constantsModule;
 import { acquireIfNotHeld } from './order/async_lock.js';
 import * as FormatModule from './order/format.js';
@@ -406,7 +407,8 @@ const STALE_PLAN_REPLAN_LIMIT = 1;
 // unresolved, instead of reporting only the same per-check error forever.
 // The historical `_CYCLES` constant name is retained for API stability; the
 // counted unit is a CREATE-blocking check, not a proven COW cycle.
-export const BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES = 12;
+// Shared threshold: modules/constants.js `BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES`.
+export const BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES: number = constantsModule.BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES;
 
 // Maximum wall-clock time (ms) a COW batch waits for an in-flight broadcast to
 // settle before proceeding anyway. The in-flight batch clears the flag in its
@@ -4099,7 +4101,7 @@ async function runPreBroadcastGuards(bot: BotLike, cowResult: CowResult): Promis
     const bootstrapFundDrift = bot.manager?._bootstrapFundDrift;
     if (hasCreateActions && bootstrapFundDrift) {
         const createCount = actions.filter((a) => a.type === COW_ACTIONS.CREATE).length;
-        const blockedCycles = Math.max(0, Number(bootstrapFundDrift.blockedCycles) || 0) + 1;
+        const blockedCycles = normalizeNonNegativeFiniteNumber(bootstrapFundDrift.blockedCycles) + 1;
         bootstrapFundDrift.blockedCycles = blockedCycles;
         const escalationReached = blockedCycles >= BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES;
         if (blockedCycles === BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES) {

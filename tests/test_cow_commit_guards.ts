@@ -1777,6 +1777,15 @@ async function testBootstrapFundDriftEscalation() {
         assert.ok(Number.isFinite(driftMetrics.escalatedAt));
         assert.strictEqual(driftMetrics.escalatedAt, (manager as any)._bootstrapFundDrift.escalatedAt);
 
+        // Keep `escalated` internally consistent if rehydrated state has a
+        // count without the matching event timestamp (or vice versa).
+        (manager as any)._bootstrapFundDrift.blockedCycles = BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES;
+        (manager as any)._bootstrapFundDrift.escalatedAt = null;
+        const inconsistentMetrics = (bot as any).getMetrics().bootstrapFundDrift;
+        assert.strictEqual(inconsistentMetrics.blockedCycles, BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES);
+        assert.strictEqual(inconsistentMetrics.escalated, false);
+        assert.strictEqual(inconsistentMetrics.escalatedAt, null);
+
         (manager as any)._bootstrapFundDrift = null;
         assert.strictEqual((bot as any).getMetrics().bootstrapFundDrift, null);
     } finally {

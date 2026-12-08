@@ -639,7 +639,7 @@ export interface BootstrapFundDriftMetrics {
     detectedAt: number;
     /** Observed CREATE-blocking checks, not necessarily COW cycles. */
     blockedCycles: number;
-    /** True once `blockedCycles` reaches the escalation threshold; still fail-closed. */
+    /** True once `blockedCycles` reaches the threshold and `escalatedAt` records escalation; still fail-closed. */
     escalated: boolean;
     /** Timestamp when escalation was reached, or null beforehand. */
     escalatedAt: number | null;

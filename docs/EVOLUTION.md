@@ -182,12 +182,12 @@ Compact, era-level view; commit counts are `git rev-list --count <tag>..<tag>` o
 | v1.7.2 → v1.7.3 | 10 | Plan-region serialization (`plan → broadcast → commit`), per-account single-controller lock & cross-runtime start guards, market-bounded last-fill pivot + stale pivot expiry, refused-fill same-level refill guard & policy-aware audit mirror, in-place missing UPDATE target repair, settled-pipeline structural resync gate, snapshot reload absence-grace preservation, clamped PARTIAL-growth update skip |
 | v1.7.3 → v1.7.4 | 20 | Live-log audit closures: fill-eligible boundary crawl & re-anchor, refused-sweep level blocking, recovery/cancel verification, in-place size-drift repair, fail-closed liveness & gate ownership, quiet B2/reconcile visibility, dead-code purge, test-speedup |
 | v1.7.4 → v1.8.0 | 29 | Shared-account operation (in-process instance-lock sharing, duplicate account/pair guard, end-to-end fund accounting, clean-slate operator resets, 3% size gate against update churn), fill-market verification subsequently reversed into fill-authoritative counters (one chain-keyed counter debt per full fill, gap+1 per-cycle cap, confirmation-gated settlement, inert verification surface removed), whole-side ladder resizing including commit-visible virtual rungs, interactive fill-to-counter walkthrough, centralized AMA-slope EMA with TradingView/backtest parity and config-level smoothing knobs, cross-pool synthetic chart candles plus a CEX/DEX cross overlay, and a ratcheted `any` budget; follow-up hardening under the same release: fill-handoff chain identity and execution economics, in-flight counter-debt protection, retired pivot-mid knob cleanup, one AMA-slope bound set with a 0.05 floor, explicit clean-slate opt-out and persist-scoped rollback, strict allocation parsing, duplicate account+pair guard on PM2 and per-bot workers, shared auto-source pool-cross fallback, and no empty-delta divergence livelock |
-| v1.8.0 → v1.8.1 | 23 | TradingView AMA-Slope controls/preview fixes and live-refresh serve mode (`dexbot tv --serve`), `dexbot vol` volatility research command, bot-rename persisted-state migration, AMA-slope config retune (LB/EMA/K defaults and bounds, Huber LB=1, 96h EMA max), dynamic-weight gain/symGain bonding with volatility-slider/range fixes, and ATR smoothing switched to EMA of raw TR (plus release version bump). |
+| v1.8.0 → v1.8.1 | 28 | TradingView AMA-Slope controls/preview fixes and live-refresh serve mode (`dexbot tv --serve`), `dexbot vol` volatility research command, bot-rename persisted-state migration, AMA-slope config retune (LB/EMA/K defaults and bounds, Huber LB=1, 96h EMA max), dynamic-weight gain/symGain bonding with volatility-slider/range fixes, and ATR smoothing switched to EMA of raw TR (plus release version bump); post-release hardening: proven-empty fill-drain settlement, strict verified-empty/order-read checks, bootstrap-drift metrics, shared escalation thresholds. |
 
 ---
 
 **Report Originally Generated**: February 19, 2026
-**Last Updated**: December 7, 2026
-**Total Commits**: 2,605
-**Date Range**: December 2, 2025 – December 7, 2026
+**Last Updated**: December 8, 2026
+**Total Commits**: 2,610
+**Date Range**: December 2, 2025 – December 8, 2026
 **Repository**: DEXBot2 (BitShares DEX Trading Bot)

@@ -140,6 +140,13 @@ interface ChainOrdersModuleLike {
     readOpenOrders(accountId?: string | null, ...args: unknown[]): Promise<unknown>;
 }
 
+interface OpenOrdersWithMetaSafeResult {
+    orders: ChainOrder[];
+    truncated: boolean;
+    /** Present when no meta reader can prove completeness/truncation; true for legacy reads. */
+    unknown?: boolean;
+}
+
 /** Parameters accepted by buildUpdateOrderOp / updateOrder. */
 interface UpdateOrderParams {
     amountToSell?: number | null;
@@ -593,9 +600,9 @@ async function readOpenOrders(accountId: string | null = null, timeoutMs: number
  * @param {string|null} accountId - Account ID to query (uses preferred if null)
  * @param {number} [timeoutMs] - Connection timeout in milliseconds
  * @param {boolean} [suppress_log] - Whether to suppress the log
- * @returns {Promise<{orders: Array, truncated: boolean}>} Raw order objects plus truncation flag
+ * @returns {Promise<{orders: Array, truncated: boolean, unknown?: boolean}>} Raw order objects plus truncation flag; `unknown` marks legacy reads that cannot prove completeness
  */
-async function readOpenOrdersWithMetaSafe(chainOrdersModule: ChainOrdersModuleLike, accountId: string | null = null, timeoutMs: number = TIMING.CONNECTION_TIMEOUT_MS, suppress_log: boolean = true) {
+async function readOpenOrdersWithMetaSafe(chainOrdersModule: ChainOrdersModuleLike, accountId: string | null = null, timeoutMs: number = TIMING.CONNECTION_TIMEOUT_MS, suppress_log: boolean = true): Promise<OpenOrdersWithMetaSafeResult> {
     if (chainOrdersModule && typeof chainOrdersModule.readOpenOrdersWithMeta === 'function') {
         return await chainOrdersModule.readOpenOrdersWithMeta(accountId, timeoutMs, suppress_log);
     }
@@ -606,6 +613,10 @@ async function readOpenOrdersWithMetaSafe(chainOrdersModule: ChainOrdersModuleLi
     return {
         orders: legacyOrders as ChainOrder[],
         truncated: !Array.isArray(legacyOrders) || legacyOrders.length === 0,
+        // There is no meta reader proving truncation/completeness. Keep this
+        // separate from `truncated` so legacy empty reads are UNKNOWN, not a
+        // claim that a non-truncated read was verified or that EMPTY applies.
+        unknown: true,
     };
 }
 
@@ -645,7 +656,17 @@ async function readOpenOrdersGuarded(chainOrdersModule: ChainOrdersModuleLike, a
     onDeferred?: (kind: 'TRUNCATED' | 'EMPTY') => void;
 } = {}) {
     const { log, label = 'SYNC', detail, deferEmpty = false, timeoutMs, skipMessage, onDeferred } = options;
-    const read = await readOpenOrdersWithMetaSafe(chainOrdersModule, accountId, timeoutMs);
+    let read: Awaited<ReturnType<typeof readOpenOrdersWithMetaSafe>> | null = null;
+    let readFailure: string | null = null;
+    try {
+        read = await readOpenOrdersWithMetaSafe(chainOrdersModule, accountId, timeoutMs);
+    } catch (err) {
+        // Guarded reads never turn a read error or malformed payload into an
+        // empty snapshot. Convert acquisition/payload failures to deferred
+        // TRUNCATED; caller-supplied callbacks below are intentionally outside
+        // this catch.
+        readFailure = getErrorMessage(err);
+    }
     const truncatedFlag = read?.truncated;
     const orders = read?.orders;
     const ordersArray = Array.isArray(orders) ? orders : null;
@@ -653,6 +674,7 @@ async function readOpenOrdersGuarded(chainOrdersModule: ChainOrdersModuleLike, a
     const invalidPayload = !ordersArray || !validTruncatedFlag;
     const truncated = truncatedFlag === true;
     const explicitlyUntruncated = truncatedFlag === false;
+    const readUnknown = read?.unknown === true;
     const hasMetaReader = typeof chainOrdersModule?.readOpenOrdersWithMeta === 'function';
 
     if (!invalidPayload && !truncated && ordersArray) {
@@ -667,6 +689,7 @@ async function readOpenOrdersGuarded(chainOrdersModule: ChainOrdersModuleLike, a
     const kind: 'TRUNCATED' | 'EMPTY' = explicitlyUntruncated
         && ordersArray?.length === 0
         && hasMetaReader
+        && !readUnknown
         ? 'EMPTY'
         : 'TRUNCATED';
     if (typeof onDeferred === 'function') onDeferred(kind);
@@ -674,7 +697,7 @@ async function readOpenOrdersGuarded(chainOrdersModule: ChainOrdersModuleLike, a
     if (typeof log === 'function') {
         const defaultMessage = kind === 'EMPTY'
             ? `[${label}] Open-order read EMPTY${detail ? ` (${detail})` : ''} - complete, untruncated empty snapshot; deferring for caller policy`
-            : `[${label}] Open-order read TRUNCATED${detail ? ` (${detail})` : ''} - ambiguous snapshot (fresh orders omitted by the get_full_accounts window, invalid payload, or the node is lagging); deferring`;
+            : `[${label}] Open-order read TRUNCATED${detail ? ` (${detail})` : ''} - ambiguous snapshot (fresh orders omitted by the get_full_accounts window, invalid payload, read error, or the node is lagging)${readFailure ? `: ${readFailure}` : ''}; deferring`;
         const message = typeof skipMessage === 'function'
             ? skipMessage(kind)
             : (skipMessage || defaultMessage);
@@ -727,6 +750,10 @@ async function readOpenOrdersWithMeta(accountId: string | null = null, timeoutMs
         if (!Array.isArray(orders)) {
             throw new Error('BitShares get_full_accounts returned malformed limit_orders; expected an array');
         }
+        // BitShares Core serializes `more_data` as `more_data_available` and
+        // emits `limit_orders` as an explicit boolean (including false when no
+        // order window was omitted). Missing/null/malformed values are rejected
+        // instead of being interpreted as proof that the read was untruncated.
         const truncatedFlag = (accountObj as { more_data_available?: { limit_orders?: unknown } }).more_data_available?.limit_orders;
         if (truncatedFlag !== true && truncatedFlag !== false) {
             throw new Error('BitShares get_full_accounts returned malformed more_data_available.limit_orders; expected a boolean');

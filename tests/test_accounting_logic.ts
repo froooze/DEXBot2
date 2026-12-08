@@ -696,9 +696,28 @@ async function runRecoveryReadTests() {
         assert.strictEqual(result.isValid, false, 'Skipped recovery must report an invalid/deferred validation result');
     }
 
-    console.log(' - [recovery-reads] Testing malformed limit_orders is rejected, not coerced to empty...');
+    console.log(' - [recovery-reads] Testing malformed payloads are rejected, not coerced to empty...');
     {
         const { readOpenOrdersWithMeta } = require('../modules/chain_orders');
+
+        const malformedFullAccountsResponses = [
+            null,
+            [],
+            [null],
+            [[]],
+            [['1.2.345']],
+            [['1.2.345', null]],
+            [['1.2.345', []]],
+            [['1.2.345', 'malformed']],
+        ];
+        for (const malformedResponse of malformedFullAccountsResponses) {
+            fullAccountsResponse = malformedResponse;
+            await assert.rejects(
+                () => readOpenOrdersWithMeta('1.2.345'),
+                /malformed account payload|malformed accountData/
+            );
+        }
+
         const malformedLimitOrders = [null, undefined, {}, 'orders', 1, false];
         for (const limit_orders of malformedLimitOrders) {
             fullAccountsResponse = [['1.2.345', { limit_orders, more_data_available: { limit_orders: false } }]];

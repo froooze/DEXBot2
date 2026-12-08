@@ -171,6 +171,21 @@ const REBALANCE_STATES = Object.freeze({
     BROADCASTING: 'BROADCASTING'
 });
 
+// Persistent bootstrap fund drift remains CREATE-blocked; this many observed
+// CREATE-blocking checks triggers escalation observability only.
+export const BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES = 12;
+
+/** Normalize runtime counters without allowing negative, NaN, or infinite values. */
+export function normalizeNonNegativeFiniteNumber(value: unknown): number {
+    let numericValue: number;
+    try {
+        numericValue = Number(value);
+    } catch {
+        return 0;
+    }
+    return Number.isFinite(numericValue) ? Math.max(0, numericValue) : 0;
+}
+
 // Canonical action labels used by grid reconciliation and batch broadcasting.
 const COW_ACTIONS = Object.freeze({
     CREATE: 'create',
