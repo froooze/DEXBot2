@@ -605,10 +605,12 @@ async function readOpenOrdersWithMetaSafe(chainOrdersModule: ChainOrdersModuleLi
 /**
  * Read open orders for a sync/reconcile decision, deferring (returning null)
  * when the snapshot cannot drive absence/sync decisions:
- * - truncated: the get_full_accounts window omitted the freshest orders —
- *   syncing would virtualize live ACTIVE slots via pass-1 phantom cleanup;
- * - empty (only when deferEmpty is set): indistinguishable from a lagging
- *   node that missed a just-broadcast transaction.
+ * - truncated/unknown: the get_full_accounts window omitted the freshest
+ *   orders, or the payload was invalid — syncing would virtualize live ACTIVE
+ *   slots via pass-1 phantom cleanup;
+ * - empty (only when deferEmpty is set): a complete, untruncated empty list.
+ *   This is an explicit empty snapshot, but a lagging node can also return a
+ *   complete-empty view; callers decide whether EMPTY is authoritative.
  * Callers treat null as "defer this cycle" (optionally falling back to a
  * local sync); the raw orders are returned otherwise.
  * @param {Object} chainOrdersModule - chainOrders module (or mock)
@@ -649,9 +651,12 @@ async function readOpenOrdersGuarded(chainOrdersModule: ChainOrdersModuleLike, a
     if (typeof onDeferred === 'function') onDeferred(kind);
 
     if (typeof log === 'function') {
+        const defaultMessage = kind === 'EMPTY'
+            ? `[${label}] Open-order read EMPTY${detail ? ` (${detail})` : ''} - complete, untruncated empty snapshot; deferring for caller policy`
+            : `[${label}] Open-order read TRUNCATED${detail ? ` (${detail})` : ''} - ambiguous snapshot (fresh orders omitted by the get_full_accounts window, invalid payload, or the node is lagging); deferring`;
         const message = typeof skipMessage === 'function'
             ? skipMessage(kind)
-            : (skipMessage || `[${label}] Open-order read ${kind}${detail ? ` (${detail})` : ''} - ambiguous snapshot (fresh orders omitted by the get_full_accounts window, or the node is lagging); deferring`);
+            : (skipMessage || defaultMessage);
         log(message, 'warn');
     }
     return null;

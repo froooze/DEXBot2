@@ -147,17 +147,30 @@ function testAtrDefaultsAndInvalidPeriodsStayAligned() {
         'calculateATR default period should match DYNAMIC_WEIGHT_ATR_PERIOD_DEFAULT'
     );
 
-    const invalidPeriods = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+    const invalidPeriods = [
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+        0,
+        -1,
+        '0',
+        '-5',
+        ' ',
+        '',
+        null,
+        false,
+        '24.4x',
+    ];
     for (const invalidPeriod of invalidPeriods) {
         assert.deepStrictEqual(
             computeATRSeries(candles, invalidPeriod),
             explicitDefaultSeries,
-            'non-finite periods should fall back to the tuned computeATRSeries default'
+            `invalid period ${String(invalidPeriod)} should fall back to the tuned computeATRSeries default`
         );
         assert.strictEqual(
             calculateATR(candles, invalidPeriod),
             explicitDefaultValue,
-            'non-finite periods should fall back to the tuned calculateATR default'
+            `invalid period ${String(invalidPeriod)} should fall back to the tuned calculateATR default`
         );
     }
 
@@ -171,6 +184,11 @@ function testAtrDefaultsAndInvalidPeriodsStayAligned() {
         computeATRSeries(candles, `${periodDefault}.4` as any),
         computeATRSeries(candles, periodDefault),
         'numeric-string periods should retain Math.round coercion'
+    );
+    assert.strictEqual(
+        calculateATR(candles, `${periodDefault}.4` as any),
+        explicitDefaultValue,
+        'numeric-string periods should retain Math.round coercion in calculateATR'
     );
 }
 

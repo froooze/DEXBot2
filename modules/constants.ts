@@ -1598,8 +1598,10 @@ let MARKET_ADAPTER = {
     DYNAMIC_WEIGHT_DW: 0.5,
 
     // DYNAMIC_WEIGHT_GAIN: Overall strength (scale) of the blended dynamic-weight signal.
-    // Also scales the asymmetric offset cap: effective cap = DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP * gain,
-    // clamped to [0, DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX]. gain=1 -> cap 0.5, gain=2 -> cap 1.0.
+    // Also scales the asymmetric offset cap: effective cap = base * gain, clamped to
+    // [0, DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX]. Base defaults to
+    // DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP and can be overridden by maxSlopeOffset
+    // (market_adapter_settings.json / bot overrides). With the default base, gain=1 -> 0.5 and gain=2 -> 1.0.
     // 0 disables the asymmetric dynamic-weight offset; symmetric volatility uses DYNAMIC_WEIGHT_SYM_GAIN.
     // nob: gain
     DYNAMIC_WEIGHT_GAIN: 1.0,
@@ -1614,7 +1616,9 @@ let MARKET_ADAPTER = {
 
     // DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP: Base maximum symmetric downward shift from volatility at symGain=1.
     // Effective cap is bonded to DYNAMIC_WEIGHT_SYM_GAIN (scale): base * symGain, capped at
-    // DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX. Overridable as a base via market_adapter_settings.json.
+    // DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX. Base defaults to this constant and can be overridden by
+    // maxVolatilityOffset (market_adapter_settings.json / bot overrides); with the default base,
+    // symGain=1 -> 0.5 and symGain=2 -> 1.0.
     // ⚠ Mirrored inline in market_adapter/core/strategies/volatility_shift.ts (browser-embedded
     //   copies stay import-free); update BOTH when changing this value.
     DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP: 0.5,

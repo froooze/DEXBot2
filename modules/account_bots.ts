@@ -1648,7 +1648,7 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
                     : {};
                 const currentAsym = normalizeDynamicWeightGain(dw.asymGain ?? dw.gain ?? dataRec.gain ?? globalAma.DYNAMIC_WEIGHT_GAIN, globalAma.DYNAMIC_WEIGHT_GAIN);
                 const asymGain = await askNumberWithBounds(
-                    `Asymmetric gain/scale (0 disables, 1=cap ${Number(globalAma.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP).toFixed(2)}, 2=cap ${Number(globalAma.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX).toFixed(2)})`,
+                    `Asymmetric gain/scale (0 disables, 1=default base cap ${Number(globalAma.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP).toFixed(2)}, max cap ${Number(globalAma.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX).toFixed(2)}; base may be overridden by maxSlopeOffset)`,
                     currentAsym,
                     globalAma.DYNAMIC_WEIGHT_GAIN_MIN,
                     globalAma.DYNAMIC_WEIGHT_GAIN_MAX
@@ -1656,7 +1656,7 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
                 if (asymGain === '\x1b') break;
                 const currentSym = normalizeDynamicWeightSymGain(dw.symGain ?? dataRec.symGain ?? globalAma.DYNAMIC_WEIGHT_SYM_GAIN, globalAma.DYNAMIC_WEIGHT_SYM_GAIN);
                 const symGain = await askNumberWithBounds(
-                    `Symmetric/volatility gain/scale (0 disables, 1=cap ${Number(globalAma.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP).toFixed(2)}, 2=cap ${Number(globalAma.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX).toFixed(2)})`,
+                    `Symmetric/volatility gain/scale (0 disables, 1=default base cap ${Number(globalAma.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP).toFixed(2)}, max cap ${Number(globalAma.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX).toFixed(2)}; base may be overridden by maxVolatilityOffset)`,
                     currentSym,
                     globalAma.DYNAMIC_WEIGHT_SYM_GAIN_MIN,
                     globalAma.DYNAMIC_WEIGHT_SYM_GAIN_MAX

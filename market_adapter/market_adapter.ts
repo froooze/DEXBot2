@@ -321,8 +321,6 @@ function applyMarketAdapterOverrides(target: AdapterTargetCfg, overrides: Adapte
         'sourceRetries',
         'retryDelayMs',
         'kibanaRequestTimeoutMs',
-        'maxSlopeOffset',
-        'maxVolatilityOffset',
         'staleTailThreshold',
         'absoluteThreshold',
         'minOutputThreshold',
@@ -342,6 +340,18 @@ function applyMarketAdapterOverrides(target: AdapterTargetCfg, overrides: Adapte
         'signalConfirmBars',
         'dispScaleMinPct',
     ]);
+
+    // Optional base clamps: accept only finite numbers >= 0 (explicit 0
+    // disables). Invalid/empty lower-priority values are ignored so a valid
+    // earlier layer survives; if no layer provides a valid value, read-time
+    // normalization falls back to the built-in default base.
+    for (const key of ['maxSlopeOffset', 'maxVolatilityOffset'] as const) {
+        const value = (overrides as Record<string, unknown>)[key];
+        if (value == null) continue;
+        if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+            (target as Record<string, unknown>)[key] = value;
+        }
+    }
     // Accept asymGain as a legacy/alias for gain (bot-level path already does).
     if (overrides.gain == null && overrides.asymGain != null) target.gain = overrides.asymGain;
     // Per-field merge for asymmetricBounds so a bot-level override (e.g. only

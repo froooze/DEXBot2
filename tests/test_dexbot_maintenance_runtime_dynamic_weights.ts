@@ -22,7 +22,7 @@ const _adapterSource = 'market_adapter/market_adapter.js';
 const NAMES = {
     bitsharesClient: ['BitShares', 'onReconnect', 'waitForConnected'],
     chainOrders: [
-        'readOpenOrdersGuarded', 'readOpenOrders', 'listenForFills',
+        'readOpenOrdersGuarded', 'readOpenOrders', 'readOpenOrdersWithMetaSafe', 'listenForFills',
         'resolveAccountId', 'selectAccount', 'setPreferredAccount',
         'executeBatch', 'cancelOrder',
     ],

@@ -74,6 +74,15 @@ async function runTests() {
         assert.deepStrictEqual(manager._suspectEmptyReads, { count: 0, firstAt: 0 });
     }
 
+    console.log(' - malformed non-empty read is not treated as authoritative empty...');
+    {
+        const manager = await createManager();
+        manager._suspectEmptyReads = { count: 0, firstAt: 0 };
+        const result = await manager.sync.syncFromOpenOrders([{ id: 'bad' }], { emptyIsAuthoritative: true });
+        assert.strictEqual(result.filledOrders.length, 0, 'malformed non-empty read must not reconcile as authoritative empty');
+        assert.strictEqual(manager.orders.get('slot-1').state, ORDER_STATES.ACTIVE, 'live slot untouched');
+    }
+
     console.log(' - no chain identity keeps legacy count-based acceptance...');
     {
         const manager = await createManager();

@@ -114,8 +114,32 @@ function testTradingViewUsesResolvedGainBondedCap() {
     );
 }
 
+function testOverrideMergePreservesEarlierValidBaseClamp() {
+    const { __test } = require('../market_adapter/market_adapter');
+    const apply = __test.applyMarketAdapterOverrides;
+    const target = { maxSlopeOffset: 0.3, maxVolatilityOffset: 0.25 };
+
+    // Invalid lower-priority values must not erase an earlier valid layer.
+    for (const bad of ['', NaN, Infinity, -1, 'abc', '0.2']) {
+        apply(target, { maxSlopeOffset: bad, maxVolatilityOffset: bad });
+    }
+    assert.strictEqual(target.maxSlopeOffset, 0.3, 'valid earlier maxSlopeOffset must survive invalid lower-priority overrides');
+    assert.strictEqual(target.maxVolatilityOffset, 0.25, 'valid earlier maxVolatilityOffset must survive invalid lower-priority overrides');
+
+    // null/undefined are absent values and must not erase either.
+    apply(target, { maxSlopeOffset: null, maxVolatilityOffset: undefined });
+    assert.strictEqual(target.maxSlopeOffset, 0.3);
+    assert.strictEqual(target.maxVolatilityOffset, 0.25);
+
+    // Explicit zero is meaningful and must override.
+    apply(target, { maxSlopeOffset: 0, maxVolatilityOffset: 0 });
+    assert.strictEqual(target.maxSlopeOffset, 0);
+    assert.strictEqual(target.maxVolatilityOffset, 0);
+}
+
 testBondedClampBaseOverridesInvalidAndZero();
 testServiceUsesMaxSlopeAndVolatilityBaseOverrides();
 testServiceSanitizesInvalidClampsWithoutConfusingZero();
 testTradingViewUsesResolvedGainBondedCap();
+testOverrideMergePreservesEarlierValidBaseClamp();
 console.log('dynamic weight clamp override tests passed');

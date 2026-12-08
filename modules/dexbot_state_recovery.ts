@@ -3,7 +3,7 @@
 import * as client from './bitshares_client.js';
 const { BitShares } = client;
 import * as chainOrders from './chain_orders.js';
-import { readOpenOrdersGuarded } from './chain_orders.js';
+import { readOpenOrdersGuarded, readOpenOrdersWithMetaSafe } from './chain_orders.js';
 import { ORDER_TYPES, TIMING } from './constants.js';
 import * as Format from './order/format.js';
 import * as grid from './order/grid.js';
@@ -466,21 +466,40 @@ async function recoverFromPersistedGrid(bot: BotLike) {
         let chainOpenOrdersEmptyAuthoritative = false;
         if (chainOpenOrders === null) {
             if (chainReadDeferredKind === 'EMPTY') {
-                // Explicitly accept a complete empty + untruncated read as
-                // authoritative for persisted-grid reload. Orders filled or
-                // cancelled while offline need no id recovery; reconcile stale
-                // persisted slots against empty. Truncated / invalid / lagging
-                // UNKNOWN reads never reach this branch; lagging-node safety is
-                // provided by readOpenOrdersGuarded's truncated flag, while a
-                // complete-empty lagging response cannot be distinguished here.
-                chainOpenOrders = [];
-                chainReadComplete = true;
-                chainOpenOrdersEmptyAuthoritative = true;
-                bot.manager.logger.log(
-                    '[RECOVERY] Chain open-order read is explicitly empty on an untruncated snapshot; ' +
-                    'accepting empty as authoritative for persisted-grid reload',
-                    'info'
-                );
+                // A complete, untruncated empty read can be genuine (all orders
+                // filled/cancelled while offline) or a lagging-node false empty.
+                // The truncation flag rules out window omission, but cannot prove
+                // node freshness. When the persisted snapshot still tracks order
+                // IDs, require one confirming re-read before accepting empty.
+                const persistedKnownIds = (persistedGrid || [])
+                    .map((s: unknown) => (s as { orderId?: string } | null)?.orderId)
+                    .filter((id: unknown) => id && /^1\.7\.\d+$/.test(String(id)));
+                let acceptEmpty = true;
+                if (persistedKnownIds.length > 0) {
+                    const confirmRead = await readOpenOrdersWithMetaSafe(chainOrders, accountRef);
+                    const confirmOrders = confirmRead?.orders;
+                    const confirmTruncated = confirmRead?.truncated === true;
+                    const confirmIsCompleteEmpty = !confirmTruncated && Array.isArray(confirmOrders) && confirmOrders.length === 0;
+                    acceptEmpty = confirmIsCompleteEmpty;
+                    if (!confirmIsCompleteEmpty) {
+                        bot.manager.logger.log(
+                            '[RECOVERY] Initial complete-empty read was not confirmed by a second read; deferring persisted-grid reload',
+                            'warn'
+                        );
+                    }
+                }
+                if (acceptEmpty) {
+                    chainOpenOrders = [];
+                    chainReadComplete = true;
+                    chainOpenOrdersEmptyAuthoritative = true;
+                    bot.manager.logger.log(
+                        '[RECOVERY] Chain open-order read is explicitly empty on an untruncated snapshot; ' +
+                        'accepting empty as authoritative for persisted-grid reload',
+                        'info'
+                    );
+                } else {
+                    return { success: false, reason: 'unconfirmed empty open-order read; full grid reload deferred' };
+                }
             } else {
                 // Window read truncated: fall back to an ID-based read of ids
                 // already tracked by the persisted snapshot. This recovers own

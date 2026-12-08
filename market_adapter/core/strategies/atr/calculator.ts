@@ -54,11 +54,15 @@ function computeATRSeries(candles: unknown, period = 24, stats: AtrStats | null 
     const atrs: number[] = [];
     if (!Array.isArray(candles)) return atrs;
 
-    // Keep this embedded copy self-contained. Match calculateATR's period=24
-    // default while ensuring invalid periods can never poison the series.
+    // Keep this embedded copy self-contained. Match calculateATR's
+    // normalizeAtrPeriodUnbounded rule: invalid/non-positive/empty periods fall
+    // back to the tuned default (24) while numeric strings keep Math.round.
     const rawPeriod = period as unknown;
     const numericPeriod = rawPeriod == null || rawPeriod === '' ? Number.NaN : Number(rawPeriod);
-    const safePeriod = Math.max(1, Math.round(Number.isFinite(numericPeriod) ? numericPeriod : 24));
+    const safePeriod = Math.max(
+        1,
+        Math.round(Number.isFinite(numericPeriod) && numericPeriod > 0 ? numericPeriod : 24)
+    );
     let trSum = 0;
     let trCount = 0;
     let segmentTrCount = 0;

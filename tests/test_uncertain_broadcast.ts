@@ -2188,6 +2188,7 @@ async function testRecoverFromPersistedGridCompleteEmptyRead() {
     console.log('\n[UNC-016e0] _recoverFromPersistedGrid reconciles a complete empty account...');
     const bot = makeBot();
     const origReadOpenOrdersGuarded = chainOrders.readOpenOrdersGuarded;
+    const origReadOpenOrdersWithMeta = chainOrders.readOpenOrdersWithMeta;
     const origBatchReadOrders = chainOrders.batchReadOrders;
     const origPersist = bot.manager.persistGrid;
 
@@ -2226,6 +2227,13 @@ async function testRecoverFromPersistedGridCompleteEmptyRead() {
         idFallbackCalled = true;
         return new Map();
     };
+    // Confirming re-read (used when persisted IDs exist) must also report a
+    // complete empty snapshot for the authoritative-empty path to proceed.
+    let confirmReads = 0;
+    chainOrders.readOpenOrdersWithMeta = async () => {
+        confirmReads += 1;
+        return { orders: [], truncated: false };
+    };
     let syncCalledWith = null;
     bot.manager.syncFromOpenOrders = async (orders, options) => {
         syncCalledWith = { orders, options };
@@ -2236,6 +2244,7 @@ async function testRecoverFromPersistedGridCompleteEmptyRead() {
     try {
         const result = await bot._recoverFromPersistedGrid();
         assert.strictEqual(result.success, true, `complete empty read should reload cleanly: ${result.reason || 'no reason'}`);
+        assert.strictEqual(confirmReads, 1, 'persisted IDs present: recovery must confirm complete-empty with a second read');
         assert.strictEqual(idFallbackCalled, false, 'authoritative empty must not need stale-id recovery');
         assert.ok(syncCalledWith, 'empty chain state must reconcile persisted slots');
         assert.deepStrictEqual(syncCalledWith.orders, []);
@@ -2243,6 +2252,7 @@ async function testRecoverFromPersistedGridCompleteEmptyRead() {
         assert.strictEqual(syncCalledWith.options.emptyIsAuthoritative, true);
     } finally {
         chainOrders.readOpenOrdersGuarded = origReadOpenOrdersGuarded;
+        chainOrders.readOpenOrdersWithMeta = origReadOpenOrdersWithMeta;
         chainOrders.batchReadOrders = origBatchReadOrders;
         bot.manager.persistGrid = origPersist;
     }
