@@ -941,15 +941,25 @@ class MarketAdapterService {
         const kalMaxS = cfg.kalmanSlope?.maxSlopePct
             ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_KALMAN_MAX_SLOPE_PCT;
         const gain = normalizeDynamicWeightGain(cfg.gain);
-        // Offset cap is bonded to gain (scale): gain=1 -> 0.5, gain=2 -> 1.0, gain=0 -> disabled.
-        const mo = deriveDynamicWeightOffsetClamp(gain);
+        // Offset cap is bonded to gain (scale), with an optional base override:
+        // gain=1 -> base, gain=2 -> 2*base, gain=0 -> disabled; capped at max.
+        const mo = deriveDynamicWeightOffsetClamp(
+            gain,
+            cfg.maxSlopeOffset,
+            MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX,
+        );
         const cfgRec = cfg as unknown as Record<string, unknown>;
         const dwCfg = (cfgRec.dynamicWeight && typeof cfgRec.dynamicWeight === 'object')
             ? (cfgRec.dynamicWeight as Record<string, unknown>)
             : null;
         const symGain = normalizeDynamicWeightSymGain(cfgRec.symGain ?? dwCfg?.symGain);
-        // Volatility/symmetric shift cap is bonded to symGain (same scale rule).
-        const volatilityClamp = deriveDynamicWeightSymOffsetClamp(symGain);
+        // Volatility/symmetric shift cap is bonded to symGain (same scale rule),
+        // with an optional base override from market_adapter_settings.json.
+        const volatilityClamp = deriveDynamicWeightSymOffsetClamp(
+            symGain,
+            cfg.maxVolatilityOffset,
+            MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX,
+        );
         const volatilityThreshold = normalizeVolatilityThreshold(cfg.volatilityThreshold);
         // Normalize volatility knobs into their effective ranges at the single
         // read point so config, applied value and reported payload always

@@ -321,6 +321,8 @@ function applyMarketAdapterOverrides(target: AdapterTargetCfg, overrides: Adapte
         'sourceRetries',
         'retryDelayMs',
         'kibanaRequestTimeoutMs',
+        'maxSlopeOffset',
+        'maxVolatilityOffset',
         'staleTailThreshold',
         'absoluteThreshold',
         'minOutputThreshold',
@@ -1937,6 +1939,7 @@ export { main, runOnceForAma, DEFAULT_AMA, DEFAULTS, calculateBotThreshold, buil
 
 /** Internal seams exercised directly by tests. */
 export const __test = {
+    applyMarketAdapterOverrides,
     resolveDeltaThresholdPercentFromGeneralSettings,
     resolveAmaSlopeDeltaThresholdPercentFromGeneralSettings,
     resolveAmaSlopeEmaAlphaFromGeneralSettings,

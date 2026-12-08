@@ -400,6 +400,12 @@ interface SlotLike {
 // commit-time guard + post-refused-commit chain adoption close divergence.
 const STALE_PLAN_REPLAN_LIMIT = 1;
 
+// A persistently unrecoverable bootstrap invariant remains a fail-closed CREATE
+// gate, but escalate visibly after this many observed CREATE-blocking checks in
+// runPreBroadcastGuards (not strictly per COW cycle) while drift remains
+// unresolved, instead of reporting only the same per-check error forever.
+export const BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES = 12;
+
 // Maximum wall-clock time (ms) a COW batch waits for an in-flight broadcast to
 // settle before proceeding anyway. The in-flight batch clears the flag in its
 // outer finally, so this only triggers if the flag is left stuck by a crash in
@@ -4090,11 +4096,27 @@ async function runPreBroadcastGuards(bot: BotLike, cowResult: CowResult): Promis
     const hasCreateActions = actions.some((action) => action.type === COW_ACTIONS.CREATE);
     const bootstrapFundDrift = bot.manager?._bootstrapFundDrift;
     if (hasCreateActions && bootstrapFundDrift) {
-        bot.manager.logger.log?.(
-            `[BOOTSTRAP-END] Blocking ${actions.filter((a) => a.type === COW_ACTIONS.CREATE).length} CREATE(s): ` +
-            `bootstrap fund drift remains unresolved (${bootstrapFundDrift.reason}); waiting for verified recovery.`,
-            'error'
-        );
+        const createCount = actions.filter((a) => a.type === COW_ACTIONS.CREATE).length;
+        const blockedCycles = Math.max(0, Number(bootstrapFundDrift.blockedCycles) || 0) + 1;
+        bootstrapFundDrift.blockedCycles = blockedCycles;
+        const escalationReached = blockedCycles >= BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES;
+        if (blockedCycles === BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES) {
+            bootstrapFundDrift.escalatedAt = Date.now();
+            bot.manager.logger.log?.(
+                `[BOOTSTRAP-END] ESCALATION: ${createCount} CREATE(s) have remained blocked for ` +
+                `${blockedCycles} consecutive cycles; bootstrap fund drift is still unresolved ` +
+                `(${bootstrapFundDrift.reason}). Fail-closed protection stays active; operator inspection / ` +
+                `verified recovery is required.`,
+                'error'
+            );
+        } else {
+            bot.manager.logger.log?.(
+                `[BOOTSTRAP-END] Blocking ${createCount} CREATE(s): ` +
+                `bootstrap fund drift remains unresolved (${bootstrapFundDrift.reason}); ` +
+                `blockedCycles=${blockedCycles}/${BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES}; waiting for verified recovery.`,
+                'error'
+            );
+        }
         popPushedWorkingGrid(bot, cowResult);
         return {
             proceed: false,
@@ -4102,7 +4124,9 @@ async function runPreBroadcastGuards(bot: BotLike, cowResult: CowResult): Promis
                 executed: false,
                 aborted: true,
                 reason: 'BOOTSTRAP_FUND_DRIFT',
-                hadRotation: false
+                hadRotation: false,
+                blockedCycles,
+                escalated: escalationReached,
             }
         };
     }

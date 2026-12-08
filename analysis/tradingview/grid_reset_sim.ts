@@ -107,6 +107,12 @@ function gridSimPositiveNumber(value: unknown, fallback: number): number {
     return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
+function gridSimNonNegativeNumber(value: unknown, fallback: number): number {
+    if (value == null || (typeof value === 'string' && value.trim() === '') || typeof value === 'boolean') return fallback;
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
 function gridSimNonNegativeInt(value: unknown, fallback: number): number {
     const n = Number(value);
     return Number.isFinite(n) && n >= 0 ? Math.ceil(n) : fallback;
@@ -121,7 +127,7 @@ function gridSimNonNegativeInt(value: unknown, fallback: number): number {
 function gridSimSlopeSignal(slopePct: unknown, clipThreshold: unknown, cfg: GridSimCfg) {
     const maxSlopePct = gridSimPositiveNumber(cfg?.maxSlopePct, 0.1);
     const neutralZonePct = Number.isFinite(Number(cfg?.neutralZonePct)) ? Number(cfg.neutralZonePct) : 0;
-    const maxSlopeOffset = gridSimPositiveNumber(cfg?.maxSlopeOffset, 0.5);
+    const maxSlopeOffset = gridSimNonNegativeNumber(cfg?.maxSlopeOffset, 0.5);
     // null/undefined/NaN all mean "no slope this bar" (computeAmaSlopeWeights'
     // notReady path), never a real 0 %/bar slope.
     if (slopePct == null || !Number.isFinite(Number(slopePct))) {
@@ -424,6 +430,7 @@ export {
     simulateGridResetSeries,
     gridSimSlopeSignal,
     gridSimPositiveNumber,
+    gridSimNonNegativeNumber,
     gridSimNonNegativeInt,
     gridSimResolveSlopeEstimator,
     GRID_RESET_NONE,

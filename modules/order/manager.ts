@@ -537,7 +537,12 @@ class OrderManager implements OrderManagerLike {
     _structuralRebuildReason: string | null;
     _endOfBootstrapValidationDone: boolean;
     /** Fund drift observed at bootstrap; remains a CREATE gate until recovery proves clean. */
-    _bootstrapFundDrift: { reason: string; detectedAt: number } | null;
+    _bootstrapFundDrift: {
+        reason: string;
+        detectedAt: number;
+        blockedCycles?: number;
+        escalatedAt?: number | null;
+    } | null;
     /** Live startup chain order IDs not yet proven to have unique grid-slot owners. */
     _unmappedStartupOrderIds: string[];
     _deferredFillsPending: boolean;
@@ -1475,6 +1480,8 @@ class OrderManager implements OrderManagerLike {
                 this._bootstrapFundDrift = {
                     reason: String(driftCheck.reason || 'fund drift after bootstrap'),
                     detectedAt: Date.now(),
+                    blockedCycles: 0,
+                    escalatedAt: null,
                 };
                 this.logger.log(
                     `[BOOTSTRAP-END] Fund drift detected after bootstrap: ${driftCheck.reason}. ` +

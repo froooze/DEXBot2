@@ -43,8 +43,10 @@ function normalizeBounded(value: unknown, defaultValue: number, min: number, max
 }
 
 function deriveBondedClamp(gain: number, base: unknown, max: unknown, fallbackBase: number, fallbackMax: number) {
-    const b = Number.isFinite(base as number) && (base as number) >= 0 ? (base as number) : fallbackBase;
-    const m = Number.isFinite(max as number) && (max as number) >= 0 ? (max as number) : fallbackMax;
+    // Preserve the meaningful distinction between an explicit zero (disable /
+    // clamp to nothing) and an invalid value (fall back).
+    const b = typeof base === 'number' && Number.isFinite(base) && base >= 0 ? base : fallbackBase;
+    const m = typeof max === 'number' && Number.isFinite(max) && max >= 0 ? max : fallbackMax;
     return Math.max(0, Math.min(m, b * gain));
 }
 
@@ -80,8 +82,8 @@ function normalizeDynamicWeightGain(value: unknown, defaultValue = MARKET_ADAPTE
  */
 function deriveDynamicWeightOffsetClamp(
     gain: unknown,
-    base = MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP,
-    max = MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX,
+    base: unknown = MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP,
+    max: unknown = MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX,
 ) {
     return deriveBondedClamp(
         normalizeDynamicWeightGain(gain),
@@ -106,8 +108,8 @@ function normalizeDynamicWeightSymGain(value: unknown, defaultValue = MARKET_ADA
  */
 function deriveDynamicWeightSymOffsetClamp(
     gain: unknown,
-    base = MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP,
-    max = MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX,
+    base: unknown = MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP,
+    max: unknown = MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX,
 ) {
     return deriveBondedClamp(
         normalizeDynamicWeightSymGain(gain),

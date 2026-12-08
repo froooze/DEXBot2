@@ -293,7 +293,7 @@ directly as a percent-per-bar threshold (the same unit as the slope value
 described below — no averaging is implied by the unit).
 
 **Persistence gate.** The slope-delta trigger is gated by default: it fires only
-after `AMA_SLOPE_PERSIST_BARS` (default `4`) consecutive bars cross the threshold
+after `AMA_SLOPE_PERSIST_BARS` (default `5`) consecutive bars cross the threshold
 in the same direction, so a 1–2 bar excursion is ignored. A sustained move is
 confirmed K bars after onset — up to K−1 bars later than the ungated trigger;
 the independent price/Drift trigger is unaffected.
@@ -306,26 +306,28 @@ and range tilt unchanged.
 
 AMA slope values are stored and compared in percent per bar. The value itself
 is a **Huber-robust linear regression of `ln(AMA)` over the lookback window**
-(`DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS`, default `16` bars; `computeHuberWindowSlopePct` in
+(`DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS`, default `1` bar; `computeHuberWindowSlopePct` in
 `market_adapter/core/strategies/dynamic_weight_series.ts`; its tuning lives in
 `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_HUBER`) — a smooth, robust fit whose influence
 function is bounded, so one outlier bar cannot drag it, which is what a plain
 mean (and the older two-point endpoint difference it is equivalent to) would do.
 A recursive EMA is then applied to those per-bar values
-(`computeAmaSlopeEmaSeries`, default alpha `0.25` via
+(`computeAmaSlopeEmaSeries`, default alpha `0.077` via
 `DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` / `amaSlope.emaAlpha`; `1` = raw Huber),
 trimming sparse-trade spikes at ~`(1-alpha)/alpha` bars of extra lag. The
 TradingView grid-reset replay and range band use the same shaped series.
-Operationally, that lag (~3 bars at the default) adds to the slope-delta
-persistence gate (`AMA_SLOPE_PERSIST_BARS`, default 4): a real reversal needs
-roughly 7 confirming bars to recenter instead of 3 on ungated raw Huber.
+Operationally, that lag (~12 bars at the default) adds to the slope-delta
+persistence gate (`AMA_SLOPE_PERSIST_BARS`, default `5`): a real reversal needs
+roughly 17 confirming bars to recenter instead of 5 with EMA disabled at the
+same persistence gate.
 Enabling the EMA on live bots therefore requires explicit sign-off on the slower
 reversal response; see
 `docs/AMA_SLOPE_WINDOW.md` for the trade-off and rollback (`emaAlpha: 1`).
-The window, EMA alpha, max slope and max asymmetry are editable in General
-Settings → `7) AMA-Slope` and per bot in `bots.json` (editor section `7`);
-a bot entry wins over both general settings and
-`profiles/market_adapter_settings.json`.
+The window, EMA alpha, max slope and max asymmetry are editable per bot in
+`bots.json` (`dexbot bot` editor section `7) AMA-Slope`); a bot entry wins over
+both general settings and `profiles/market_adapter_settings.json`. Deployment
+defaults can also be set under `MARKET_ADAPTER` in
+`profiles/general.settings.json`.
 Because the fit reports the log-return, a reading is ~`ln(1+r)` rather than the
 arithmetic `r`: negligible at the sub-0.1 %/bar magnitudes the defaults use, but
 ~3% lower at a 6%/bar saturation (`ln(1.06)*100 = 5.83`). A pre-existing user

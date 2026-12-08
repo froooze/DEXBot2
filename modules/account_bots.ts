@@ -1663,7 +1663,11 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
                 );
                 if (symGain === '\x1b') break;
                 if (typeof asymGain !== 'number' || typeof symGain !== 'number') break;
-                data.dynamicWeight = { ...(dw || {}), gain: asymGain, asymGain, symGain };
+                // `asymGain` is canonical; `gain` remains readable on legacy
+                // persisted entries but is no longer mirrored on new writes.
+                const nextDynamicWeight = { ...(dw || {}) };
+                delete nextDynamicWeight.gain;
+                data.dynamicWeight = { ...nextDynamicWeight, asymGain, symGain };
                 showMenu = true;
                 break;
             }
@@ -1801,45 +1805,6 @@ async function promptGeneralSettings() {
                 settings.GRID_LIMITS.GRID_COMPARISON.RMS_PERCENTAGE = rms;
                 settings.MARKET_ADAPTER.AMA_DELTA_THRESHOLD_PERCENT = amaDelta;
                 settings.MARKET_ADAPTER.AMA_SLOPE_DELTA_THRESHOLD_PERCENT = amaSlopeDelta;
-                break;
-            case '7':
-                // AMA-Slope signal shape. Bounds mirror the DW research chart
-                // sliders; max-ama-slope has a minimum only, max-asymmetry is
-                // capped at its ceiling with a warning instead of a re-prompt.
-                const slopeLb = await askIntegerInRange(
-                    'AMA-Slope Lookback Bars',
-                    Number(settings.MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS),
-                    MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN,
-                    MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX
-                );
-                if (slopeLb === '\x1b') break;
-                const slopeEma = await askNumberWithBounds(
-                    'AMA-Slope EMA alpha (1 = off)',
-                    Number(settings.MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA),
-                    MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN,
-                    MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MAX
-                );
-                if (slopeEma === '\x1b') break;
-                const slopeMaxPct = await askNumberWithBounds(
-                    'AMA Max Slope %/bar (minimum only)',
-                    Number(settings.MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT),
-                    MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN,
-                    Number.MAX_SAFE_INTEGER
-                );
-                if (slopeMaxPct === '\x1b') break;
-                const asymFactor = await askNumberWithCeiling(
-                    'Max Asymmetry Factor',
-                    Number(settings.MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR),
-                    0,
-                    MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR_MAX
-                );
-                if (asymFactor === '\x1b') break;
-                if (typeof slopeLb !== 'number' || typeof slopeEma !== 'number'
-                    || typeof slopeMaxPct !== 'number' || typeof asymFactor !== 'number') break;
-                settings.MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS = slopeLb;
-                settings.MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA = slopeEma;
-                settings.MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT = slopeMaxPct;
-                settings.MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR = asymFactor;
                 break;
             case '2':
                 const dust = await askNumberWithBounds('Partial Dust Threshold %', settings.GRID_LIMITS.PARTIAL_DUST_THRESHOLD_PERCENTAGE, 0.1, 50);

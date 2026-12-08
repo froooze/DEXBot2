@@ -150,7 +150,7 @@ check('slope window: the band and the reset replay resolve one shared lookback',
         'the replay must still derive warmupBars from gridSimCfg',
     );
     assert.ok(
-        html.includes('lookbackBars: asOverride.lookbackBars'),
+        html.includes('lookbackBars: slopeKnobs.lookbackBars'),
         'the replay may take lookbackBars only through the explicit AMA-Slope override',
     );
     assert.ok(
@@ -299,7 +299,8 @@ check('slope model: chart alpha resolver clamps to the centralized bounds', () =
     // Evaluate the real page resolver with controlled config sources so an
     // unnormalized payload cannot silently diverge from the runtime's clamp.
     const resolve = new Function('gridSimCfg', 'payload',
-        `const GRID_SIM_EMA_ALPHA_BOUNDS = ${boundsMatch![1]}; function amaSlopeOverride() { return null; } `
+        `const GRID_SIM_EMA_ALPHA_BOUNDS = ${boundsMatch![1]}; `
+        + `function amaSlopeOverride() { return { emaAlpha: gridSimCfg ? gridSimCfg.emaAlpha : undefined }; } `
         + `${resolverMatch![0]}; return resolveSlopeEmaAlpha();`);
     const min = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN;
     const max = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MAX;
@@ -361,7 +362,8 @@ check('slope window: the chart resolver clamps to the centralized lookback bound
     const resolverMatch = /function resolveSlopeLookbackBars\(\) \{[\s\S]*?\n        \}/.exec(html);
     assert.ok(boundsMatch && resolverMatch, 'bounds const and lookback resolver must be embedded');
     const resolve = new Function('gridSimCfg', 'payload',
-        `const GRID_SIM_LOOKBACK_BARS_BOUNDS = ${boundsMatch![1]}; function amaSlopeOverride() { return null; } `
+        `const GRID_SIM_LOOKBACK_BARS_BOUNDS = ${boundsMatch![1]}; `
+        + `function amaSlopeOverride() { return { lookbackBars: gridSimCfg ? gridSimCfg.lookbackBars : undefined }; } `
         + `${resolverMatch![0]}; return resolveSlopeLookbackBars();`);
     const min = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN;
     const max = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX;

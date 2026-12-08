@@ -47,6 +47,12 @@ const scheduleGapEvacRepair = lazyShim('./dexbot_state_recovery', 'scheduleGapEv
 /** Loose JSON-object view used across the maintenance runtime. */
 type JsonObj = Record<string, unknown>;
 
+// A real fence holder may legitimately hold the mutex for a long recovery;
+// retry indefinitely for release, but make a persistent stall visibly escalated
+// instead of leaving only a stream of per-retry logs. At LOCK_REFRESH_MIN_MS
+// pacing this is roughly 30 seconds; tests can drive the counted branch directly.
+export const STRUCTURAL_RESYNC_FENCE_RETRY_ESCALATE_COUNT = 120;
+
 /** A ranked BTS-acquisition pool candidate. */
 interface PoolCandidate {
     asset: { id?: unknown; precision?: number; symbol?: unknown; free?: number; [key: string]: unknown };
@@ -4340,16 +4346,26 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                     `[RECOVERY] Structural resync fence busy ` +
                     `(owner=${fenceOwner}, retry=${fenceRetryCount}, fenceHeldMs=${fenceHeldMs}); ` +
                     `retrying in ${TIMING.LOCK_REFRESH_MIN_MS}ms: ${reason}`;
-                // First occurrence loudly; then count + diagnostic at debug so
-                // a long stall is not silent without flooding the log.
+                // First occurrence loudly; other retries at debug; a persistent
+                // holder gets a warn-level escalation. Retry stays
+                // unbounded because bailing out would lose a required resync,
+                // but the stall can no longer hide behind debug-only output.
                 if (fenceRetryCount === 1) bot._warn(fenceMsg);
-                else bot.manager?.logger?.log?.(fenceMsg, 'debug');
+                else if (fenceRetryCount === STRUCTURAL_RESYNC_FENCE_RETRY_ESCALATE_COUNT) {
+                    bot._structuralGridResyncFenceRetryEscalatedAt = Date.now();
+                    bot._warn(
+                        `[RECOVERY] ESCALATION: structural resync fence still busy after ` +
+                        `${fenceRetryCount} retries (owner=${fenceOwner}, fenceHeldMs=${fenceHeldMs}); ` +
+                        `still retrying; operator inspection of fence holder is advised: ${reason}`
+                    );
+                } else bot.manager?.logger?.log?.(fenceMsg, 'debug');
                 bot._structuralGridResyncTimer = setTimeout(runStructuralResync, TIMING.LOCK_REFRESH_MIN_MS);
                 return;
             }
             // Fence acquired: clear fence-loss retry bookkeeping.
             bot._structuralGridResyncFenceRetryCount = 0;
             bot._structuralGridResyncFenceRetryStartedAt = null;
+            bot._structuralGridResyncFenceRetryEscalatedAt = null;
             bot._structuralGridResyncRunning++;
             try {
                 // The reload runs without the fill lock, so raise the

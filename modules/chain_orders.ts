@@ -630,16 +630,25 @@ async function readOpenOrdersGuarded(chainOrdersModule: ChainOrdersModuleLike, a
     deferEmpty?: boolean;
     timeoutMs?: number;
     skipMessage?: string | ((kind: string) => string);
+    /** Receive why a guarded read returned null. EMPTY is emitted only for a complete, explicitly empty list. */
+    onDeferred?: (kind: 'TRUNCATED' | 'EMPTY') => void;
 } = {}) {
-    const { log, label = 'SYNC', detail, deferEmpty = false, timeoutMs, skipMessage } = options;
+    const { log, label = 'SYNC', detail, deferEmpty = false, timeoutMs, skipMessage, onDeferred } = options;
     const read = await readOpenOrdersWithMetaSafe(chainOrdersModule, accountId, timeoutMs);
     const truncated = read?.truncated === true;
     const orders = read?.orders;
     const empty = !Array.isArray(orders) || orders.length === 0;
     if (!truncated && !(deferEmpty && empty)) return Array.isArray(orders) ? orders : [];
 
+    // Only an actual empty array on an untruncated read can be authoritative;
+    // an invalid payload or truncated window is UNKNOWN. Whether a node that
+    // returns complete-empty is lagging is a caller policy (see recovery).
+    const kind: 'TRUNCATED' | 'EMPTY' = !truncated && Array.isArray(orders) && orders.length === 0
+        ? 'EMPTY'
+        : 'TRUNCATED';
+    if (typeof onDeferred === 'function') onDeferred(kind);
+
     if (typeof log === 'function') {
-        const kind = truncated ? 'TRUNCATED' : 'EMPTY';
         const message = typeof skipMessage === 'function'
             ? skipMessage(kind)
             : (skipMessage || `[${label}] Open-order read ${kind}${detail ? ` (${detail})` : ''} - ambiguous snapshot (fresh orders omitted by the get_full_accounts window, or the node is lagging); deferring`);

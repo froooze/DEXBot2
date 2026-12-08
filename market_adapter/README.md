@@ -822,8 +822,10 @@ Main override knobs live in `profiles/market_adapter_settings.json`:
 |---------|---------|
 | `alpha` | AMA vs Kalman blend |
 | `dw` | Kalman displacement weighting |
-| `gain` | Dynamic-weight output amplitude/scale (asym). Also bonds asymmetric offset cap: `mo = clamp(DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP * gain, 0, DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX)` (`gain=1 -> 0.5`, `gain=2 -> 1.0`, `0` disables) |
-| `symGain` | Symmetric/volatility output amplitude/scale. Also bonds symmetric volatility cap: `mv = clamp(DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP * symGain, 0, DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX)` (`symGain=1 -> 0.5`, `symGain=2 -> 1.0`, `0` disables) |
+| `gain` | Dynamic-weight output amplitude/scale (asym). Also bonds asymmetric offset cap: `mo = clamp(maxSlopeOffset * gain, 0, DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX)` (`maxSlopeOffset` default `0.5`; `gain=1 -> base`, `gain=2 -> 2×base`, `0` disables) |
+| `maxSlopeOffset` | Optional base maximum directional offset at `gain=1`; invalid values fall back to `DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP`, explicit `0` disables; effective cap is `maxSlopeOffset * gain`, capped at `DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX` |
+| `symGain` | Symmetric/volatility output amplitude/scale. Also bonds symmetric volatility cap: `mv = clamp(maxVolatilityOffset * symGain, 0, DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX)` (`maxVolatilityOffset` default `0.5`; `symGain=1 -> base`, `symGain=2 -> 2×base`, `0` disables) |
+| `maxVolatilityOffset` | Optional base maximum symmetric downward shift at `symGain=1`; invalid values fall back to `DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP`, explicit `0` disables; effective cap is `maxVolatilityOffset * symGain`, capped at `DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX` |
 | `amaSlopePercentMode` | Slope override units: `perBar` for percent per bar, or `window`/unset for legacy cumulative percent over the lookback |
 | `amaSlope.lookbackBars` | AMA slope lookback; slope is averaged per bar over this window (default 1) |
 | `amaSlope.persistBars` | Slope-delta persistence gate: consecutive confirming bars required before the slope reset fires (default `MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS`, 5; the constants layer merges `profiles/general.settings.json`, so a `MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS` entry there sets the global default). `1` = legacy fire-on-first-crossing; `0` = disable. Negative/absent values fall through to the global flag. Editable per bot in `dexbot bot` → `7) AMA-Slope` (`persist`, `0`–`10`); the bots.json entry beats the global value in the live adapter and in the TV replay |
@@ -853,19 +855,15 @@ Main override knobs live in `profiles/market_adapter_settings.json`:
 | `staleTailThreshold` | Stale-tail pruning threshold in candles |
 | `maxNativeGapFillCandles` | Max missing-candle gaps auto-filled without a Kibana query |
 
-**Global UI:** the bot editor's General Settings → `7) AMA-Slope` edits
-`DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS` (1–24 bars, same range as the DW research
-chart; `1` = raw per-bar log slope, no robustness), `DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` (`2/97`–`1`, `1` = off),
-`DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT` (minimum `0.05`, no upper cap) and
-`ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR` (default `0.33`, ceiling `0.65`;
-values above the ceiling are capped with a warning). The runtime reads those
-four keys back from general settings. A bot's own entry in `profiles/bots.json`
-can carry `amaSlope: { lookbackBars, emaAlpha, maxSlopePct }` and
-`asymmetricBounds: { maxAsymmetryFactor }` (bot editor section `7`), with the
-same bounds. Those values are applied **last**, so they override both the
-general-settings UI and `market_adapter_settings.json`. Absent fields fall back
-through those layers to the constants defaults. All four apply only while the
-flag on `6) Adapter` (whitelist key `asymmetricBounds`) is on.
+**Per-bot UI:** in `dexbot bot`, choose a bot and open `7) AMA-Slope`. It edits
+`amaSlope.lookbackBars` (1–24 bars, same range as the DW research chart; `1` =
+raw per-bar log slope, no robustness), `amaSlope.emaAlpha` (`2/97`–`1`, `1` =
+off), `amaSlope.maxSlopePct` (minimum `0.05`, no upper cap) and
+`asymmetricBounds.maxAsymmetryFactor` (default `0.33`, ceiling `0.65`; values
+above the ceiling are capped with a warning). Those values are applied **last**,
+so they override general settings and `market_adapter_settings.json`. Absent
+fields fall back through those layers to the constants defaults. All four apply
+only while the flag on `6) Adapter` (whitelist key `asymmetricBounds`) is on.
 
 </details>
 

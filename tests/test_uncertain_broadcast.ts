@@ -1824,6 +1824,7 @@ async function main() {
     await testRecoverFromPersistedGridBloated();
     await testRecoverFromPersistedGridUnmatchedRemain();
     await testRecoverFromPersistedGridOutOfGridHold();
+    await testRecoverFromPersistedGridCompleteEmptyRead();
     await testRecoverFromPersistedGridTruncatedRead();
     await testBoundaryShiftAllDiscarded();
     await testBoundaryShiftMixedAdoptedDiscarded();
@@ -2180,6 +2181,72 @@ async function testRecoverFromPersistedGrid() {
         bot.manager.persistGrid = origPersist;
     }
     console.log('✓ UNC-016 passed');
+}
+
+// ── _recoverFromPersistedGrid: complete empty chain read is authoritative ─
+async function testRecoverFromPersistedGridCompleteEmptyRead() {
+    console.log('\n[UNC-016e0] _recoverFromPersistedGrid reconciles a complete empty account...');
+    const bot = makeBot();
+    const origReadOpenOrdersGuarded = chainOrders.readOpenOrdersGuarded;
+    const origBatchReadOrders = chainOrders.batchReadOrders;
+    const origPersist = bot.manager.persistGrid;
+
+    bot.accountId = 'test-account';
+    bot.manager._gridLock = { acquire: async (fn) => fn(), isLocked: () => false, isReentrant: () => false };
+    bot.manager._syncLock = {
+        acquire: async (fn) => fn(), isLocked: () => false, isReentrant: () => false, forceRelease: () => 0,
+    };
+    bot.manager._fillProcessingLock = undefined;
+    bot.manager._applyOrderUpdate = async () => true;
+    bot.manager._initializeAssets = async () => {};
+    bot.manager.resetFunds = () => {};
+    bot.manager.pauseRecalcLogging = () => {};
+    bot.manager.resumeRecalcLogging = async () => {};
+    bot.manager.funds = { btsFeesOwed: 0 };
+    bot.manager.boundaryIdx = 0;
+    bot.manager._restoreBoundary = (idx: any) => { bot.manager.boundaryIdx = idx; };
+
+    // Persisted ids are stale: every order filled or was cancelled offline.
+    const persistedGrid = [
+        { id: 'slot-1', type: 'buy', price: 0.04, size: 200, orderId: '1.7.111' },
+        { id: 'slot-2', type: 'sell', price: 0.06, size: 100, orderId: '1.7.222' }
+    ];
+    bot.accountOrders = {
+        loadGrid: () => persistedGrid,
+        loadBoundaryIdx: () => 1,
+        loadGenesis: () => recoveryFixtureLadder(),
+    };
+
+    chainOrders.readOpenOrdersGuarded = async (_mod, _accountRef, options: any = {}) => {
+        if (typeof options.onDeferred === 'function') options.onDeferred('EMPTY');
+        return null;
+    };
+    let idFallbackCalled = false;
+    chainOrders.batchReadOrders = async () => {
+        idFallbackCalled = true;
+        return new Map();
+    };
+    let syncCalledWith = null;
+    bot.manager.syncFromOpenOrders = async (orders, options) => {
+        syncCalledWith = { orders, options };
+        return { filledOrders: [], updatedOrders: [], ordersNeedingCorrection: [], unmatchedChainOrders: [] };
+    };
+    bot.manager.persistGrid = async () => ({ isValid: true });
+
+    try {
+        const result = await bot._recoverFromPersistedGrid();
+        assert.strictEqual(result.success, true, `complete empty read should reload cleanly: ${result.reason || 'no reason'}`);
+        assert.strictEqual(idFallbackCalled, false, 'authoritative empty must not need stale-id recovery');
+        assert.ok(syncCalledWith, 'empty chain state must reconcile persisted slots');
+        assert.deepStrictEqual(syncCalledWith.orders, []);
+        assert.strictEqual(syncCalledWith.options.skipAccounting, true);
+        assert.strictEqual(syncCalledWith.options.emptyIsAuthoritative, true);
+    } finally {
+        chainOrders.readOpenOrdersGuarded = origReadOpenOrdersGuarded;
+        chainOrders.batchReadOrders = origBatchReadOrders;
+        bot.manager.persistGrid = origPersist;
+    }
+    console.log('✓ UNC-016e0 passed');
 }
 
 // ── _recoverFromPersistedGrid: truncated chain read must defer ──────────

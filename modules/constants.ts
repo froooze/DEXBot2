@@ -1479,7 +1479,7 @@ let MARKET_ADAPTER = {
     // where it matters: AMA group delay 10→8 bars, reversal lag 22→20, and
     // range-tilt wrong-way 13.7%→12.6%. Measured on the real 1h pools; see
     // docs/AMA_SLOPE_WINDOW.md.
-    // nob: lb (Lookback Bars). Editable in General Settings → 7) AMA-Slope
+    // nob: lb (Lookback Bars). Editable in dexbot bot → 7) AMA-Slope
     // or per bot in bots.json (amaSlope.lookbackBars); the bot entry wins.
     DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS: 1,
     // Slider range shared with the DW research chart and the bot editor's
@@ -1494,7 +1494,7 @@ let MARKET_ADAPTER = {
     // DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT: Average per-bar trend size that counts as "full strength" for AMA.
     // Lower values make the AMA channel reach maximum influence more easily.
     // Higher values require a stronger price move before AMA reaches full effect.
-    // nob: amaS% (AMA Max Slope %). Editable in General Settings → 7) AMA-Slope
+    // nob: amaS% (AMA Max Slope %). Editable in dexbot bot → 7) AMA-Slope
     // or per bot in bots.json (amaSlope.maxSlopePct); the bot entry wins.
     DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT: 0.1,
     // Lower bound of the DW research chart's amaMaxSlopePct slider. The bot
@@ -1521,10 +1521,10 @@ let MARKET_ADAPTER = {
     // mean lag) vs previous 0.25 (~3 bars). The range matches the DW
     // research slider: MIN is the 96-bar variance-equivalent alpha 2/(96+1),
     // MAX 1 disables the EMA.
-    // Overridable per deployment in General Settings → 7) AMA-Slope
-    // (`MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` in general.settings.json),
+    // Overridable per deployment in `profiles/general.settings.json`
+    // (`MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA`),
     // per market/bot via `amaSlope.emaAlpha`, or per bot in bots.json; the bot
-    // entry wins.
+    // entry wins. Edit a bot in `dexbot bot` → `7) AMA-Slope`.
     DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA: 0.077,
     DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN: 2 / 97,
     DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MAX: 1,

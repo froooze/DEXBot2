@@ -8,13 +8,16 @@
  *
  * Signal path:
  *   ATR(period) -> weightVariance = atr / amaPrice
- *   rawSymmetricDelta = -pow(weightVariance, volatilityExponent) * volatilityScaleX * symGain
- *   clampedRawDelta = clamp(rawSymmetricDelta, -clamp, 0)   (clamp bonded to symGain in live service)
+ *   rawSymmetricDelta = -pow(weightVariance, volatilityExponent) * volatilityScaleX
+ *   clampedRawDelta = clamp(rawSymmetricDelta, -clamp, 0)
  *   symmetricDelta = |clampedRawDelta| < volatilityThreshold ? 0 : clampedRawDelta
  *
- * The live adapter adds this penalty to both sides after the trend term is built.
- * This runner intentionally omits the directional trend branch so the volatility
- * effect can be researched in isolation.
+ * The shared primitive also accepts `gain`; this runner leaves it at 1 so the
+ * base symmetric volatility effect can be researched without directional trend.
+ * The live adapter adds the resulting penalty to both sides after the trend
+ * term is built; `symGain` scales the volatility clamp/output in that path.
+ * "Intentional isolation" means no directional trend branch, not no symmetric
+ * volatility shift.
  *
  * Usage:
  *   dexbot vol <bot|pool|AssetA/AssetB> --month 3   # one-step fetch + chart

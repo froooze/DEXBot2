@@ -65,6 +65,15 @@ const createManager = async () => {
 async function runTests() {
     console.log('Running sync empty-confirm tests...');
 
+    console.log(' - explicitly authoritative empty read bypasses suspect-empty countdown...');
+    {
+        const manager = await createManager();
+        manager._suspectEmptyReads = { count: 0, firstAt: 0 };
+        const result = await manager.sync.syncFromOpenOrders([], { emptyIsAuthoritative: true });
+        assert.strictEqual(result.filledOrders.length, 1, 'persisted active slot must reconcile to empty immediately');
+        assert.deepStrictEqual(manager._suspectEmptyReads, { count: 0, firstAt: 0 });
+    }
+
     console.log(' - no chain identity keeps legacy count-based acceptance...');
     {
         const manager = await createManager();

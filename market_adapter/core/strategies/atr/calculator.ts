@@ -50,11 +50,15 @@ interface AtrStats {
     [key: string]: unknown;
 }
 
-function computeATRSeries(candles: unknown, period = 14, stats: AtrStats | null = null): number[] {
+function computeATRSeries(candles: unknown, period = 24, stats: AtrStats | null = null): number[] {
     const atrs: number[] = [];
     if (!Array.isArray(candles)) return atrs;
 
-    const safePeriod = Math.max(1, Math.round(period));
+    // Keep this embedded copy self-contained. Match calculateATR's period=24
+    // default while ensuring invalid periods can never poison the series.
+    const rawPeriod = period as unknown;
+    const numericPeriod = rawPeriod == null || rawPeriod === '' ? Number.NaN : Number(rawPeriod);
+    const safePeriod = Math.max(1, Math.round(Number.isFinite(numericPeriod) ? numericPeriod : 24));
     let trSum = 0;
     let trCount = 0;
     let segmentTrCount = 0;
@@ -139,7 +143,7 @@ function normalizeAtrPeriodUnbounded(period: unknown, defaultValue = MARKET_ADAP
     return Math.max(1, Math.round(value));
 }
 
-function calculateATR(candles: unknown, period = 14): number {
+function calculateATR(candles: unknown, period = MARKET_ADAPTER.DYNAMIC_WEIGHT_ATR_PERIOD_DEFAULT): number {
     const safePeriod = normalizeAtrPeriodUnbounded(period);
     if (!Array.isArray(candles)) return Number.NaN;
     if (candles.length < safePeriod + 1) return 0;

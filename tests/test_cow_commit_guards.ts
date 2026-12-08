@@ -1722,6 +1722,54 @@ async function testBootstrapFundDriftBlocksCreates() {
     }
 }
 
+async function testBootstrapFundDriftEscalation() {
+    console.log('\n[COW-COMMIT-018e] persistent bootstrap fund drift escalates without unblocking CREATE...');
+    const { BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES } = require('../modules/dexbot_cow_runtime');
+    const { bot, manager } = createCowExecutionFixture(new Map());
+    (manager as any)._bootstrapFundDrift = { reason: 'BUY drift 10 > 1', detectedAt: Date.now() };
+    (manager as any)._unmappedStartupOrderIds = [];
+    (manager as any)._recoveryState = {};
+    const logs: string[] = [];
+    manager.logger.log = (msg?: any) => { logs.push(String(msg)); };
+    const originalExecuteBatch = chainOrders.executeBatch;
+    let executeCalls = 0;
+    chainOrders.executeBatch = async () => { executeCalls++; return { success: true, operation_results: [] }; };
+
+    const runBlockedCreate = async () => {
+        const workingGrid = new WorkingGrid(manager.orders, { baseVersion: 0 });
+        return bot._updateOrdersOnChainBatchCOW({
+            workingGrid,
+            workingIndexes: workingGrid.getIndexes(),
+            workingBoundary: 0,
+            actions: [{
+                type: COW_ACTIONS.CREATE,
+                id: 'slot-1',
+                order: { id: 'slot-1', type: ORDER_TYPES.BUY, price: 1, size: 10, state: ORDER_STATES.VIRTUAL, orderId: null }
+            }]
+        }) as Promise<any>;
+    };
+
+    try {
+        for (let cycle = 1; cycle < BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES; cycle++) {
+            const result = await runBlockedCreate();
+            assert.strictEqual(result.reason, 'BOOTSTRAP_FUND_DRIFT');
+            assert.strictEqual(result.blockedCycles, cycle);
+            assert.strictEqual(result.escalated, false);
+        }
+        const escalated = await runBlockedCreate();
+        assert.strictEqual(escalated.reason, 'BOOTSTRAP_FUND_DRIFT');
+        assert.strictEqual(escalated.aborted, true, 'escalation must remain fail-closed');
+        assert.strictEqual(escalated.blockedCycles, BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES);
+        assert.strictEqual(escalated.escalated, true);
+        assert.strictEqual(executeCalls, 0, 'escalation must not broadcast blocked CREATEs');
+        assert.strictEqual((manager as any)._bootstrapFundDrift.blockedCycles, BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES);
+        assert.ok(Number.isFinite((manager as any)._bootstrapFundDrift.escalatedAt));
+        assert.ok(logs.some((msg) => msg.includes('ESCALATION') && msg.includes('BOOTSTRAP-END')));
+    } finally {
+        chainOrders.executeBatch = originalExecuteBatch;
+    }
+}
+
 async function run() {
     console.log('Running COW commit guard regression tests...');
     await testRejectsVersionMismatchWithoutCommit();
@@ -1747,6 +1795,7 @@ async function run() {
     await testGapBandPlacementShadowIsObservabilityOnly();
     await testPartialGrowthSizeUpdateIsSkippedBeforeTheChainRead();
     await testBootstrapFundDriftBlocksCreates();
+    await testBootstrapFundDriftEscalation();
     console.log('\n✓ All COW commit guard regression tests passed');
 }
 

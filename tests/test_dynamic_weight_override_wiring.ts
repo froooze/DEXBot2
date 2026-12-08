@@ -294,6 +294,8 @@ function testResolveBotCfgSanitizesAtrPeriodAndVolatilityClampOverrides() {
                     gain: 0.7,
                     symGain: 0.6,
                     volatilityThreshold: -1,
+                    maxSlopeOffset: 0.2,
+                    maxVolatilityOffset: 0.3,
                 },
                 botOverrides: {
                     'AAA-BBB': {
@@ -301,6 +303,8 @@ function testResolveBotCfgSanitizesAtrPeriodAndVolatilityClampOverrides() {
                         gain: 0,
                         symGain: 1.2,
                         volatilityThreshold: Number.NaN,
+                        maxSlopeOffset: 0.3,
+                        maxVolatilityOffset: 0.25,
                     },
                 },
             },
@@ -324,6 +328,8 @@ function testResolveBotCfgSanitizesAtrPeriodAndVolatilityClampOverrides() {
     assert.strictEqual(merged.atrPeriod, 15, 'positive fractional ATR period should be normalized to an integer');
     assert.strictEqual(merged.gain, 0, 'bot override should win for gain (0 disables dynamic weight)');
     assert.strictEqual(merged.symGain, 1.2, 'bot override should win for symGain');
+    assert.strictEqual(merged.maxSlopeOffset, 0.3, 'bot override should win for maxSlopeOffset base clamp');
+    assert.strictEqual(merged.maxVolatilityOffset, 0.25, 'bot override should win for maxVolatilityOffset base clamp');
     assert.strictEqual(
         merged.volatilityThreshold,
         MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_THRESHOLD,

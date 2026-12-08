@@ -131,6 +131,49 @@ function testAtrAllInvalidCandlesReturnNaN() {
         'insufficient rows for the period should remain a warmup 0');
 }
 
+function testAtrDefaultsAndInvalidPeriodsStayAligned() {
+    const candles = Array.from({ length: 50 }, (_, i) => [i, 100, 101, 99, 100, 1]);
+    const periodDefault = MARKET_ADAPTER.DYNAMIC_WEIGHT_ATR_PERIOD_DEFAULT;
+    const explicitDefaultSeries = computeATRSeries(candles, periodDefault);
+    const explicitDefaultValue = calculateATR(candles, periodDefault);
+    assert.deepStrictEqual(
+        computeATRSeries(candles),
+        explicitDefaultSeries,
+        'computeATRSeries default period should match DYNAMIC_WEIGHT_ATR_PERIOD_DEFAULT'
+    );
+    assert.strictEqual(
+        calculateATR(candles),
+        explicitDefaultValue,
+        'calculateATR default period should match DYNAMIC_WEIGHT_ATR_PERIOD_DEFAULT'
+    );
+
+    const invalidPeriods = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+    for (const invalidPeriod of invalidPeriods) {
+        assert.deepStrictEqual(
+            computeATRSeries(candles, invalidPeriod),
+            explicitDefaultSeries,
+            'non-finite periods should fall back to the tuned computeATRSeries default'
+        );
+        assert.strictEqual(
+            calculateATR(candles, invalidPeriod),
+            explicitDefaultValue,
+            'non-finite periods should fall back to the tuned calculateATR default'
+        );
+    }
+
+    // Runtime callers may supply numeric strings; preserve Math.round coercion.
+    assert.deepStrictEqual(
+        computeATRSeries(candles, String(periodDefault) as any),
+        explicitDefaultSeries,
+        'numeric-string periods should match an equivalent number'
+    );
+    assert.deepStrictEqual(
+        computeATRSeries(candles, `${periodDefault}.4` as any),
+        computeATRSeries(candles, periodDefault),
+        'numeric-string periods should retain Math.round coercion'
+    );
+}
+
 function testAtrSeriesExposesValidRangeCount() {
     const candles = [
         [1, 0, 101, 99, 100, 10],
@@ -686,6 +729,37 @@ function testEmbeddableDefaultsMirrorMarketAdapterConstants() {
         'computeVolatilityShift inline defaults should mirror MARKET_ADAPTER constants'
     );
 
+    // Effective ranges are a second hard-coded mirror inside the import-free
+    // browser-embedded strategy. Compare boundary equivalence, not just that
+    // today's shipped values happen to match.
+    const variance = 0.001;
+    const rangeOpts = {
+        threshold: 0,
+        clampValue: 5,
+        minWeight: MARKET_ADAPTER.DYNAMIC_WEIGHT_MIN_WEIGHT,
+        maxWeight: MARKET_ADAPTER.DYNAMIC_WEIGHT_MAX_WEIGHT,
+    };
+    assert.deepStrictEqual(
+        computeVolatilityShift(variance, { ...rangeOpts, exponent: 0, scaleX: 40 }),
+        computeVolatilityShift(variance, { ...rangeOpts, exponent: MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MIN, scaleX: 40 }),
+        'inline exponent lower clamp must mirror MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MIN'
+    );
+    assert.deepStrictEqual(
+        computeVolatilityShift(variance, { ...rangeOpts, exponent: 999, scaleX: 40 }),
+        computeVolatilityShift(variance, { ...rangeOpts, exponent: MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MAX, scaleX: 40 }),
+        'inline exponent upper clamp must mirror MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_EXPONENT_MAX'
+    );
+    assert.deepStrictEqual(
+        computeVolatilityShift(variance, { ...rangeOpts, exponent: 1, scaleX: 1 }),
+        computeVolatilityShift(variance, { ...rangeOpts, exponent: 1, scaleX: MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MIN }),
+        'inline scaleX lower clamp must mirror MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MIN'
+    );
+    assert.deepStrictEqual(
+        computeVolatilityShift(variance, { ...rangeOpts, exponent: 1, scaleX: 99999 }),
+        computeVolatilityShift(variance, { ...rangeOpts, exponent: 1, scaleX: MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MAX }),
+        'inline scaleX upper clamp must mirror MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MAX'
+    );
+
     // Kalman velocity smoothing Node defaults must mirror MARKET_ADAPTER constants.
     assert.strictEqual(
         KALMAN_VELOCITY_DEFAULTS.kalmanSmoothPct,
@@ -705,6 +779,7 @@ function main() {
     testAtrInvalidCandleBreaksTrueRangeChain();
     testAtrSupportsObjectCandles();
     testAtrAllInvalidCandlesReturnNaN();
+    testAtrDefaultsAndInvalidPeriodsStayAligned();
     testAtrSeriesExposesValidRangeCount();
     testAtrUsesEmaSmoothingNotWilder();
     testAtrScalarMatchesSeriesAfterBreakWarmup();

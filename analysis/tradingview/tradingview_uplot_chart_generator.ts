@@ -23,6 +23,7 @@ import {
     simulateGridResetSeries,
     gridSimSlopeSignal,
     gridSimPositiveNumber,
+    gridSimNonNegativeNumber,
     gridSimNonNegativeInt,
     gridSimResolveSlopeEstimator,
     GRID_RESET_NONE,
@@ -60,10 +61,10 @@ const RANGE_SPAN_DEFAULT = 1.55;
 // reused by state hydration and both compute paths so the sliders cannot drift
 // from the selector markup. lb/EMA/maxS mirror the centralized DW chart range;
 // persist follows the bot editor; maxAsym is the chart exploration window,
-// capped by the production ceiling.
+// with a local 0.55 chart cap and the production ceiling as backstop.
 const AS_LOOKBACK_MIN = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN;
 const AS_LOOKBACK_MAX = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX;
-const AS_EMA_MIN = Number(MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN.toFixed(3));
+const AS_EMA_MIN = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN;
 const AS_EMA_MAX = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MAX;
 // Log-mapped slider: position 0 = alpha 1 (off), 1000 = alpha AS_EMA_MIN.
 const AS_EMA_STEPS = 1000;
@@ -74,7 +75,8 @@ const AS_MAX_S_MAX = 0.2;
 // Log-mapped maxS slider: position 0 = 0.05 %/bar, 1000 = 0.2 %/bar.
 const AS_MAX_S_STEPS = 1000;
 const AS_ASYM_MIN = 0.15;
-const AS_ASYM_MAX = Math.min(0.55, MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR_MAX);
+const AS_ASYM_CHART_CAP = 0.55;
+const AS_ASYM_MAX = Math.min(AS_ASYM_CHART_CAP, MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR_MAX);
 
 function inferBaseIntervalSeconds(candles: unknown, fallback: number = 3600): number {
     if (!Array.isArray(candles) || candles.length < 2) return fallback;
@@ -459,6 +461,16 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         #data-age.is-outdated { color: #e08585; }
         #data-age.is-outdated::before { background: #ef5350; box-shadow: 0 0 0 2px rgba(239,83,80,0.18); }
         #data-age.is-unknown::before { background: #475569; box-shadow: none; }
+        /* Refresh: re-run the generating command, then reload (works when served via dexbot tv ... --serve). */
+        .refresh-form { display: inline-flex; margin: 0; }
+        .refresh-btn { display: inline-flex; align-items: center; gap: 5px; font: inherit; font-size: 12px; font-weight: 600; line-height: 1; color: #cbd5e1; background: rgba(255,255,255,0.05); border: 1px solid #334155; border-radius: 999px; padding: 5px 11px; cursor: pointer; letter-spacing: 0.2px; transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease; }
+        .refresh-btn:hover { background: rgba(255,255,255,0.1); border-color: #475569; color: #f5f8fb; }
+        .refresh-btn:focus-visible { outline: 2px solid #3b82f6; outline-offset: 1px; }
+        .refresh-btn:disabled { opacity: 0.6; cursor: progress; }
+        .refresh-btn .refresh-icon { display: inline-block; }
+        .refresh-btn.is-busy .refresh-icon { animation: refresh-spin 0.8s linear infinite; }
+        .refresh-btn.is-error { color: #fca5a5; border-color: #ef5350; }
+        @keyframes refresh-spin { to { transform: rotate(360deg); } }
         #toolbar { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
         .toolbar-row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px 12px; align-items: center; }
         .group { display: inline-flex; align-items: center; gap: 8px; padding-left: 12px; border-left: 1px solid #263241; }
@@ -705,6 +717,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         <div id="topbar">
             <div id="brand">
                 <div id="title-row">
+                    <form class="refresh-form" method="post" action="/__refresh"><button type="submit" id="refresh-btn" class="refresh-btn" title="Refresh: re-run the command that generated this chart, then reload. Needs the local server: start with dexbot tv … --serve." aria-label="Refresh chart"><span class="refresh-icon" aria-hidden="true">⟳</span><span class="refresh-label">Refresh</span></button></form>
                     <div id="title">${escapeHtml(title)}</div>
                     <span id="data-age" title="Age of the newest candle, recomputed live in the browser. Fresh: under 24h, stale: 1–7 days, out of date: over a week.">—</span>
                 </div>
@@ -807,7 +820,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                             </span>
                             <span class="as-val" id="as-lb-val" data-default="${amaSlopeDefaults.lb}">${amaSlopeKnobs.lb}</span>
                         </div>
-                        <div class="indicator ama-slope-knob" title="Slope EMA alpha, logarithmic: left = 1 (off), right = ${AS_EMA_MIN} (heaviest); blue tick = constants default">
+                        <div class="indicator ama-slope-knob" title="Slope EMA alpha, logarithmic: left = 1 (off), right = ${AS_EMA_MIN.toFixed(4)} (heaviest); blue tick = constants default">
                             <span class="tag">ema</span>
                             <span class="as-slider-wrap">
                                 <input type="range" id="as-ema" min="0" max="${AS_EMA_STEPS}" step="1" value="${asEmaToSlider(amaSlopeKnobs.ema)}" style="width:90px;vertical-align:middle">
@@ -865,6 +878,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
     </div>
 
     <script id="payload" type="application/json">${serializeJsonForScript(payload)}</script>
+
     <script>
     (function () {
         const payload = JSON.parse(document.getElementById('payload').textContent);
@@ -1803,7 +1817,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         // Same centralized range the bot editor and the DW research chart use,
         // so an unnormalized payload cannot silently widen the slope window.
         const GRID_SIM_LOOKBACK_BARS_BOUNDS = ${serializeJsonForScript({ MIN: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN, MAX: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX })};
-        ${embedFunctionSources([computeAverageAmaSlopePct, computeAmaSlopeClipThreshold, resolveBaseBounds, computeAsymmetricBoundsMetrics, applyAsymmetricBounds, applyNarrowingSideGuard, parseRelativeMultiplier, percentileFromSorted, createAmaSlopeClipTracker, gridSimPositiveNumber, gridSimNonNegativeInt, gridSimSlopeSignal, gridSimResolveSlopeEstimator, computeHuberWindowSlopePct, computeAmaSlopeEmaSeries, simulateGridResetSeries])}
+        ${embedFunctionSources([computeAverageAmaSlopePct, computeAmaSlopeClipThreshold, resolveBaseBounds, computeAsymmetricBoundsMetrics, applyAsymmetricBounds, applyNarrowingSideGuard, parseRelativeMultiplier, percentileFromSorted, createAmaSlopeClipTracker, gridSimPositiveNumber, gridSimNonNegativeNumber, gridSimNonNegativeInt, gridSimSlopeSignal, gridSimResolveSlopeEstimator, computeHuberWindowSlopePct, computeAmaSlopeEmaSeries, simulateGridResetSeries])}
         // One slope window for every consumer on this page. The band must not
         // stay pinned to the shared constant while the replay honours a
         // bot-configured lookbackBars: that split let the plotted range and the
@@ -1822,10 +1836,9 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             };
         }
         function resolveSlopeLookbackBars() {
-            const override = amaSlopeOverride();
-            const fromGridSim = override ? override.lookbackBars : Number(gridSimCfg && gridSimCfg.lookbackBars);
+            const fromKnobs = amaSlopeOverride().lookbackBars;
             const fromConstants = Number(payload.rangeSlope && payload.rangeSlope.lookbackBars);
-            const value = Number.isFinite(fromGridSim) && fromGridSim > 0 ? fromGridSim : fromConstants;
+            const value = Number.isFinite(fromKnobs) && fromKnobs > 0 ? fromKnobs : fromConstants;
             const bars = Number.isFinite(value) && value > 0
                 ? Math.round(value)
                 : ${MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS};
@@ -1839,10 +1852,9 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         // embedded replay uses), so an unnormalized payload cannot plot an
         // alpha the bot would have replaced at read time.
         function resolveSlopeEmaAlpha() {
-            const override = amaSlopeOverride();
-            const fromGridSim = override ? override.emaAlpha : Number(gridSimCfg && gridSimCfg.emaAlpha);
+            const fromKnobs = amaSlopeOverride().emaAlpha;
             const fromRangeSlope = Number(payload.rangeSlope && payload.rangeSlope.emaAlpha);
-            const value = Number.isFinite(fromGridSim) && fromGridSim > 0 ? fromGridSim : fromRangeSlope;
+            const value = Number.isFinite(fromKnobs) && fromKnobs > 0 ? fromKnobs : fromRangeSlope;
             return Number.isFinite(value) && value > 0
                 ? Math.max(GRID_SIM_EMA_ALPHA_BOUNDS.MIN, Math.min(GRID_SIM_EMA_ALPHA_BOUNDS.MAX, value))
                 : ${JSON.stringify(defaultEmaAlpha)};
@@ -1917,7 +1929,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             // comes straight from gridSimCfg, i.e. from the same resolved value
             // the Range tilt reads through resolveSlopeLookbackBars(), so both
             // consumers sample the identical window.
-            const asOverride = amaSlopeOverride();
+            const slopeKnobs = amaSlopeOverride();
             const gridSimSlopeFactorPct = Number(gridSimCfg.slopeDeltaThresholdFactorPct);
             const cfg = Object.assign({}, gridSimCfg, {
                 warmupBars: warmupBars,
@@ -1927,14 +1939,12 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 // row re-points all three replay knobs together.
                 emaAlpha: resolveSlopeEmaAlpha(),
                 slopeEstimator: resolveChartSlopeEstimator(),
-                ...(asOverride ? {
-                    lookbackBars: asOverride.lookbackBars,
-                    slopePersistBars: asOverride.slopePersistBars,
-                    maxSlopePct: asOverride.maxSlopePct,
-                    ...(Number.isFinite(gridSimSlopeFactorPct) && gridSimSlopeFactorPct > 0
-                        ? { slopeDeltaThresholdPercent: (gridSimSlopeFactorPct / 100) * asOverride.maxSlopePct }
-                        : {}),
-                } : {}),
+                lookbackBars: slopeKnobs.lookbackBars,
+                slopePersistBars: slopeKnobs.slopePersistBars,
+                maxSlopePct: slopeKnobs.maxSlopePct,
+                ...(Number.isFinite(gridSimSlopeFactorPct) && gridSimSlopeFactorPct > 0
+                    ? { slopeDeltaThresholdPercent: (gridSimSlopeFactorPct / 100) * slopeKnobs.maxSlopePct }
+                    : {}),
             });
             return simulateGridResetSeries(baseAma, cfg);
         }
@@ -1958,12 +1968,9 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 ? Number(gridCfg.incrementPercent)
                 : (Number(gridSimCfg.incrementPercent) > 0 ? Number(gridSimCfg.incrementPercent) : null);
             const minSlots = Math.floor(Number(gridCfg && gridCfg.minScaleSlots) > 0 ? Number(gridCfg.minScaleSlots) : (Number(gridSimCfg.minScaleSlots) || 0));
-            const asOverride = amaSlopeOverride();
-            const maxAsym = asOverride ? asOverride.maxAsymmetryFactor
-                : gridCfg && Number(gridCfg.maxAsymmetryFactor) > 0
-                    ? Number(gridCfg.maxAsymmetryFactor)
-                    : (Number(gridSimCfg.maxAsymmetryFactor) > 0 ? Number(gridSimCfg.maxAsymmetryFactor) : ${MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR});
-            const maxSlopeOffset = gridSimPositiveNumber(gridSimCfg.maxSlopeOffset, ${MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP});
+            const slopeKnobs = amaSlopeOverride();
+            const maxAsym = slopeKnobs.maxAsymmetryFactor;
+            const maxSlopeOffset = gridSimNonNegativeNumber(gridSimCfg.maxSlopeOffset, ${MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP});
             const span = Math.min(${RANGE_SPAN_MAX}, Math.max(${RANGE_SPAN_MIN}, Number(currentRangeSpan) > 0 ? Number(currentRangeSpan) : ${RANGE_SPAN_DEFAULT}));
             // Absolute bot bounds are fixed price levels; relative ("Nx") bounds
             // travel with the accepted center. Each side resolves independently so
@@ -2014,22 +2021,16 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             const slopeCfg = payload.rangeSlope || {};
             const gridCfg = payload.grid || null;
             const lookback = resolveSlopeLookbackBars();
-            const asOverride = amaSlopeOverride();
-            const maxSlope = asOverride ? asOverride.maxSlopePct
-                : (Number(slopeCfg.maxSlopePct) > 0 ? Number(slopeCfg.maxSlopePct) : ${MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT});
+            const slopeKnobs = amaSlopeOverride();
+            const maxSlope = slopeKnobs.maxSlopePct;
             const neutral = Number.isFinite(Number(gridSimCfg?.neutralZonePct))
                 ? Number(gridSimCfg.neutralZonePct)
                 : (Number(slopeCfg.neutralZonePct) >= 0 ? Number(slopeCfg.neutralZonePct) : 0);
-            const maxSlopeOffset = gridSimPositiveNumber(
+            const maxSlopeOffset = gridSimNonNegativeNumber(
                 gridSimCfg?.maxSlopeOffset,
                 Number(slopeCfg.maxSlopeOffset) > 0 ? Number(slopeCfg.maxSlopeOffset) : ${MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP}
             );
-            const maxAsym = asOverride ? asOverride.maxAsymmetryFactor
-                : gridCfg && Number(gridCfg.maxAsymmetryFactor) > 0
-                    ? Number(gridCfg.maxAsymmetryFactor)
-                    : (Number(gridSimCfg?.maxAsymmetryFactor) > 0
-                        ? Number(gridSimCfg.maxAsymmetryFactor)
-                        : (Number(slopeCfg.maxAsymmetryFactor) > 0 ? Number(slopeCfg.maxAsymmetryFactor) : ${MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR}));
+            const maxAsym = slopeKnobs.maxAsymmetryFactor;
             const inc = gridCfg && Number(gridCfg.incrementPercent) > 0 ? Number(gridCfg.incrementPercent) : null;
             const minSlots = Math.floor(Number(gridCfg && gridCfg.minScaleSlots) > 0 ? Number(gridCfg.minScaleSlots) : (Number(gridSimCfg?.minScaleSlots) > 0 ? Number(gridSimCfg.minScaleSlots) : (Number(slopeCfg.minScaleSlots) || 0)));
             // User x-range span (slider ${RANGE_SPAN_MIN}x–${RANGE_SPAN_MAX}x, default ${RANGE_SPAN_DEFAULT}x): the only
@@ -2059,7 +2060,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             // persistBars<=1 would drop the price-rule re-seeding; gating on
             // bandPersistGate alone would do the same. Only fall back to a
             // local slope-only gate for pool/no-gridSim charts.
-            const bandPersistBars = Math.max(1, Math.round(asOverride.slopePersistBars));
+            const bandPersistBars = Math.max(1, Math.round(slopeKnobs.slopePersistBars));
             const gridSimSlopeDeltaThr = Number(gridSimCfg && gridSimCfg.slopeDeltaThresholdPercent);
             const gridSimSlopeArmed = !!(gridSimCfg && gridSimCfg.slopeEnabled === true && Number.isFinite(gridSimSlopeDeltaThr) && gridSimSlopeDeltaThr > 0);
             const gridSimSlopeFactor = Number(gridSimCfg && gridSimCfg.slopeDeltaThresholdFactorPct);
@@ -4199,21 +4200,21 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 priceChart.root.appendChild(panel);
             }
             if (!gridSimCfg || !currentGridSimEnabled || !currentSimStats) { panel.style.display = 'none'; return; }
-            const asOverride = amaSlopeOverride();
+            const slopeKnobs = amaSlopeOverride();
             const st = currentSimStats;
             const priceThr = gridSimCfg.priceDeltaThresholdPercent;
             const gridSimSlopeFactorPct = Number(gridSimCfg.slopeDeltaThresholdFactorPct);
             const baseSlopeThr = gridSimCfg.slopeDeltaThresholdPercent;
-            const slopeThr = (asOverride && Number.isFinite(gridSimSlopeFactorPct) && gridSimSlopeFactorPct > 0)
-                ? (gridSimSlopeFactorPct / 100) * asOverride.maxSlopePct
+            const slopeThr = Number.isFinite(gridSimSlopeFactorPct) && gridSimSlopeFactorPct > 0
+                ? (gridSimSlopeFactorPct / 100) * slopeKnobs.maxSlopePct
                 : baseSlopeThr;
             panel.style.display = 'block';
             let html = '<div style="color:#c084fc">sim grid resets: ' + st.resets + ' <span style="color:#f59e0b">\u03941 ' + st.priceResets + '</span> <span style="color:#22d3ee">\u0394s ' + st.slopeResets + '</span></div>';
             html += '<div style="color:#e8eef5">AMA \u0394 ' + (Number.isFinite(priceThr) ? Number(priceThr).toFixed(2) + '%' : '-') + ' <span style="color:#8b949e">(' + fmtSimSource(gridSimCfg.priceSource) + ')</span></div>';
             html += '<div style="color:#e8eef5">Slope \u0394 ' + (Number.isFinite(slopeThr) ? Number(slopeThr).toFixed(4) + '%/bar' : '-')
                 + ' <span style="color:#8b949e">(' + fmtSimSource(gridSimCfg.slopeSource) + (st.slopeTriggerArmed ? '' : ', off')
-                + (Number(asOverride ? asOverride.slopePersistBars : gridSimCfg.slopePersistBars) > 1
-                    ? ', persist ' + Number(asOverride ? asOverride.slopePersistBars : gridSimCfg.slopePersistBars) : '')
+                + (Number(slopeKnobs.slopePersistBars) > 1
+                    ? ', persist ' + Number(slopeKnobs.slopePersistBars) : '')
                 + (Number.isFinite(Number(st.emaAlpha)) && Number(st.emaAlpha) < 1 ? ', ema ' + Number(st.emaAlpha).toFixed(3) : '') + ')</span></div>';
             if (st.lastResetIndex != null) {
                 const last = currentCandles[Math.max(0, Math.min(currentCandles.length - 1, currentSimLastIdx ?? 0))];

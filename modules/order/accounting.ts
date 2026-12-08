@@ -1562,7 +1562,8 @@ class Accountant {
                   // is no longer bounded by MAX_RECOVERY_ATTEMPTS, and the zero
                   // count also opens the RECOVERY_RETRY_INTERVAL_MS cooldown
                   // gate — each clean validation is fresh evidence that closes
-                  // the episode (still once per fill cycle via _recoveryAttempted).
+                  // the episode. `_recoveryAttempted` is legacy cycle
+                  // bookkeeping retained for callers; it does not gate recovery.
                   let fundsValidated = false;
                   let driftReason = '';
                   try {

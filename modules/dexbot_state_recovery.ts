@@ -448,67 +448,75 @@ async function recoverFromPersistedGrid(bot: BotLike) {
 
         // Truncated-read guard: syncing on a partial get_full_accounts window
         // would virtualize live ACTIVE slots (pass-1 phantom cleanup) and
-        // re-create them as duplicates. A reload that cannot reconcile with
-        // chain did not complete its contract — fail so the caller escalates
-        // to a structural resync (which defers the same way on a clean read).
-        // `deferEmpty: true`: an empty read is ambiguous (a lagging node that
-        // missed a just-broadcast tx) and must NOT be treated as "no live
-        // orders". An ambiguous/empty/truncated read routes through the
-        // ID-fallback below and, regardless, must not publish the unmapped-
-        // startup ownership snapshot (fail-closed) — only a COMPLETE read may
-        // clear or recompute `_unmappedStartupOrderIds`.
+        // re-create them as duplicates. Fail closed unless the read is complete;
+        // an explicitly empty + untruncated read is authoritative, not lagging.
+        // `deferEmpty` initially defers ambiguity so the truncated path can try
+        // ID-based recovery; `readOpenOrdersGuarded` tells us which kind it was.
+        let chainReadDeferredKind: 'TRUNCATED' | 'EMPTY' | null = null;
         let chainOpenOrders = await readOpenOrdersGuarded(chainOrders, accountRef, {
             log: (message: string, level?: string) => bot.manager.logger.log(message, level),
             label: 'RECOVERY',
             detail: 'full grid reload from persisted snapshot',
             deferEmpty: true,
+            onDeferred: (kind) => { chainReadDeferredKind = kind; },
         });
-        // True only when `readOpenOrdersGuarded` returned a full, untruncated
-        // snapshot (not null) AND no partial ID-fallback was used. The
-        // unmapped-startup ownership snapshot is published ONLY when this is
-        // true; otherwise the previous `_unmappedStartupOrderIds` is kept.
+        // Publish unmapped ownership ONLY for a complete, untruncated,
+        // non-ambiguous read; partial ID-fallback keeps the previous gate.
         let chainReadComplete = chainOpenOrders !== null;
+        let chainOpenOrdersEmptyAuthoritative = false;
         if (chainOpenOrders === null) {
-            // Window read truncated or empty: fall back to an ID-based read of
-            // the order ids the persisted snapshot already tracks. This
-            // recovers the bot's own orders (including creates adopted by id
-            // after a refused COW commit, whose ids are now persisted) even
-            // when the account exceeds the get_full_accounts window — without
-            // virtualizing live ACTIVE slots. It cannot discover brand-new
-            // orphans whose ids are nowhere in the snapshot, so the result is
-            // a PARTIAL read (`chainReadComplete=false`): those orphans are
-            // prevented at source by the COW adoption path
-            // (adoptPlacedBatchFromChain reads by id immediately after
-            // broadcast), and `_unmappedStartupOrderIds` must stay fail-closed
-            // rather than being recomputed from an incomplete list. When no
-            // known ids are available, still defer.
-            const knownIds = (persistedGrid || [])
-                .map((s: unknown) => (s as { orderId?: string } | null)?.orderId)
-                .filter((id: unknown) => id && /^1\.7\.\d+$/.test(String(id)));
-            let recoveredById: ChainOrder[] | null = null;
-            if (knownIds.length > 0 && typeof chainOrders.batchReadOrders === 'function') {
-                try {
-                    const map = await Promise.resolve(chainOrders.batchReadOrders(knownIds as string[]));
-                    const byId: ChainOrder[] = [];
-                    if (map && typeof (map as Map<string, ChainOrder>).forEach === 'function') {
-                        (map as Map<string, ChainOrder>).forEach((o) => { if (o) byId.push(o); });
-                    }
-                    recoveredById = byId;
-                } catch (byIdErr) {
-                    bot.manager.logger.log(`[RECOVERY] ID-based fallback read failed: ${getErrorMessage(byIdErr)}`, 'warn');
-                }
-            }
-            if (recoveredById && recoveredById.length > 0) {
+            if (chainReadDeferredKind === 'EMPTY') {
+                // Explicitly accept a complete empty + untruncated read as
+                // authoritative for persisted-grid reload. Orders filled or
+                // cancelled while offline need no id recovery; reconcile stale
+                // persisted slots against empty. Truncated / invalid / lagging
+                // UNKNOWN reads never reach this branch; lagging-node safety is
+                // provided by readOpenOrdersGuarded's truncated flag, while a
+                // complete-empty lagging response cannot be distinguished here.
+                chainOpenOrders = [];
+                chainReadComplete = true;
+                chainOpenOrdersEmptyAuthoritative = true;
                 bot.manager.logger.log(
-                    `[RECOVERY] Window truncated; recovered ${recoveredById.length}/${knownIds.length} known order(s) by id instead of deferring`,
-                    'warn'
+                    '[RECOVERY] Chain open-order read is explicitly empty on an untruncated snapshot; ' +
+                    'accepting empty as authoritative for persisted-grid reload',
+                    'info'
                 );
-                chainOpenOrders = recoveredById;
-                // Partial: `knownIds` are exactly the persisted own ids; an
-                // unmapped live order has no slot and cannot appear here.
-                chainReadComplete = false;
             } else {
-                return { success: false, reason: 'truncated open-order read; full grid reload deferred' };
+                // Window read truncated: fall back to an ID-based read of ids
+                // already tracked by the persisted snapshot. This recovers own
+                // orders without virtualizing live ACTIVE slots. It cannot
+                // discover orphans absent from the snapshot, so it remains a
+                // PARTIAL read (`chainReadComplete=false`); fail-closed
+                // `_unmappedStartupOrderIds` stays intact. A complete empty read
+                // never reaches this ambiguous fallback.
+                const knownIds = (persistedGrid || [])
+                    .map((s: unknown) => (s as { orderId?: string } | null)?.orderId)
+                    .filter((id: unknown) => id && /^1\.7\.\d+$/.test(String(id)));
+                let recoveredById: ChainOrder[] | null = null;
+                if (knownIds.length > 0 && typeof chainOrders.batchReadOrders === 'function') {
+                    try {
+                        const map = await Promise.resolve(chainOrders.batchReadOrders(knownIds as string[]));
+                        const byId: ChainOrder[] = [];
+                        if (map && typeof (map as Map<string, ChainOrder>).forEach === 'function') {
+                            (map as Map<string, ChainOrder>).forEach((o) => { if (o) byId.push(o); });
+                        }
+                        recoveredById = byId;
+                    } catch (byIdErr) {
+                        bot.manager.logger.log(`[RECOVERY] ID-based fallback read failed: ${getErrorMessage(byIdErr)}`, 'warn');
+                    }
+                }
+                if (recoveredById && recoveredById.length > 0) {
+                    bot.manager.logger.log(
+                        `[RECOVERY] Window truncated; recovered ${recoveredById.length}/${knownIds.length} known order(s) by id instead of deferring`,
+                        'warn'
+                    );
+                    chainOpenOrders = recoveredById;
+                    // Partial: `knownIds` are exactly the persisted own ids; an
+                    // unmapped live order has no slot and cannot appear here.
+                    chainReadComplete = false;
+                } else {
+                    return { success: false, reason: 'truncated open-order read; full grid reload deferred' };
+                }
             }
         }
 
@@ -516,9 +524,11 @@ async function recoverFromPersistedGrid(bot: BotLike) {
             return { success: false, reason: 'truncated open-order read; full grid reload deferred' };
         }
 
-        if (chainOpenOrders.length > 0 && bot.manager?.syncFromOpenOrders) {
+        if (bot.manager?.syncFromOpenOrders
+            && (chainOpenOrders.length > 0 || chainOpenOrdersEmptyAuthoritative)) {
             await bot.manager.syncFromOpenOrders(chainOpenOrders, {
                 skipAccounting: true,
+                ...(chainOpenOrdersEmptyAuthoritative ? { emptyIsAuthoritative: true } : {}),
             });
         }
 

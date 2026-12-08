@@ -1,10 +1,12 @@
-# AMA-Slope Window Decision — 16h + Persistence Gate
+# AMA-Slope Window Decision — History + Current Shipped State
 
-Status: **applied** (window `20` → `16`, persistence gate enabled by default).
+Status: **applied**; the historical evaluation framed window `20` → `16` and
+persistence enabled. **Current shipped values:** `DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS=1`,
+`AMA_SLOPE_PERSIST_BARS=5`, `DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA=0.077`.
 Related: `docs/GRID_RECALCULATION.md` §4, `market_adapter/README.md`,
 `analysis/trend_detection/README.md`, `analysis/tradingview/README.md`.
 
-## Decision
+## Decision (historical at the time; current shipped overrides are listed above)
 
 - `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS`: **20 → 16** (Huber window;
   user-facing minimum is `DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN=1`; canonical
@@ -12,8 +14,8 @@ Related: `docs/GRID_RECALCULATION.md` §4, `market_adapter/README.md`,
   still followed by EMA; explicit no-Huber + EMA-only is exactly `LB=1`, NOT EMA
   on raw price; `LB=0` is invalid (rejected / clamped up to `LB=1`).
 - `MARKET_ADAPTER.AMA_SLOPE_PERSIST_ENABLED`: **false → true**; gate length
-  `AMA_SLOPE_PERSIST_BARS = 4` (initially 3, raised to 4 on 2026-12-02 after
-  fill-model sweep evidence showed fewer slope resets and lower churn).
+  `AMA_SLOPE_PERSIST_BARS = 5` (initially 3, raised to 4 on 2026-12-02, then
+  to 5 in the shipped `e9c71359` retune; history only — current default is 5).
 
 No estimator change. The canonical slope stays `computeHuberWindowSlopePct`
 (Huber-robust regression of `ln(AMA)`).
@@ -80,7 +82,7 @@ node dist/analysis/trend_detection/backtest_ama_slope_huber.js \
 ```
 (`none` == production; see `analysis/trend_detection/huber_scale_variants.ts`.)
 
-## EMA on the slope — default alpha 0.25
+## EMA on the slope — default alpha 0.077
 
 The published `slopePct` (and therefore the offset channel and the grid-reset
 delta) is now a recursive EMA over the per-bar Huber slope, not the raw Huber
@@ -98,15 +100,15 @@ definition, embedded verbatim into the DW research chart via
 Default `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA = 0.077` adds
 `(1-alpha)/alpha ≈ 12` bars of lag. At the previous 0.2 default it cut the worst
 bar-to-bar slope jump by ~60% (0.076 → 0.032 %/bar) without changing the slope
-distribution's median or p90; 0.25 is lighter (measured ~0.8 bar less lag on
-the 1h pool). Range `[2/97, 1]`: `2/97` is the
+distribution's median or p90; 0.25 would be lighter (measured ~0.8 bar less lag
+on the 1h pool; history only — shipped default is 0.077). Range `[2/97, 1]`: `2/97` is the
 96-bar variance-equivalent alpha (`2/(N+1)`);
 `1` disables smoothing.
-Override per deployment in `dexbot bot` → General Settings → `7) AMA-Slope`
-(key `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` in
-`profiles/general.settings.json`), per market/bot via `amaSlope.emaAlpha` in
-`profiles/market_adapter_settings.json`, or per bot in that bot's `bots.json`
-entry (editor section `7`), which wins over the earlier layers. The slope gate
+Override per deployment in `profiles/general.settings.json`
+(key `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA`), per market/bot via
+`amaSlope.emaAlpha` in `profiles/market_adapter_settings.json`, or per bot in
+that bot's `bots.json` entry (`dexbot bot` editor section `7) AMA-Slope`),
+which wins over the earlier layers. The slope gate
 length follows the same layering: `amaSlope.persistBars` in that bot's editor
 section `7` (`persist`, `0`–`10`, default from `AMA_SLOPE_PERSIST_BARS`), with `0`/`1`
 restoring fire-on-first-crossing; the global constant (merged from
@@ -120,18 +122,16 @@ with the previously stored raw baseline; magnitudes are close and the gate is
 direction-aware, so this normally costs at most one recenter. Rollback: set
 `amaSlope.emaAlpha: 1` (or the global constant to `1`) — no schema change.
 
-**Operational sign-off — slower reversal response.** Smoothing is bought with
-lag: at the default `alpha = 0.25` the EMA mean lag is `(1-alpha)/alpha ≈ 3`
+**Operational note — slower reversal response.** Smoothing is bought with
+lag: at the default `alpha = 0.077` the EMA mean lag is `(1-alpha)/alpha ≈ 12`
 bars. The slope-delta reset then still needs `AMA_SLOPE_PERSIST_BARS`
-consecutive confirming bars (default `4`), so a genuine trend reversal needs
-roughly **7 confirming bars** before the grid recenters, versus about `3` on
-ungated raw Huber. Sparse pools trade fewer bars per day, so that delay can be
-material in wall-clock time. Enabling the default (any `alpha < 1`) on live bots is an
-explicit operational decision: accept the slower reversal in exchange for
-one-trade spike suppression, or tune `amaSlope.emaAlpha` toward `1` and/or
-`amaSlope.persistBars` down where fast recentering matters more. Setting
-`amaSlope.emaAlpha: 1` restores the original confirmation count without
-touching any other setting.
+consecutive confirming bars (default `5`), so a genuine trend reversal needs
+roughly **17 confirming bars** before the grid recenters, versus about `5` with
+EMA disabled at the same persistence gate. Sparse pools trade fewer bars per
+day, so that delay can be material in wall-clock time. Tune
+`amaSlope.emaAlpha` toward `1` and/or `amaSlope.persistBars` down where fast
+recentering matters more. Setting `amaSlope.emaAlpha: 1` removes EMA lag
+without touching any other setting.
 
 ## Fill-model drawdown — the window effect is pool-dependent
 

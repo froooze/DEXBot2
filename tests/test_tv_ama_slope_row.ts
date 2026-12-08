@@ -70,7 +70,7 @@ check('third line exposes the five knobs with the requested bounds', () => {
     assert.deepStrictEqual(slider('as-lb'), { min: 1, max: 24 });
     // EMA position is log-mapped to alpha 1 (left) → 0.0206 (right).
     assert.deepStrictEqual(slider('as-ema'), { min: 0, max: 1000 });
-    assert.ok(html.includes('logarithmic: left = 1 (off), right = 0.021'), 'EMA knob documents the log range');
+    assert.ok(html.includes('logarithmic: left = 1 (off), right = 0.0206'), 'EMA knob documents the log range');
     assert.ok(html.includes('function asEmaToSlider(') && html.includes('function asSliderToEma('), 'log mapping helpers');
     assert.deepStrictEqual(slider('as-persist'), { min: 0, max: 10 });
     // maxS position is log-mapped to 0.05 → 0.2 %/bar.
@@ -137,9 +137,9 @@ check('controls are persisted and drive both compute paths', () => {
     assert.ok(html.includes('function amaSlopeOverride()'), 'one override source feeds all consumers');
     assert.ok(html.includes("id('as-lb').value") || html.includes("getElementById('as-lb').value"), 'slider hydration');
     assert.ok(html.includes("'as-max-asym'].forEach"), 'slider input listeners');
-    assert.ok(html.includes('slopePersistBars: asOverride.slopePersistBars'), 'persist feeds the replay');
-    assert.ok(html.includes('maxSlopePct: asOverride.maxSlopePct'), 'maxS feeds the replay');
-    assert.ok(html.includes('asOverride ? asOverride.maxAsymmetryFactor'), 'maxAsym feeds the tilt and sim range');
+    assert.ok(html.includes('slopePersistBars: slopeKnobs.slopePersistBars'), 'persist feeds the replay');
+    assert.ok(html.includes('maxSlopePct: slopeKnobs.maxSlopePct'), 'maxS feeds the replay');
+    assert.ok(html.includes('const maxAsym = slopeKnobs.maxAsymmetryFactor'), 'maxAsym feeds the tilt and sim range');
 });
 
 check('pool charts keep the row with default seeds', () => {
@@ -181,9 +181,9 @@ check('slope delta threshold follows 8%-of-max factor from config/constants', ()
         'band should read the slope threshold factor from gridSim config');
     assert.ok(html.includes('(gridSimSlopeFactor / 100) * maxSlope'),
         'armed band threshold should be recomputed as factor% of maxS knob');
-    assert.ok(html.includes('slopeDeltaThresholdPercent: (gridSimSlopeFactorPct / 100) * asOverride.maxSlopePct'),
+    assert.ok(html.includes('slopeDeltaThresholdPercent: (gridSimSlopeFactorPct / 100) * slopeKnobs.maxSlopePct'),
         'grid sim replay should recompute threshold when maxS knob changes');
-    assert.ok(html.includes('const slopeThr = (asOverride && Number.isFinite(gridSimSlopeFactorPct) && gridSimSlopeFactorPct > 0)'),
+    assert.ok(html.includes('const slopeThr = Number.isFinite(gridSimSlopeFactorPct) && gridSimSlopeFactorPct > 0'),
         'panel should display the effective knob-adjusted slope threshold');
 });
 

@@ -235,6 +235,7 @@ export interface BotLike {
   // fence surfaces instead of spinning silently.
   _structuralGridResyncFenceRetryCount?: number;
   _structuralGridResyncFenceRetryStartedAt?: number | null;
+  _structuralGridResyncFenceRetryEscalatedAt?: number | null;
   _postRecoveryRebalanceDefers: number;
   _lastDeferredDustCount: number;
   _deferredFillRetryWaits: number;
@@ -1331,7 +1332,12 @@ export interface OrderManagerLike {
   _boundaryShiftBudget?: unknown;
   _persistenceWarning?: unknown;
   _recoveryExhaustedAt?: number | null;
-  _bootstrapFundDrift?: { reason: string; detectedAt: number } | null;
+  _bootstrapFundDrift?: {
+      reason: string;
+      detectedAt: number;
+      blockedCycles?: number;
+      escalatedAt?: number | null;
+  } | null;
   _unmappedStartupOrderIds?: string[];
   _startupOwnershipResyncRetryUsed?: boolean;
   _startupOwnershipResyncRetryPending?: boolean;

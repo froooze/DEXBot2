@@ -941,7 +941,15 @@ class SyncEngine {
         // resets the counter.
         if (parsedChainOrders.size === 0) {
             const gridOrderIds = (Array.from(mgr.orders.values()) as ManagedOrder[]).filter((o) => o?.orderId).length;
-            if (gridOrderIds > 0) {
+            if (options.emptyIsAuthoritative === true) {
+                // The caller obtained a complete, untruncated EMPTY read; no
+                // confirming re-read or suspect-empty countdown is needed.
+                mgr._suspectEmptyReads = { count: 0, firstAt: 0 };
+                mgr.logger?.log?.(
+                    '[SYNC] Authoritative empty read — reconciling persisted grid to empty account',
+                    'info'
+                );
+            } else if (gridOrderIds > 0) {
                 const suspect = mgr._suspectEmptyReads ?? { count: 0, firstAt: 0 };
                 suspect.count += 1;
                 if (!suspect.firstAt) suspect.firstAt = Date.now();

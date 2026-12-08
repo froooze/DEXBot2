@@ -250,6 +250,15 @@ check('accepted trend/offset come from the clipped slope, frozen between resets'
     }
 });
 
+check('explicit zero maxSlopeOffset disables directional tilt instead of falling back', () => {
+    const base = { maxSlopePct: 0.09, neutralZonePct: 0, maxSlopeOffset: 0 };
+    assert.strictEqual(gridSimSlopeSignal(0.09, Infinity, base).slopeOffset, 0);
+    assert.strictEqual(
+        gridSimSlopeSignal(0.09, Infinity, { ...base, maxSlopeOffset: 0.5 }).slopeOffset,
+        0.5,
+    );
+});
+
 check('a slope inside the neutral zone stays NEUTRAL with zero offset', () => {
     const cfg = { ...SLOPE_CFG, priceDeltaThresholdPercent: 1000, neutralZonePct: 0.5, maxSlopePct: 0.09, lookbackBars: 1, erPeriod: 1, warmupBars: 2 };
     const sim = simulateGridResetSeries(geometric(100, 0.2, 6), cfg);

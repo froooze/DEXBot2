@@ -34,7 +34,10 @@ import { resolveConfiguredPriceBound } from '../../modules/order/utils/order.js'
 import { parseRelativeMultiplier } from '../../modules/order/utils/math.js';
 import { getAmaWarmupBars } from '../../market_adapter/core/strategies/ama.js';
 import { MarketAdapterService } from '../../market_adapter/core/market_adapter_service.js';
-import { normalizeAmaSlopeEmaAlpha } from '../../market_adapter/core/config_normalizers.js';
+import {
+    deriveDynamicWeightOffsetClamp,
+    normalizeAmaSlopeEmaAlpha,
+} from '../../market_adapter/core/config_normalizers.js';
 import {
     DEFAULTS,
     applyRuntimeDefaultsFromGeneralSettings,
@@ -257,9 +260,10 @@ function resolveGridResetSimConfig({ botKey, bot, ama, overrides }: {
         neutralZonePct: Number.isFinite(Number(botCfg?.amaSlope?.neutralZonePct))
             ? Number(botCfg?.amaSlope?.neutralZonePct)
             : MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_NEUTRAL_ZONE_PCT,
-        maxSlopeOffset: firstPositive(
-            [botCfg?.maxSlopeOffset],
-            MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP,
+        maxSlopeOffset: deriveDynamicWeightOffsetClamp(
+            botCfg?.gain,
+            botCfg?.maxSlopeOffset,
+            MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX,
         ),
         clipPercentile: Number.isFinite(Number(botCfg?.clipPercentile))
             ? Number(botCfg.clipPercentile)
