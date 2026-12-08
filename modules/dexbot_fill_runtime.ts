@@ -869,6 +869,24 @@ export function consumeDeferredDrainMarker(bot: BotLike): boolean {
 }
 
 /**
+ * Settle deferred-drain bookkeeping after a queue has actually drained.
+ *
+ * Keep every marker until then: a late-arriving fill still needs its drain,
+ * deferred-drain tolerance and retry backoff. An already-empty consumer can
+ * find a stale marker left by another drain, so clearing must not depend on
+ * this call having processed a fill itself. `_pendingFillCrawls` is separate
+ * work and deliberately remains pending.
+ */
+export function settleFillPipelineIfQueueEmpty(bot: BotLike): boolean {
+    if (!bot || !Array.isArray(bot._incomingFillQueue) || bot._incomingFillQueue.length !== 0) return false;
+
+    if (bot.manager) bot.manager._fillQueuePendingCount = 0;
+    bot._deferredFillRetryWaits = 0;
+    consumeDeferredDrainMarker(bot);
+    return true;
+}
+
+/**
  * Decide whether the fill consumer must defer because a broadcast region is
  * active — WITHOUT acquiring _fillProcessingLock first.
  *
@@ -1065,8 +1083,12 @@ function scheduleFillConsumerRestart(bot: BotLike, chainOrders: ChainOrdersLike)
  */
 function scheduleDeferredFillRetry(bot: BotLike, chainOrders: ChainOrdersLike, reason: string, options: { retryDelayMs?: number } = {}) {
     if (!bot || bot._shuttingDown) return;
+    if (!Array.isArray(bot._incomingFillQueue)) return;
+    if (bot._incomingFillQueue.length === 0) {
+        settleFillPipelineIfQueueEmpty(bot);
+        return;
+    }
     if (bot._deferredFillRetryTimer) return;
-    if (!Array.isArray(bot._incomingFillQueue) || bot._incomingFillQueue.length === 0) return;
     const seamRetryMs = resolveSeamMsOrNull(options?.retryDelayMs);
     const retryMs = seamRetryMs ?? (() => {
         const deferMaxMs = Number(TIMING?.FILL_BROADCAST_DEFER_MAX_MS) > 0
@@ -1093,7 +1115,7 @@ function scheduleDeferredFillRetry(bot: BotLike, chainOrders: ChainOrdersLike, r
         bot._deferredFillRetryTimer = null;
         if (bot._shuttingDown) return;
         if (!Array.isArray(bot._incomingFillQueue) || bot._incomingFillQueue.length === 0) {
-            bot._deferredFillRetryWaits = 0;
+            settleFillPipelineIfQueueEmpty(bot);
             return;
         }
         // Refresh the stale-broadcast watchdog on the retry path, not just
@@ -1132,7 +1154,7 @@ function scheduleDeferredFillRetry(bot: BotLike, chainOrders: ChainOrdersLike, r
  * @param {Object} chainOrders - Chain orders module for blockchain operations
  * @returns {Promise<void>}
  */
-async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrdersLike) {
+async function processFillsWithBootstrapModeInner(bot: BotLike, chainOrders: ChainOrdersLike) {
     if (bot._shuttingDown) {
         bot._warn('Fill processing skipped: shutdown in progress');
         return;
@@ -1141,6 +1163,7 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
 
     const startTime = Date.now();
     const fills = bot._incomingFillQueue.splice(0);
+    if (bot.manager) bot.manager._fillQueuePendingCount = 0;
     // Batch order is evidence only for fills that actually reach a writer;
     // skipped artifacts/replays must not decide another fill's verdict.
     const eligible = processableDrainedFills(fills, bot, chainOrders, 'bootstrap');
@@ -1324,6 +1347,15 @@ async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrd
     } catch (err) {
         bot._warn(`[BOOTSTRAP] Error processing fills: ${getErrorMessage(err)}`);
         bot.manager.logger.log(`[BOOTSTRAP] Fill error: ${getErrorMessage(err)}`, 'error');
+    }
+}
+
+/** Bootstrap-mode drain with symmetric settlement on every exit. */
+async function processFillsWithBootstrapMode(bot: BotLike, chainOrders: ChainOrdersLike) {
+    try {
+        await processFillsWithBootstrapModeInner(bot, chainOrders);
+    } finally {
+        settleFillPipelineIfQueueEmpty(bot);
     }
 }
 
@@ -1546,10 +1578,9 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
     };
 
     if (bot._incomingFillQueue.length === 0) {
-        // Settled: retire the deferred-retry counter so the deferral log
-        // cadence cannot stay elevated after the queue drained elsewhere.
-        if (bot.manager) bot.manager._fillQueuePendingCount = 0;
-        bot._deferredFillRetryWaits = 0;
+        // Settled: clear deferred-drain residue left by this or another drain;
+        // a stale marker must not keep grid/fund checks blocked while idle.
+        settleFillPipelineIfQueueEmpty(bot);
         resetFailureWatchdogIfSet();
         return;
     }
@@ -1633,15 +1664,19 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
     try {
         if (bot.manager.isBootstrapping()) {
             let bootstrapSkipped = false;
-            await bot.manager._fillProcessingLock.acquire(async () => {
-                if (!bot.manager.isBootstrapping()) {
-                    bootstrapSkipped = true;
-                    return;
+            try {
+                await bot.manager._fillProcessingLock.acquire(async () => {
+                    if (!bot.manager.isBootstrapping()) {
+                        bootstrapSkipped = true;
+                        return;
+                    }
+                    await bot._processFillsWithBootstrapMode(chainOrders);
+                });
+                if (bootstrapSkipped) {
+                    resetFailureWatchdogIfSet();
                 }
-                await bot._processFillsWithBootstrapMode(chainOrders);
-            });
-            if (bootstrapSkipped) {
-                resetFailureWatchdogIfSet();
+            } finally {
+                settleFillPipelineIfQueueEmpty(bot);
             }
             return;
         }
@@ -2183,11 +2218,15 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
         if (errorStack) bot._log(errorStack, 'error');
     }
 
-    // Clean settle: a drain that reached the end with an empty queue is the
-    // only place the retry counter is retired — otherwise the elevated count
-    // only matters for log cadence (every 12th defer warns), so reset it here
-    // rather than waiting for a pending retry to fire against an empty queue.
-    if (!bot._incomingFillQueue || bot._incomingFillQueue.length === 0) {
+    // Clean settle: a drain that reached the end with an empty queue must not
+    // retain deferred-drain or retry residue, including on error exits after
+    // the incoming queue was already spliced/drained.
+    if (Array.isArray(bot._incomingFillQueue) && bot._incomingFillQueue.length === 0) {
+        settleFillPipelineIfQueueEmpty(bot);
+    } else if (!bot._incomingFillQueue) {
+        // Only an array proven empty above may clear deferred-drain markers.
+        // Malformed/non-array or missing queue state is not settled; reset
+        // retry backoff without clearing markers.
         bot._deferredFillRetryWaits = 0;
     }
 

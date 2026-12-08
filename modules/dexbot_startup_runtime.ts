@@ -16,7 +16,7 @@ import { BitShares, onReconnect as registerReconnectHook } from './bitshares_cli
 import orderModule from './order/index.js';
 import { getErrorMessage } from './utils/errors.js';
 import type { BotLike, ManagedOrder } from './types.js';
-import { processSweepOrphanFill, handleErroredTrackedFill, processableDrainedFills, drainedBatchPartialIndexes, fillOrderCounts, isResidualByFillSize } from './dexbot_fill_runtime.js';
+import { processSweepOrphanFill, handleErroredTrackedFill, processableDrainedFills, drainedBatchPartialIndexes, fillOrderCounts, isResidualByFillSize, settleFillPipelineIfQueueEmpty } from './dexbot_fill_runtime.js';
 import { restoreLastMarketFill } from './order/utils/system.js';
 import {
     ON_MISSING_GENESIS,
@@ -361,181 +361,186 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
             bot._log('Trigger reset completed. Skipping normal startup grid initialization.');
 
             await bot.manager._fillProcessingLock.acquire(async () => {
-                if (bot._incomingFillQueue.length > 0) {
-                    bot._log(`[POST-RESET] ${bot._incomingFillQueue.length} fill(s) detected during trigger reset. Processing...`);
+                try {
+                    if (bot._incomingFillQueue.length > 0) {
+                        bot._log(`[POST-RESET] ${bot._incomingFillQueue.length} fill(s) detected during trigger reset. Processing...`);
 
-                    const fills = bot._incomingFillQueue.splice(0);
-                    const eligible = processableDrainedFills(fills, bot, null, 'bootstrap');
-                    const eligibleFills = eligible.map((e) => e.fill);
-                    const partialIdx = drainedBatchPartialIndexes(fills, bot, null, 'bootstrap');
-                    const orderCounts = fillOrderCounts(eligibleFills);
-                    const processedFillKeys = new Set<string>();
-                    let requiresOpenOrdersSync = false;
+                        const fills = bot._incomingFillQueue.splice(0);
+                        bot.manager._fillQueuePendingCount = 0;
+                        const eligible = processableDrainedFills(fills, bot, null, 'bootstrap');
+                        const eligibleFills = eligible.map((e) => e.fill);
+                        const partialIdx = drainedBatchPartialIndexes(fills, bot, null, 'bootstrap');
+                        const orderCounts = fillOrderCounts(eligibleFills);
+                        const processedFillKeys = new Set<string>();
+                        let requiresOpenOrdersSync = false;
 
-                    for (let i = 0; i < fills.length; i++) {
-                        const fill = fills[i];
-                        if (!fill || fill.op?.[0] !== 4) continue;
+                        for (let i = 0; i < fills.length; i++) {
+                            const fill = fills[i];
+                            if (!fill || fill.op?.[0] !== 4) continue;
 
-                        const fillOp = fill.op[1];
-                        const gridOrder = bot.manager.orders.get(fillOp.order_id) ||
-                            (Array.from(bot.manager.orders.values()) as ManagedOrder[]).find((o) => o.orderId === fillOp.order_id);
+                            const fillOp = fill.op[1];
+                            const gridOrder = bot.manager.orders.get(fillOp.order_id) ||
+                                (Array.from(bot.manager.orders.values()) as ManagedOrder[]).find((o) => o.orderId === fillOp.order_id);
 
-                        if (!gridOrder) {
-                            if (await processSweepOrphanFill(bot, fill, fillOp, processedFillKeys, {
-                                context: 'POST-RESET',
+                            if (!gridOrder) {
+                                if (await processSweepOrphanFill(bot, fill, fillOp, processedFillKeys, {
+                                    context: 'POST-RESET',
+                                    label: 'POST-RESET',
+                                    chainOrders,
+                                    logger: { log: bot._log.bind(bot) },
+                                    replayMessage: (op: { order_id?: string }) => `[POST-RESET] Replay detected for orphan fill ${op.order_id}; skipping duplicate credit`,
+                                    // A deferred handoff may carry a residual verdict
+                                    // proved in an earlier drain that held this fill's
+                                    // siblings; keep it when the retry is drained alone.
+                                    isPartial: partialIdx.has(i) || fill.isPartial === true
+                                })) {
+                                    requiresOpenOrdersSync = true;
+                                }
+                                continue;
+                            }
+
+                            bot._log(`[POST-RESET] Processing fill for ${gridOrder.type} order ${gridOrder.id} at price ${gridOrder.price}`);
+
+                            const trackedFillKey = buildFillKey(fill);
+                            if (trackedFillKey && !bot._isNewFillKey(trackedFillKey, processedFillKeys, '[POST-RESET]', fillOp.order_id)) {
+                                continue;
+                            }
+
+                            bot.manager.lockOrders([gridOrder.id]);
+                            try {
+                                const accountingResult = await bot._applyReplaySafeTrackedFillAccounting(fill, fillOp, {
+                                    context: 'POST-RESET',
+                                    logger: { log: bot._log.bind(bot) },
+                                    replayMessage: (op: { order_id?: string }) => `[POST-RESET] Replay detected for ${op.order_id}; skipping duplicate rebalance`
+                                });
+                                if (accountingResult.status === 'missing_key') {
+                                    requiresOpenOrdersSync = handleErroredTrackedFill(
+                                        bot, chainOrders, fill,
+                                        (accountingResult as { fillKey?: string | null }).fillKey ?? trackedFillKey,
+                                        processedFillKeys,
+                                        partialIdx.has(i) || fill.isPartial === true
+                                    );
+                                    continue;
+                                }
+                                if (accountingResult.status === 'error') {
+                                    // The POST-RESET drain is one-shot: the fill was
+                                    // spliced out of the queue above, so silently
+                                    // skipping a transient accounting error loses
+                                    // its proceeds and counter. Mirror the orphan
+                                    // and bootstrap paths: release both claims, park
+                                    // for retry and request the open-orders sync.
+                                    requiresOpenOrdersSync = handleErroredTrackedFill(
+                                        bot, chainOrders, fill,
+                                        (accountingResult as { fillKey?: string | null }).fillKey ?? trackedFillKey,
+                                        processedFillKeys,
+                                        partialIdx.has(i) || fill.isPartial === true
+                                    );
+                                    continue;
+                                }
+                                if (accountingResult.status !== 'applied') {
+                                    continue;
+                                }
+                                // Hand off the fill's own identity AND economics, not
+                                // the bare slot: the batch re-anchors the pivot/grid at
+                                // `price`/`type` and mints the counter debt from
+                                // `orderId`+`blockNum`+`historyId`. A bare slot would
+                                // re-anchor at the resting slot price and let the
+                                // orphan writer mint a second, chain-keyed debt for
+                                // the same trade. Slot type/price remain documented
+                                // fallbacks when the raw economics are unusable.
+                                const evidence = fillEvidenceFromEconomics(bot.manager, {
+                                    paysAssetId: fillOp?.pays?.asset_id,
+                                    paysAmountRaw: fillOp?.pays?.amount,
+                                    receivesAssetId: fillOp?.receives?.asset_id,
+                                    receivesAmountRaw: fillOp?.receives?.amount,
+                                }, gridOrder.type);
+                                const handoffFill = {
+                                    ...(gridOrder as Record<string, unknown>),
+                                    blockNum: fill.block_num ?? (fill as { blockNum?: number }).blockNum,
+                                    historyId: fill.id,
+                                    type: evidence?.type ?? gridOrder.type,
+                                    price: evidence?.price ?? gridOrder.price,
+                                    // Residual fills owe no counter and must not
+                                    // virtualize a slot that may still hold a
+                                    // tradeable remainder. Batch order covers
+                                    // multi-fill occurrences; a sole occurrence
+                                    // falls back to fill-size evidence, and a
+                                    // verdict stamped by an earlier drain (e.g. a
+                                    // totals-parked retry) is preserved as well.
+                                    isPartial: partialIdx.has(i)
+                                        || fill.isPartial === true
+                                        || (orderCounts.get(String(fillOp.order_id)) === 1
+                                            && isResidualByFillSize(fill, gridOrder, bot.manager.assets) === true),
+                                };
+                                const result = await bot._processFillsWithBatching([handoffFill], new Set(), `[POST-RESET] fill ${gridOrder.id}`, { isReplay: true });
+                                if (result.aborted) {
+                                    bot._warn('[POST-RESET] Aborted batch due to illegal state; skipping grid persistence this cycle');
+                                    continue;
+                                }
+                            } finally {
+                                bot.manager.unlockOrders([gridOrder.id]);
+                            }
+                        }
+
+                        if (requiresOpenOrdersSync) {
+                            bot._log('[POST-RESET] Falling back to open-orders sync for fill(s) missing replay-safe history identifiers', 'warn');
+                            // Truncated-read guard: syncing on a partial
+                            // get_full_accounts window would virtualize live ACTIVE
+                            // slots (pass-1 phantom cleanup). Defer — the guarded
+                            // pre-spread sync below picks up on a clean read.
+                            const postResetChainOpenOrders = await botGuardedOpenOrdersRead(bot, {
+                                log: (message: string, level: string) => bot._log(message, level),
                                 label: 'POST-RESET',
-                                chainOrders,
-                                logger: { log: bot._log.bind(bot) },
-                                replayMessage: (op: { order_id?: string }) => `[POST-RESET] Replay detected for orphan fill ${op.order_id}; skipping duplicate credit`,
-                                // A deferred handoff may carry a residual verdict
-                                // proved in an earlier drain that held this fill's
-                                // siblings; keep it when the retry is drained alone.
-                                isPartial: partialIdx.has(i) || fill.isPartial === true
-                            })) {
-                                requiresOpenOrdersSync = true;
-                            }
-                            continue;
-                        }
-
-                        bot._log(`[POST-RESET] Processing fill for ${gridOrder.type} order ${gridOrder.id} at price ${gridOrder.price}`);
-
-                        const trackedFillKey = buildFillKey(fill);
-                        if (trackedFillKey && !bot._isNewFillKey(trackedFillKey, processedFillKeys, '[POST-RESET]', fillOp.order_id)) {
-                            continue;
-                        }
-
-                        bot.manager.lockOrders([gridOrder.id]);
-                        try {
-                            const accountingResult = await bot._applyReplaySafeTrackedFillAccounting(fill, fillOp, {
-                                context: 'POST-RESET',
-                                logger: { log: bot._log.bind(bot) },
-                                replayMessage: (op: { order_id?: string }) => `[POST-RESET] Replay detected for ${op.order_id}; skipping duplicate rebalance`
+                                detail: 'open-orders fallback',
                             });
-                            if (accountingResult.status === 'missing_key') {
-                                requiresOpenOrdersSync = handleErroredTrackedFill(
-                                    bot, chainOrders, fill,
-                                    (accountingResult as { fillKey?: string | null }).fillKey ?? trackedFillKey,
-                                    processedFillKeys,
-                                    partialIdx.has(i) || fill.isPartial === true
-                                );
-                                continue;
+                            if (postResetChainOpenOrders !== null) {
+                                const syncResult = await bot.manager.syncFromOpenOrders(postResetChainOpenOrders);
+                                if (syncResult.filledOrders?.length > 0) {
+                                    await bot._processFillsWithBatching(syncResult.filledOrders, new Set(), '[POST-RESET] open-orders fallback', { isReplay: true });
+                                }
                             }
-                            if (accountingResult.status === 'error') {
-                                // The POST-RESET drain is one-shot: the fill was
-                                // spliced out of the queue above, so silently
-                                // skipping a transient accounting error loses
-                                // its proceeds and counter. Mirror the orphan
-                                // and bootstrap paths: release both claims, park
-                                // for retry and request the open-orders sync.
-                                requiresOpenOrdersSync = handleErroredTrackedFill(
-                                    bot, chainOrders, fill,
-                                    (accountingResult as { fillKey?: string | null }).fillKey ?? trackedFillKey,
-                                    processedFillKeys,
-                                    partialIdx.has(i) || fill.isPartial === true
-                                );
-                                continue;
-                            }
-                            if (accountingResult.status !== 'applied') {
-                                continue;
-                            }
-                            // Hand off the fill's own identity AND economics, not
-                            // the bare slot: the batch re-anchors the pivot/grid at
-                            // `price`/`type` and mints the counter debt from
-                            // `orderId`+`blockNum`+`historyId`. A bare slot would
-                            // re-anchor at the resting slot price and let the
-                            // orphan writer mint a second, chain-keyed debt for
-                            // the same trade. Slot type/price remain documented
-                            // fallbacks when the raw economics are unusable.
-                            const evidence = fillEvidenceFromEconomics(bot.manager, {
-                                paysAssetId: fillOp?.pays?.asset_id,
-                                paysAmountRaw: fillOp?.pays?.amount,
-                                receivesAssetId: fillOp?.receives?.asset_id,
-                                receivesAmountRaw: fillOp?.receives?.amount,
-                            }, gridOrder.type);
-                            const handoffFill = {
-                                ...(gridOrder as Record<string, unknown>),
-                                blockNum: fill.block_num ?? (fill as { blockNum?: number }).blockNum,
-                                historyId: fill.id,
-                                type: evidence?.type ?? gridOrder.type,
-                                price: evidence?.price ?? gridOrder.price,
-                                // Residual fills owe no counter and must not
-                                // virtualize a slot that may still hold a
-                                // tradeable remainder. Batch order covers
-                                // multi-fill occurrences; a sole occurrence
-                                // falls back to fill-size evidence, and a
-                                // verdict stamped by an earlier drain (e.g. a
-                                // totals-parked retry) is preserved as well.
-                                isPartial: partialIdx.has(i)
-                                    || fill.isPartial === true
-                                    || (orderCounts.get(String(fillOp.order_id)) === 1
-                                        && isResidualByFillSize(fill, gridOrder, bot.manager.assets) === true),
-                            };
-                            const result = await bot._processFillsWithBatching([handoffFill], new Set(), `[POST-RESET] fill ${gridOrder.id}`, { isReplay: true });
-                            if (result.aborted) {
-                                bot._warn('[POST-RESET] Aborted batch due to illegal state; skipping grid persistence this cycle');
-                                continue;
-                            }
-                        } finally {
-                            bot.manager.unlockOrders([gridOrder.id]);
+                        }
+
+                        await bot._flushProcessedFillPersistence('post-reset-batch');
+
+                        bot.manager._recentFillKeysSnapshot = bot._getRecentFillKeysSnapshot();
+                        await bot.manager.persistGrid();
+                    }
+
+                    const { aborted: postResetAborted, hasUnmatched: postResetUnmatched } =
+                        await bot._syncOpenOrdersAndProcessFills('[POST-RESET] pre-spread');
+
+                    if (postResetUnmatched) {
+                        bot._warn(`[POST-RESET] Skipping spread correction: ${postResetUnmatched} unmatched chain order(s) require maintenance reconciliation`);
+                    }
+
+                    await bot.manager.recalculateFunds();
+                    if (!postResetAborted && !postResetUnmatched) {
+                        const spreadResult = await bot.manager.checkSpreadCondition(
+                            BitShares,
+                            bot.updateOrdersOnChainPlan.bind(bot)
+                        );
+                        if (spreadResult && (spreadResult.ordersPlaced ?? 0) > 0) {
+                            bot._log(`✓ Spread correction after trigger reset: ${spreadResult.ordersPlaced ?? 0} order(s) placed`);
+                            await bot._persistAndRecoverIfNeeded();
                         }
                     }
 
-                    if (requiresOpenOrdersSync) {
-                        bot._log('[POST-RESET] Falling back to open-orders sync for fill(s) missing replay-safe history identifiers', 'warn');
-                        // Truncated-read guard: syncing on a partial
-                        // get_full_accounts window would virtualize live ACTIVE
-                        // slots (pass-1 phantom cleanup). Defer — the guarded
-                        // pre-spread sync below picks up on a clean read.
-                        const postResetChainOpenOrders = await botGuardedOpenOrdersRead(bot, {
-                            log: (message: string, level: string) => bot._log(message, level),
-                            label: 'POST-RESET',
-                            detail: 'open-orders fallback',
-                        });
-                        if (postResetChainOpenOrders !== null) {
-                            const syncResult = await bot.manager.syncFromOpenOrders(postResetChainOpenOrders);
-                            if (syncResult.filledOrders?.length > 0) {
-                                await bot._processFillsWithBatching(syncResult.filledOrders, new Set(), '[POST-RESET] open-orders fallback', { isReplay: true });
-                            }
+                    if (!bot._shuttingDown) {
+                        try {
+                            const postResetHealth = await bot.manager.checkGridHealth();
+                            await bot._cancelDustOrders({
+                                buy: postResetHealth.buyDustOrders,
+                                sell: postResetHealth.sellDustOrders,
+                            });
+                        } catch (_dustErr) {
+                            bot._warn(`[POST-RESET] Dust cancel failed: ${getErrorMessage(_dustErr)}`);
                         }
                     }
-
-                    await bot._flushProcessedFillPersistence('post-reset-batch');
-
-                    bot.manager._recentFillKeysSnapshot = bot._getRecentFillKeysSnapshot();
-                    await bot.manager.persistGrid();
+                    bot._log('Bootstrap phase complete - fill processing resumed', 'info');
+                } finally {
+                    settleFillPipelineIfQueueEmpty(bot);
                 }
-
-                const { aborted: postResetAborted, hasUnmatched: postResetUnmatched } =
-                    await bot._syncOpenOrdersAndProcessFills('[POST-RESET] pre-spread');
-
-                if (postResetUnmatched) {
-                    bot._warn(`[POST-RESET] Skipping spread correction: ${postResetUnmatched} unmatched chain order(s) require maintenance reconciliation`);
-                }
-
-                await bot.manager.recalculateFunds();
-                if (!postResetAborted && !postResetUnmatched) {
-                    const spreadResult = await bot.manager.checkSpreadCondition(
-                        BitShares,
-                        bot.updateOrdersOnChainPlan.bind(bot)
-                    );
-                    if (spreadResult && (spreadResult.ordersPlaced ?? 0) > 0) {
-                        bot._log(`✓ Spread correction after trigger reset: ${spreadResult.ordersPlaced ?? 0} order(s) placed`);
-                        await bot._persistAndRecoverIfNeeded();
-                    }
-                }
-
-                if (!bot._shuttingDown) {
-                    try {
-                        const postResetHealth = await bot.manager.checkGridHealth();
-                        await bot._cancelDustOrders({
-                            buy: postResetHealth.buyDustOrders,
-                            sell: postResetHealth.sellDustOrders,
-                        });
-                    } catch (_dustErr) {
-                        bot._warn(`[POST-RESET] Dust cancel failed: ${getErrorMessage(_dustErr)}`);
-                    }
-                }
-                bot._log('Bootstrap phase complete - fill processing resumed', 'info');
             });
 
             await startPostBootstrapSubsystems(bot);

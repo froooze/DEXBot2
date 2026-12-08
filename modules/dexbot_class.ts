@@ -2117,7 +2117,10 @@ class DEXBot implements BotLike {
             // (counter clearing edge / retry timer / next region end) re-check.
             const inFlight = readBotInFlightFlags(this);
             if (!inFlight.ok || inFlight.recoveryInFlight || inFlight.batchInFlight) return;
-            if (!this._incomingFillQueue || this._incomingFillQueue.length === 0) return;
+            if (!this._incomingFillQueue || this._incomingFillQueue.length === 0) {
+                DexbotFillRuntime.settleFillPipelineIfQueueEmpty(this);
+                return;
+            }
             this._log(`[FILL-QUEUE] Broadcasting region ended; draining ${this._incomingFillQueue.length} deferred fill(s).`, 'info');
             // Region-ended drain residue: the parked fills run against
             // post-rebalance grid state; consumeFillQueue widens the fund

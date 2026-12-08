@@ -122,6 +122,7 @@ const updateDynamicGridSnapshotSync = lazyShim('../market_adapter/utils/dynamic_
 // Lazy require: dexbot_fill_runtime imports this module, so a static import
 // would be circular; at call time both modules are fully loaded.
 const scheduleFillConsumerRestartFn = lazyShim('./dexbot_fill_runtime', 'scheduleFillConsumerRestart');
+const settleFillPipelineIfQueueEmptyFn = lazyShim('./dexbot_fill_runtime', 'settleFillPipelineIfQueueEmpty');
 const reconcileGridOrders = lazyShim('./order/grid_reconcile', 'reconcileGridOrders');
 const resolveEdgeCount = lazyShim('./order/utils/order', 'resolveEdgeCount');
 const edgeOrderIdSet = lazyShim('./order/utils/order', 'edgeOrderIdSet');
@@ -4065,7 +4066,10 @@ function drainFillQueueAfterPipelineClear(bot: BotLike) {
         const inFlight = readBotInFlightFlags(bot);
         if (!inFlight.ok || inFlight.recoveryInFlight || inFlight.batchInFlight) return;
         if (bot.manager?.isBroadcastingActive?.()) return;
-        if (!bot._incomingFillQueue || bot._incomingFillQueue.length === 0) return;
+        if (!bot._incomingFillQueue || bot._incomingFillQueue.length === 0) {
+            settleFillPipelineIfQueueEmptyFn(bot);
+            return;
+        }
         bot._log(`[FILL-QUEUE] Pipeline cleared; draining ${bot._incomingFillQueue.length} deferred fill(s).`, 'info');
         bot._deferredFillsPending = true;
         if (bot.manager) bot.manager._deferredFillsPending = true;
