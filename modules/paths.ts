@@ -204,6 +204,10 @@ function resolveMarketAdapterDirs(profilesDir = PROFILES_DIR, projectRoot = PROJ
     const layout = resolveBundledLayout('market_adapter', profilesDir, projectRoot, true);
     const dataRoot = layout.root('DEXBOT_MARKET_ADAPTER_DATA_DIR', 'data');
     const stateRoot = layout.root('DEXBOT_MARKET_ADAPTER_STATE_DIR', 'state');
+    // Alternate layout (the other side of source-vs-relocated) for read-side
+    // cache fallback when the primary layout is missing a file.
+    const altDataRoot = layout.useSourceLayout ? path.join(layout.relocatedDir, 'data') : path.join(layout.sourceDir, 'data');
+    const altStateRoot = layout.useSourceLayout ? path.join(layout.relocatedDir, 'state') : path.join(layout.sourceDir, 'state');
     return {
         DIR: layout.useSourceLayout ? layout.sourceDir : layout.relocatedDir,
         DATA_DIR: dataRoot,
@@ -213,6 +217,12 @@ function resolveMarketAdapterDirs(profilesDir = PROFILES_DIR, projectRoot = PROJ
         STATE_FILE: path.join(stateRoot, 'market_adapter_state.json'),
         CENTERS_FILE: path.join(stateRoot, 'market_adapter_centers.json'),
         LOCK_FILE: path.join(stateRoot, 'market_adapter.lock'),
+        ALT_DATA_DIR: altDataRoot,
+        ALT_LP_DATA_DIR: path.join(altDataRoot, 'lp'),
+        ALT_FEED_DATA_DIR: path.join(altDataRoot, 'feed'),
+        ALT_STATE_DIR: altStateRoot,
+        ALT_STATE_FILE: path.join(altStateRoot, 'market_adapter_state.json'),
+        ALT_CENTERS_FILE: path.join(altStateRoot, 'market_adapter_centers.json'),
     };
 }
 
@@ -399,5 +409,15 @@ function getRecalculateTriggerFile(botKey: string): string {
   return path.join(PATHS.PROFILES_DIR, `recalculate.${botKey}.trigger`);
 }
 
-export { PATHS, MANUAL_GRID_FULL_RESET_SOURCE, getHomeProfilesDir, resolveProfilesDir, resolveMarketAdapterDirs, resolveClawDirs, resolveAnalysisDirs, isGlobalNpmPackageDir, getNodeBlacklistFile, getNodeHealthCacheFile, getRecalculateTriggerFile, computeRelocationNotices, printRelocationNotices }
+/** Prefer `primary` when it exists (or neither exists); fall back to
+ * `alternate` when primary is missing but alternate exists. Read-side cache
+ * fallback across source/relocated layouts (e.g. repo data vs ~/.config). */
+function preferExistingFile(primary: string, alternate?: string): string {
+    if (!alternate || primary === alternate) return primary;
+    if (fs.existsSync(primary)) return primary;
+    if (fs.existsSync(alternate)) return alternate;
+    return primary;
+}
+
+export { PATHS, MANUAL_GRID_FULL_RESET_SOURCE, getHomeProfilesDir, resolveProfilesDir, resolveMarketAdapterDirs, resolveClawDirs, resolveAnalysisDirs, isGlobalNpmPackageDir, getNodeBlacklistFile, getNodeHealthCacheFile, getRecalculateTriggerFile, computeRelocationNotices, printRelocationNotices, preferExistingFile }
 

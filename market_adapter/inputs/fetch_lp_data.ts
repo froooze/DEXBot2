@@ -40,7 +40,7 @@ import {
     formatWindowLine,
     runCachedWindows,
 } from './window_cache.js';
-import { PATHS } from '../../modules/paths.js';
+import { PATHS, preferExistingFile } from '../../modules/paths.js';
 import { loadLpSeriesFromBasePath } from '../utils/data_discovery.js';
 import { canonicalPair, pairFolderSlug, sameAssets, swappedAssets, inverseSiblingOutPath, invertCandleSeries } from '../utils/pair_orientation.js';
 import { shardStemFromName } from '../utils/month_shards.js';
@@ -221,7 +221,11 @@ function outputPath(poolId: unknown, intervalSeconds: number, assetA: AssetRef, 
     // translates back to the requested side on the way out.
     const pair = canonicalPair(assetA, assetB);
     const pairFolder = pairFolderSlug(pair.assetA, pair.assetB);
-    return path.join(PATHS.MARKET_ADAPTER.LP_DATA_DIR, pairFolder, `lp_pool_${id}_${label}.json`);
+    const rel = path.join(pairFolder, `lp_pool_${id}_${label}.json`);
+    return preferExistingFile(
+        path.join(PATHS.MARKET_ADAPTER.LP_DATA_DIR, rel),
+        path.join(PATHS.MARKET_ADAPTER.ALT_LP_DATA_DIR, rel)
+    );
 }
 
 function applyPrecisionOverrides(assetA: AssetRef, assetB: AssetRef, precA: number | null, precB: number | null): { assetA: AssetRef; assetB: AssetRef } {
@@ -232,10 +236,11 @@ function applyPrecisionOverrides(assetA: AssetRef, assetB: AssetRef, precA: numb
 }
 
 function pairFolderPath(assetASymbol: string | null | undefined, assetBSymbol: string | null | undefined): string {
-    return path.join(PATHS.MARKET_ADAPTER.LP_DATA_DIR, pairFolderSlug(
-        { symbol: assetASymbol },
-        { symbol: assetBSymbol }
-    ));
+    const rel = pairFolderSlug({ symbol: assetASymbol }, { symbol: assetBSymbol });
+    return preferExistingFile(
+        path.join(PATHS.MARKET_ADAPTER.LP_DATA_DIR, rel),
+        path.join(PATHS.MARKET_ADAPTER.ALT_LP_DATA_DIR, rel)
+    );
 }
 
 function resolveChunkMonths(config: LpConfig): number {

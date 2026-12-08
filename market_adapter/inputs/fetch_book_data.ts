@@ -23,7 +23,7 @@
 
 import { getMarketCandles } from '../core/kibana_market_candles.js';
 import { path } from '../../modules/path_api.js';
-import { PATHS } from '../../modules/paths.js';
+import { PATHS, preferExistingFile } from '../../modules/paths.js';
 import { toIntervalLabel } from '../interval_utils.js';
 import { buildFetchWindowsFromRange, runCachedWindows } from './window_cache.js';
 import { canonicalPair, pairFolderSlug, sameAssets, swappedAssets, inverseSiblingOutPath, invertCandleSeries } from '../utils/pair_orientation.js';
@@ -71,7 +71,11 @@ function bookCacheKey(assetA: AssetRef | null | undefined, assetB: AssetRef | nu
 function bookOutputPath(assetA: AssetRef | null | undefined, assetB: AssetRef | null | undefined, intervalSeconds: number): string {
     const label = toIntervalLabel(intervalSeconds);
     const folder = bookCacheKey(assetA, assetB);
-    return path.join(PATHS.MARKET_ADAPTER.DATA_DIR, 'book', folder, `book_${folder}_${label}.json`);
+    const rel = path.join('book', folder, `book_${folder}_${label}.json`);
+    return preferExistingFile(
+        path.join(PATHS.MARKET_ADAPTER.DATA_DIR, rel),
+        path.join(PATHS.MARKET_ADAPTER.ALT_DATA_DIR, rel)
+    );
 }
 
 function isBookChunkMatch(metaInput: unknown, requestKeyInput: unknown): boolean {

@@ -35,7 +35,7 @@ import { resolveRequestedFillRange, hitSortKey, hitSequence } from '../core/kiba
 import { parseChainTimeToMs } from '../interval_utils.js';
 import { kibanaSearch, DEFAULT_CONFIG as BASE_CONFIG } from '../core/kibana_client.js';
 import { path } from '../../modules/path_api.js';
-import { PATHS } from '../../modules/paths.js';
+import { PATHS, preferExistingFile } from '../../modules/paths.js';
 import { toIntervalLabel, slugPart } from '../interval_utils.js';
 import { buildFetchWindowsFromRange, runCachedWindows } from './window_cache.js';
 import { canonicalPair, pairFolderSlug, sameAssets, swappedAssets, inverseSiblingOutPath, compareAssetIds } from '../utils/pair_orientation.js';
@@ -582,7 +582,11 @@ function feedOutputPath(feedKey: string, intervalSeconds: number, assetA: AssetR
     // Canonical orientation: the inverse pair shares one feed cache folder.
     const canon = canonicalPair(assetA || {}, assetB || {});
     const folder = pairFolderSlug(canon.assetA, canon.assetB);
-    return path.join(PATHS.MARKET_ADAPTER.FEED_DATA_DIR, folder, `feed_${slugPart(feedKey)}_${label}.json`);
+    const rel = path.join(folder, `feed_${slugPart(feedKey)}_${label}.json`);
+    return preferExistingFile(
+        path.join(PATHS.MARKET_ADAPTER.FEED_DATA_DIR, rel),
+        path.join(PATHS.MARKET_ADAPTER.ALT_FEED_DATA_DIR, rel)
+    );
 }
 
 /**

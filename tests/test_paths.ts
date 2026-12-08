@@ -534,6 +534,34 @@ check('resolveProfilesDir returns a string',
     }
 }
 
+// ── 20) preferExistingFile falls back to alternate cache path ──────────
+{
+    const p20 = freshPaths();
+    const base = fs.mkdtempSync(path.join(tmpRoot, 'prefer-existing-'));
+    const primary = path.join(base, 'primary.json');
+    const alternate = path.join(base, 'alt.json');
+
+    check('preferExistingFile returns primary when neither exists',
+        p20.preferExistingFile(primary, alternate) === primary,
+        p20.preferExistingFile(primary, alternate));
+
+    fs.writeFileSync(alternate, '{}');
+    check('preferExistingFile falls back to existing alternate',
+        p20.preferExistingFile(primary, alternate) === alternate,
+        p20.preferExistingFile(primary, alternate));
+
+    fs.writeFileSync(primary, '{}');
+    check('preferExistingFile prefers primary when both exist',
+        p20.preferExistingFile(primary, alternate) === primary,
+        p20.preferExistingFile(primary, alternate));
+
+    const onlyPrimary = path.join(base, 'only-primary.json');
+    fs.writeFileSync(onlyPrimary, '{}');
+    check('preferExistingFile keeps primary when only primary exists',
+        p20.preferExistingFile(onlyPrimary, alternate) === onlyPrimary,
+        p20.preferExistingFile(onlyPrimary, alternate));
+}
+
 // ── Summary ────────────────────────────────────────────────────────────
 fs.rmSync(tmpRoot, { recursive: true, force: true });
 
