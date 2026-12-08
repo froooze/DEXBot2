@@ -150,6 +150,35 @@ try {
     }
 }
 
+// ── 3c2) Runtime-only home marker must NOT flip a source checkout ─────
+{
+    const fakeHome = fs.mkdtempSync(path.join(tmpRoot, 'runtime-home-'));
+    const homeProfiles = path.join(fakeHome, '.config', 'dexbot2', 'profiles');
+    fs.mkdirSync(homeProfiles, { recursive: true });
+    // Only runtime-generated markers (no user-intent migration markers).
+    fs.writeFileSync(path.join(homeProfiles, 'daemon-policies.json'), '{}');
+    fs.writeFileSync(path.join(homeProfiles, 'fund_registry.json'), '{}');
+    const fakeRoot = fs.mkdtempSync(path.join(tmpRoot, 'runtime-root-'));
+    const repoProfiles = path.join(fakeRoot, 'profiles');
+    fs.mkdirSync(repoProfiles, { recursive: true });
+    fs.writeFileSync(path.join(repoProfiles, 'bots.json'), '{}');
+    const emptyCwd = fs.mkdtempSync(path.join(tmpRoot, 'runtime-cwd-'));
+    const savedHome = process.env.HOME;
+    const savedCwd = process.cwd();
+    process.env.HOME = fakeHome;
+    try {
+        process.chdir(emptyCwd);
+        const p3c2 = freshPaths();
+        check('runtime-only home markers do not flip repo checkout',
+            p3c2.resolveProfilesDir(fakeRoot) === repoProfiles,
+            `expected ${repoProfiles}, got ${p3c2.resolveProfilesDir(fakeRoot)}`);
+    } finally {
+        process.chdir(savedCwd);
+        if (savedHome === undefined) delete process.env.HOME;
+        else process.env.HOME = savedHome;
+    }
+}
+
 // ── 3d) Legacy keys-only checkout kept (not treated as "fresh") ────────
 {
     const fakeHome = fs.mkdtempSync(path.join(tmpRoot, 'keysonly-home-'));

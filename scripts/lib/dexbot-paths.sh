@@ -29,6 +29,19 @@ has_profile_state() {
     return 1
 }
 
+# Subset proving the HOME config was intentionally set up/migrated. Runtime-
+# generated files (daemon-policies.json, fund_registry.json) are excluded: a
+# run that resolved to the home default by accident can auto-create them, and
+# they must NOT flip a source checkout away from its populated repo profiles.
+# Mirrors HOME_MIGRATION_MARKERS in modules/paths.ts.
+has_home_migration_state() {
+    for f in bots.json keys.json general.settings.json market_profiles.json \
+        market_adapter_settings.json launcher.config.json; do
+        if [ -f "$1/$f" ]; then return 0; fi
+    done
+    return 1
+}
+
 # Profile root: DEXBOT_PROFILE_ROOT env wins; then legacy DEXBOT2_ROOT
 # (<root>/profiles); then ~/.config/dexbot2/profiles for ALL installs (home is
 # the default so user state survives re-clones and `npm update -g`). Legacy
@@ -61,7 +74,9 @@ if [ -z "$PROFILE_ROOT" ]; then
         fi
         HOME_PROFILES="${CONFIG_BASE:+${CONFIG_BASE}/dexbot2/profiles}"
         # An existing home config is authoritative — the user has migrated.
-        if [ -n "$HOME_PROFILES" ] && has_profile_state "$HOME_PROFILES"; then
+        # Only strong (user-intent) markers count; runtime-generated files must
+        # not flip a source checkout away from its populated repo profiles.
+        if [ -n "$HOME_PROFILES" ] && has_home_migration_state "$HOME_PROFILES"; then
             PROFILE_ROOT="$HOME_PROFILES"
         else
             # Legacy migration: keep a populated repo/cwd profiles dir until a

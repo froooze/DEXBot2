@@ -44,8 +44,27 @@ const PROFILE_STATE_MARKERS = [
     'launcher.config.json',
 ] as const;
 
+/**
+ * Subset proving the HOME config was intentionally set up/migrated. Runtime-
+ * generated files (daemon-policies.json, fund_registry.json) are excluded: a
+ * run that resolved to the home default by accident can auto-create them, and
+ * they must NOT flip a source checkout away from its populated repo profiles.
+ */
+const HOME_MIGRATION_MARKERS = [
+    'bots.json',
+    'keys.json',
+    'general.settings.json',
+    'market_profiles.json',
+    'market_adapter_settings.json',
+    'launcher.config.json',
+] as const;
+
 function hasProfileState(dir: string): boolean {
     return PROFILE_STATE_MARKERS.some((name) => fs.existsSync(path.join(dir, name)));
+}
+
+function hasHomeMigrationState(dir: string): boolean {
+    return HOME_MIGRATION_MARKERS.some((name) => fs.existsSync(path.join(dir, name)));
 }
 
 /** True when a directory tree contains at least one file (any depth). */
@@ -122,7 +141,9 @@ function resolveProfilesDir(projectRoot = PROJECT_ROOT): string {
     const cwdDir = path.join(process.cwd(), 'profiles');
 
     // An existing home config is authoritative — the user has migrated.
-    if (homeDir && hasProfileState(homeDir)) {
+    // Only strong (user-intent) markers count; runtime-generated files must not
+    // flip a source checkout away from its populated repo profiles.
+    if (homeDir && hasHomeMigrationState(homeDir)) {
         return homeDir;
     }
 
