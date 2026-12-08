@@ -3,7 +3,7 @@
 import * as client from './bitshares_client.js';
 const { BitShares } = client;
 import * as chainOrders from './chain_orders.js';
-import { readOpenOrdersGuarded, readOpenOrdersWithMetaSafe } from './chain_orders.js';
+import { readOpenOrdersGuarded } from './chain_orders.js';
 import { ORDER_TYPES, TIMING } from './constants.js';
 import * as Format from './order/format.js';
 import * as grid from './order/grid.js';
@@ -448,10 +448,12 @@ async function recoverFromPersistedGrid(bot: BotLike) {
 
         // Truncated-read guard: syncing on a partial get_full_accounts window
         // would virtualize live ACTIVE slots (pass-1 phantom cleanup) and
-        // re-create them as duplicates. Fail closed unless the read is complete;
-        // an explicitly empty + untruncated read is authoritative, not lagging.
-        // `deferEmpty` initially defers ambiguity so the truncated path can try
-        // ID-based recovery; `readOpenOrdersGuarded` tells us which kind it was.
+        // re-create them as duplicates. Fail closed unless the read is complete.
+        // An explicitly empty + untruncated read can be accepted for this reload
+        // after caller policy/confirmation, but `truncated === false` does not prove
+        // node freshness. `deferEmpty` initially defers ambiguity so the
+        // truncated path can try ID-based recovery; `readOpenOrdersGuarded`
+        // tells us which kind it was.
         let chainReadDeferredKind: 'TRUNCATED' | 'EMPTY' | null = null;
         let chainOpenOrders = await readOpenOrdersGuarded(chainOrders, accountRef, {
             log: (message: string, level?: string) => bot.manager.logger.log(message, level),
@@ -476,10 +478,17 @@ async function recoverFromPersistedGrid(bot: BotLike) {
                     .filter((id: unknown) => id && /^1\.7\.\d+$/.test(String(id)));
                 let acceptEmpty = true;
                 if (persistedKnownIds.length > 0) {
-                    const confirmRead = await readOpenOrdersWithMetaSafe(chainOrders, accountRef);
+                    // Confirmation has the same completeness requirements as the
+                    // initial EMPTY read. Never use the legacy readOpenOrders
+                    // fallback, which cannot prove `truncated === false`.
+                    let confirmRead: { orders?: unknown; truncated?: unknown } | null = null;
+                    if (typeof chainOrders.readOpenOrdersWithMeta === 'function') {
+                        confirmRead = await chainOrders.readOpenOrdersWithMeta(accountRef);
+                    }
                     const confirmOrders = confirmRead?.orders;
-                    const confirmTruncated = confirmRead?.truncated === true;
-                    const confirmIsCompleteEmpty = !confirmTruncated && Array.isArray(confirmOrders) && confirmOrders.length === 0;
+                    const confirmIsCompleteEmpty = confirmRead?.truncated === false
+                        && Array.isArray(confirmOrders)
+                        && confirmOrders.length === 0;
                     acceptEmpty = confirmIsCompleteEmpty;
                     if (!confirmIsCompleteEmpty) {
                         bot.manager.logger.log(
@@ -494,7 +503,7 @@ async function recoverFromPersistedGrid(bot: BotLike) {
                     chainOpenOrdersEmptyAuthoritative = true;
                     bot.manager.logger.log(
                         '[RECOVERY] Chain open-order read is explicitly empty on an untruncated snapshot; ' +
-                        'accepting empty as authoritative for persisted-grid reload',
+                        'accepting EMPTY for this reload (not proof that no order can appear on a lagging node)',
                         'info'
                     );
                 } else {

@@ -30,6 +30,7 @@ import * as fundRegistry from './fund_registry.js';
 import * as bitsharesModule from './bitshares_client.js';
 const { BitShares } = bitsharesModule;
 import { BroadcastUncertainError } from './dexbot_credential_client.js';
+import { BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES } from './dexbot_cow_runtime.js';
 import * as configModule from './config.js';
 const { Config } = configModule;
 import { getErrorField, getErrorMessage } from './utils/errors.js';
@@ -4531,6 +4532,8 @@ function getMetrics(bot: BotLike) {
     const unmatched = Array.isArray(bot.manager?._lastUnmatchedChainOrders)
         ? bot.manager._lastUnmatchedChainOrders
         : [];
+    const bootstrapFundDrift = bot.manager?._bootstrapFundDrift;
+    const blockedCycles = Math.max(0, Number(bootstrapFundDrift?.blockedCycles) || 0);
     // Deliberate holds (reason suffixed `-deferred`) never block the pipeline,
     // but they DO lock funds until an operator clears them. Surface the split
     // so the permanent holds are visible in status/metrics instead of only in
@@ -4552,6 +4555,15 @@ function getMetrics(bot: BotLike) {
         divergenceLockActive: bot.manager?._divergenceLock?.isLocked() || false,
         shadowLocksActive: bot.manager?.getActiveShadowLockCount?.() || 0,
         recoveryExhaustedAt: bot.manager?._recoveryExhaustedAt || null,
+        bootstrapFundDrift: bootstrapFundDrift
+            ? {
+                reason: bootstrapFundDrift.reason,
+                detectedAt: bootstrapFundDrift.detectedAt,
+                blockedCycles,
+                escalated: blockedCycles >= BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES,
+                escalatedAt: bootstrapFundDrift.escalatedAt ?? null,
+            }
+            : null,
         recentFillsTracked: bot._recentlyProcessedFills.size,
         unmatchedChainOrders: unmatched.length,
         heldChainOrders: heldUnmatched.length,

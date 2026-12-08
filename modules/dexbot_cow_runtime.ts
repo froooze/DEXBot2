@@ -404,6 +404,8 @@ const STALE_PLAN_REPLAN_LIMIT = 1;
 // gate, but escalate visibly after this many observed CREATE-blocking checks in
 // runPreBroadcastGuards (not strictly per COW cycle) while drift remains
 // unresolved, instead of reporting only the same per-check error forever.
+// The historical `_CYCLES` constant name is retained for API stability; the
+// counted unit is a CREATE-blocking check, not a proven COW cycle.
 export const BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES = 12;
 
 // Maximum wall-clock time (ms) a COW batch waits for an in-flight broadcast to
@@ -4103,8 +4105,8 @@ async function runPreBroadcastGuards(bot: BotLike, cowResult: CowResult): Promis
         if (blockedCycles === BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES) {
             bootstrapFundDrift.escalatedAt = Date.now();
             bot.manager.logger.log?.(
-                `[BOOTSTRAP-END] ESCALATION: ${createCount} CREATE(s) have remained blocked for ` +
-                `${blockedCycles} consecutive cycles; bootstrap fund drift is still unresolved ` +
+                `[BOOTSTRAP-END] ESCALATION: ${createCount} CREATE(s) have remained blocked across ` +
+                `${blockedCycles} CREATE-blocking checks; bootstrap fund drift is still unresolved ` +
                 `(${bootstrapFundDrift.reason}). Fail-closed protection stays active; operator inspection / ` +
                 `verified recovery is required.`,
                 'error'
@@ -4113,7 +4115,8 @@ async function runPreBroadcastGuards(bot: BotLike, cowResult: CowResult): Promis
             bot.manager.logger.log?.(
                 `[BOOTSTRAP-END] Blocking ${createCount} CREATE(s): ` +
                 `bootstrap fund drift remains unresolved (${bootstrapFundDrift.reason}); ` +
-                `blockedCycles=${blockedCycles}/${BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES}; waiting for verified recovery.`,
+                `blockedCycles=${blockedCycles}/${BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES} ` +
+                `(CREATE-blocking checks); waiting for verified recovery.`,
                 'error'
             );
         }

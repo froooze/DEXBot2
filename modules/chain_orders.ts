@@ -599,7 +599,14 @@ async function readOpenOrdersWithMetaSafe(chainOrdersModule: ChainOrdersModuleLi
     if (chainOrdersModule && typeof chainOrdersModule.readOpenOrdersWithMeta === 'function') {
         return await chainOrdersModule.readOpenOrdersWithMeta(accountId, timeoutMs, suppress_log);
     }
-    return { orders: (await chainOrdersModule.readOpenOrders(accountId, timeoutMs, suppress_log)) as ChainOrder[], truncated: false };
+    // A plain readOpenOrders result has no complete-empty proof. Preserve
+    // legacy non-empty reads, but mark empty/invalid reads unknown; EMPTY must
+    // require real readOpenOrdersWithMeta. Never synthesize authoritative empty.
+    const legacyOrders = await chainOrdersModule.readOpenOrders(accountId, timeoutMs, suppress_log);
+    return {
+        orders: legacyOrders as ChainOrder[],
+        truncated: !Array.isArray(legacyOrders) || legacyOrders.length === 0,
+    };
 }
 
 /**
@@ -611,6 +618,8 @@ async function readOpenOrdersWithMetaSafe(chainOrdersModule: ChainOrdersModuleLi
  * - empty (only when deferEmpty is set): a complete, untruncated empty list.
  *   This is an explicit empty snapshot, but a lagging node can also return a
  *   complete-empty view; callers decide whether EMPTY is authoritative.
+ *   EMPTY requires readOpenOrdersWithMeta; legacy readOpenOrders cannot prove
+ *   completeness.
  * Callers treat null as "defer this cycle" (optionally falling back to a
  * local sync); the raw orders are returned otherwise.
  * @param {Object} chainOrdersModule - chainOrders module (or mock)
@@ -637,15 +646,27 @@ async function readOpenOrdersGuarded(chainOrdersModule: ChainOrdersModuleLike, a
 } = {}) {
     const { log, label = 'SYNC', detail, deferEmpty = false, timeoutMs, skipMessage, onDeferred } = options;
     const read = await readOpenOrdersWithMetaSafe(chainOrdersModule, accountId, timeoutMs);
-    const truncated = read?.truncated === true;
+    const truncatedFlag = read?.truncated;
     const orders = read?.orders;
-    const empty = !Array.isArray(orders) || orders.length === 0;
-    if (!truncated && !(deferEmpty && empty)) return Array.isArray(orders) ? orders : [];
+    const ordersArray = Array.isArray(orders) ? orders : null;
+    const validTruncatedFlag = truncatedFlag === true || truncatedFlag === false;
+    const invalidPayload = !ordersArray || !validTruncatedFlag;
+    const truncated = truncatedFlag === true;
+    const explicitlyUntruncated = truncatedFlag === false;
+    const hasMetaReader = typeof chainOrdersModule?.readOpenOrdersWithMeta === 'function';
 
-    // Only an actual empty array on an untruncated read can be authoritative;
-    // an invalid payload or truncated window is UNKNOWN. Whether a node that
-    // returns complete-empty is lagging is a caller policy (see recovery).
-    const kind: 'TRUNCATED' | 'EMPTY' = !truncated && Array.isArray(orders) && orders.length === 0
+    if (!invalidPayload && !truncated && ordersArray) {
+        const empty = ordersArray.length === 0;
+        if (!(deferEmpty && empty)) return ordersArray;
+    }
+
+    // Only an actual empty array on an explicitly untruncated read from
+    // readOpenOrdersWithMeta can be EMPTY. Invalid payloads, legacy reads,
+    // truncated windows, and reads whose truncation flag is unknown are UNKNOWN.
+    // Whether a node that returns complete-empty is lagging is caller policy.
+    const kind: 'TRUNCATED' | 'EMPTY' = explicitlyUntruncated
+        && ordersArray?.length === 0
+        && hasMetaReader
         ? 'EMPTY'
         : 'TRUNCATED';
     if (typeof onDeferred === 'function') onDeferred(kind);
@@ -694,15 +715,29 @@ async function readOpenOrdersWithMeta(accountId: string | null = null, timeoutMs
                 `Pass accountId explicitly in multi-bot mode.`
             );
         }
-        const fullAccount = await BitShares.db.get_full_accounts([accId], false) as Array<[unknown, { limit_orders?: ChainOrder[]; more_data_available?: { limit_orders?: boolean } }]>;
+        const fullAccount = await BitShares.db.get_full_accounts([accId], false) as unknown;
+        if (!Array.isArray(fullAccount) || fullAccount.length === 0 || !Array.isArray(fullAccount[0]) || fullAccount[0].length < 2) {
+            throw new Error('BitShares get_full_accounts returned malformed account payload; expected [account, accountData]');
+        }
         const accountObj = fullAccount[0][1];
-        const orders = (accountObj.limit_orders || []) as ChainOrder[];
-        const truncated = Boolean(accountObj.more_data_available?.limit_orders);
+        if (!accountObj || typeof accountObj !== 'object' || Array.isArray(accountObj)) {
+            throw new Error('BitShares get_full_accounts returned malformed accountData; expected an object');
+        }
+        const orders = (accountObj as { limit_orders?: unknown }).limit_orders;
+        if (!Array.isArray(orders)) {
+            throw new Error('BitShares get_full_accounts returned malformed limit_orders; expected an array');
+        }
+        const truncatedFlag = (accountObj as { more_data_available?: { limit_orders?: unknown } }).more_data_available?.limit_orders;
+        if (truncatedFlag !== true && truncatedFlag !== false) {
+            throw new Error('BitShares get_full_accounts returned malformed more_data_available.limit_orders; expected a boolean');
+        }
+        const truncated = truncatedFlag;
+        const chainOrdersList = orders as ChainOrder[];
 
         if (!suppress_log) {
-            chainOrdersLogger.info(`Found ${orders.length} open orders for account ${accId}${truncated ? ' (TRUNCATED)' : ''}`);
+            chainOrdersLogger.info(`Found ${chainOrdersList.length} open orders for account ${accId}${truncated ? ' (TRUNCATED)' : ''}`);
         }
-        return { orders, truncated };
+        return { orders: chainOrdersList, truncated };
     } catch (error) {
         const msg = getErrorMessage(error);
         // Missing account is a caller-configuration error, not a chain failure;

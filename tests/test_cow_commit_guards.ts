@@ -1765,6 +1765,20 @@ async function testBootstrapFundDriftEscalation() {
         assert.strictEqual((manager as any)._bootstrapFundDrift.blockedCycles, BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES);
         assert.ok(Number.isFinite((manager as any)._bootstrapFundDrift.escalatedAt));
         assert.ok(logs.some((msg) => msg.includes('ESCALATION') && msg.includes('BOOTSTRAP-END')));
+        assert.ok(logs.some((msg) => msg.includes('CREATE-blocking checks') && !msg.includes('consecutive cycles')));
+
+        const metrics = (bot as any).getMetrics();
+        const driftMetrics = metrics.bootstrapFundDrift;
+        assert.ok(driftMetrics, 'bootstrap fund drift must be visible in getMetrics()');
+        assert.strictEqual(driftMetrics.reason, 'BUY drift 10 > 1');
+        assert.ok(Number.isFinite(driftMetrics.detectedAt));
+        assert.strictEqual(driftMetrics.blockedCycles, BOOTSTRAP_FUND_DRIFT_ESCALATE_CYCLES);
+        assert.strictEqual(driftMetrics.escalated, true);
+        assert.ok(Number.isFinite(driftMetrics.escalatedAt));
+        assert.strictEqual(driftMetrics.escalatedAt, (manager as any)._bootstrapFundDrift.escalatedAt);
+
+        (manager as any)._bootstrapFundDrift = null;
+        assert.strictEqual((bot as any).getMetrics().bootstrapFundDrift, null);
     } finally {
         chainOrders.executeBatch = originalExecuteBatch;
     }

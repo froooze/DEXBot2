@@ -633,6 +633,18 @@ interface GridHealthResult extends UnknownRecord {
   sellDustOrders?: unknown[];
 }
 
+/** Fail-closed bootstrap fund-drift state exposed for monitoring; escalation does not unblock CREATE. */
+export interface BootstrapFundDriftMetrics {
+    reason: string;
+    detectedAt: number;
+    /** Observed CREATE-blocking checks, not necessarily COW cycles. */
+    blockedCycles: number;
+    /** True once `blockedCycles` reaches the escalation threshold; still fail-closed. */
+    escalated: boolean;
+    /** Timestamp when escalation was reached, or null beforehand. */
+    escalatedAt: number | null;
+}
+
 /** Runtime metrics counters. */
 export interface BotMetrics extends UnknownRecord {
   fillsProcessed: number;
@@ -655,6 +667,8 @@ export interface BotMetrics extends UnknownRecord {
   restampBuyAboveAnchorCount: number;
   /** Derived boundary moved more than the active window in one plan. */
   boundaryDriftExceedsWindowCount: number;
+  /** Fail-closed bootstrap fund drift and escalation observability; null when verified clean. */
+  bootstrapFundDrift?: BootstrapFundDriftMetrics | null;
   /** Non-spread-correction CREATE/UPDATE destinations inside the gap band (shadow). */
   gapBandPlacementShadowCount: number;
   /** Every spread-correction batch that failed to land (executed !== true), any cause. */
@@ -1335,7 +1349,9 @@ export interface OrderManagerLike {
   _bootstrapFundDrift?: {
       reason: string;
       detectedAt: number;
+      /** Observed CREATE-blocking checks, not necessarily COW cycles. */
       blockedCycles?: number;
+      /** Set once the CREATE-blocking check count reaches escalation; observability only. */
       escalatedAt?: number | null;
   } | null;
   _unmappedStartupOrderIds?: string[];

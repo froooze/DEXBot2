@@ -540,7 +540,9 @@ class OrderManager implements OrderManagerLike {
     _bootstrapFundDrift: {
         reason: string;
         detectedAt: number;
+        /** Number of observed CREATE-blocking checks, not necessarily COW cycles. */
         blockedCycles?: number;
+        /** Set once the CREATE-blocking check count reaches escalation; observability only. */
         escalatedAt?: number | null;
     } | null;
     /** Live startup chain order IDs not yet proven to have unique grid-slot owners. */
