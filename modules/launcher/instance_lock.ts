@@ -42,6 +42,14 @@ export interface BotInstanceLock {
     lockPath: string;
 }
 
+/** Another live controller already holds an account lock. */
+export class BotInstanceLockConflictError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'BotInstanceLockConflictError';
+    }
+}
+
 interface AcquireInstanceLockOptions {
     /** Best-effort logger (manager logger or launcher console shim). */
     log?: (message: string, level?: string) => void;
@@ -217,6 +225,7 @@ function acquireProcessInstanceLock(account: string, botName: string = '', optio
         buildPayload,
         alreadyRunningMsg,
         timeoutMsg: `cannot acquire instance lock for account '${account}': ${lockPath}`,
+        conflictError: (message) => new BotInstanceLockConflictError(message),
     });
 
     _safeLog(options, `Instance lock acquired for account '${account}' (bot ${botName || 'n/a'}, pid ${runtime.pid})`);

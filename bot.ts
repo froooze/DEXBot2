@@ -52,6 +52,11 @@
 // keys.json and daemon-policies.json from world-readable exposure.
 import { createRequire } from 'node:module';
 import type { BotEntry } from './modules/bot_settings.js';
+import {
+    assertNoMonolithicConflict,
+    CONFLICT_EXIT_CODE,
+    MonolithicConflictError,
+} from './modules/launcher/monolithic_conflict.js';
 const require = createRequire(import.meta.url);
 
 const { setUmask } = require('./modules/config');
@@ -73,15 +78,11 @@ const { PATHS } = require('./modules/paths');
 const { Config } = require('./modules/config');
 const { getErrorMessage } = require('./modules/utils/errors');
 const { isSameBotName } = require('./modules/utils/sanitize_key');
+const { BotInstanceLockConflictError } = require('./modules/launcher/instance_lock');
 
 // Setup graceful shutdown handlers
 setupGracefulShutdown();
 
-// Verify keys file permissions early — refuse to run if keys.json is
-// world-readable (would indicate a prior run with a permissive umask).
-if (typeof chainKeys.checkKeysFileSecurity === 'function') chainKeys.checkKeysFileSecurity();
-// Same migration-aware check for daemon-policies.json.
-if (typeof credentialPolicy.checkPolicyFileSecurity === 'function') credentialPolicy.checkPolicyFileSecurity(PATHS.PROFILES.DAEMON_POLICIES_JSON);
 const launcherLogger = createPm2AwareLogger('bot.js');
 
 const PROFILES_BOTS_FILE = PATHS.PROFILES.BOTS_JSON;
@@ -168,9 +169,23 @@ async function getSigningSecretForAccount(accountName: string) {
     }
 }
 
+function isControllerConflict(err: unknown): boolean {
+    return err instanceof MonolithicConflictError || err instanceof BotInstanceLockConflictError;
+}
+
 // Main entry point
 (async () => {
     try {
+        // Process-level backstop for PM2, raw PM2, isolated, restarts, and
+        // restored processes. No key access, registry writes, or order startup
+        // may happen while another controller is active or cannot be ruled out.
+        assertNoMonolithicConflict(`bot ${botName || '<unknown>'} startup`);
+
+        // Verify key/profile permissions only after ruling out another active
+        // controller. These checks are unchanged for every permitted startup.
+        if (typeof chainKeys.checkKeysFileSecurity === 'function') chainKeys.checkKeysFileSecurity();
+        if (typeof credentialPolicy.checkPolicyFileSecurity === 'function') credentialPolicy.checkPolicyFileSecurity(PATHS.PROFILES.DAEMON_POLICIES_JSON);
+
         // Load bot configuration
         const botConfig = loadBotConfig(botName);
 
@@ -268,7 +283,7 @@ async function getSigningSecretForAccount(accountName: string) {
 
      } catch (err) {
          launcherLogger.error(`Failed to start bot: ${getErrorMessage(err)}`);
-         runtime.exit(1);
+         runtime.exit(isControllerConflict(err) ? CONFLICT_EXIT_CODE : 1);
      }
 })();
 export {};

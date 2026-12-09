@@ -29,7 +29,7 @@ const { spawn } = require('child_process');
 
 const PATHS = require('../modules/paths').PATHS;
 const { getProcessDiscovery } = require('../modules/process_discovery');
-const { acquireBotInstanceLock } = require('../modules/launcher/instance_lock');
+const { acquireBotInstanceLock, BotInstanceLockConflictError } = require('../modules/launcher/instance_lock');
 
 let passed = 0;
 let failed = 0;
@@ -100,6 +100,7 @@ test('LOCK-1 a live holder in another process blocks an acquire and names it', a
         assert.throws(
             () => acquireBotInstanceLock('account-one', 'bot-b'),
             (err: any) => {
+                assert.ok(err instanceof BotInstanceLockConflictError, 'live-lock contention should use typed conflict error');
                 assert.match(String(err.message), /already controlled by another bot process/);
                 const m = String(err.message).match(/pid (\d+)/);
                 holderPid = m ? m[1] : '';

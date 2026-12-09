@@ -35,8 +35,14 @@ export class LinuxProcessDiscovery implements ProcessDiscovery {
         if (!Number.isInteger(pid) || pid <= 0) return false;
         try {
             return runtime.kill(pid, 0);
-        } catch {
-            return false;
+        } catch (err) {
+            // kill(pid, 0) does not signal the process. EPERM proves it exists;
+            // readCmdline/readStat can still fail later and callers must treat
+            // that as unknown rather than assuming absence.
+            const code = getErrorCode(err);
+            if (code === 'ESRCH') return false;
+            if (code === 'EPERM' || code === 'EACCES') return true;
+            throw err;
         }
     }
 
@@ -245,8 +251,10 @@ class FallbackProcessDiscovery extends NullProcessDiscovery {
         try {
             return runtime.kill(pid, 0);
         } catch (err) {
-            if (err && getErrorCode(err) === 'EPERM') return true;
-            return false;
+            const code = err ? getErrorCode(err) : undefined;
+            if (code === 'ESRCH') return false;
+            if (code === 'EPERM' || code === 'EACCES') return true;
+            throw err;
         }
     }
 }

@@ -19,6 +19,8 @@ interface AcquireLockOptions {
     aliveCheck?: ((pid: number) => boolean) | null;
     buildPayload?: () => UnknownRecord;
     alreadyRunningMsg?: string | (() => string);
+    /** Build a typed error for verified live-lock contention. */
+    conflictError?: (message: string) => Error;
     timeoutMsg?: string;
 }
 
@@ -200,7 +202,8 @@ function _acquireLockCore(lockPath: string, opts: AcquireLockOptions = {}): Acqu
                 if (retryMs > 0) sleepSync(retryMs);
                 continue;
             }
-            throw new Error(resolveRunningMsg());
+            const message = resolveRunningMsg();
+            throw opts.conflictError ? opts.conflictError(message) : new Error(message);
         }
     }
 
@@ -258,7 +261,8 @@ async function _acquireLockCoreAsync(lockPath: string, opts: AcquireLockOptions 
                 continue;
             }
             if (aliveCheck) {
-                throw new Error(resolveRunningMsg());
+                const message = resolveRunningMsg();
+                throw opts.conflictError ? opts.conflictError(message) : new Error(message);
             }
             await sleepAsync(retryMs);
         }
@@ -299,6 +303,7 @@ function acquireFileLockSync(lockPath: string, opts: AcquireLockOptions = {}): A
         // holder at the moment contention is detected, not the state when this
         // function was first called (loadLockInfo tolerates a missing lock file).
         alreadyRunningMsg: resolveRunningMsg,
+        conflictError: opts.conflictError,
         timeoutMsg: opts.timeoutMsg || `cannot acquire lock: ${lockPath}`,
     });
 }

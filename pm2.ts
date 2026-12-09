@@ -87,8 +87,13 @@ import { existsSync } from 'node:fs';
 import { parseJsonWithComments } from './modules/order/utils/system.js';
 import { readBotsFileWithLock } from './modules/bots_file_lock.js';
 import { loadSettingsFile, selectActiveBotEntries, findActiveAccountPairDuplicates, type BotEntry } from './modules/bot_settings.js';
-import { getProcessDiscovery } from './modules/process_discovery.js';
 import * as chainKeys from './modules/chain_keys.js';
+import {
+    assertNoMonolithicConflict,
+    assertNoMonolithicConflictForPm2Action,
+    CONFLICT_EXIT_CODE,
+    MonolithicConflictError,
+} from './modules/launcher/monolithic_conflict.js';
 import * as credentialPolicy from './modules/credential_policy.js';
 import { readHeadlessPassword } from './modules/launcher/headless_password.js';
 import { buildScopedChildEnv } from './modules/launcher/child_env.js';
@@ -241,7 +246,10 @@ function buildEcosystemApps(bots: BotEntry[] | null | undefined, { includeUpdate
             max_size: '100M',
             max_restarts: 13,
             min_uptime: 86400000,
-            restart_delay: 3000
+            restart_delay: 3000,
+            // Conflicting PM2 starts must not become endless restart loops.
+            // Ordinary crashes still follow autorestart / max_restarts.
+            stop_exit_codes: [CONFLICT_EXIT_CODE]
         };
     });
 
@@ -394,6 +402,8 @@ module.exports = { apps: ${JSON.stringify(apps, null, 2)} };
 }
 
 async function runManagedAppsPm2Action(action: string, { regenerate = false }: { regenerate?: boolean } = {}): Promise<boolean> {
+    await assertNoMonolithicConflictForPm2Action(action, `PM2 ${action} managed apps`);
+
     if (regenerate) {
         generateEcosystemConfig({ clawOnly: false, exitOnError: false });
     }
@@ -417,6 +427,10 @@ async function ensureCredentialDaemonPM2({ forceRefresh = false, headless = fals
     headless?: boolean;
     passwordFile?: string | null;
 } = {}) {
+    // Protect direct callers too: check before daemon probes can lead to key
+    // access and before any PM2 credential-daemon replacement is attempted.
+    await assertNoMonolithicConflict('PM2 credential daemon start');
+
     ensureCredentialRuntimeDirSync();
     credentialPolicy.ensurePolicyConfig(POLICY_CONFIG_FILE);
     const daemonReady = await chainKeys.isDaemonResponsive({
@@ -481,6 +495,26 @@ async function main({ botNameFilter = null, clawOnly = false, headless = false, 
     headless?: boolean;
     passwordFile?: string | null;
 } = {}) {
+    const operation = clawOnly
+        ? 'dexbot pm2 claw-only'
+        : botNameFilter ? `dexbot pm2 ${botNameFilter}` : 'dexbot pm2';
+
+    // DOUBLE-CONTROLLER GUARD: a monolithic instance started via
+    // `dexbot start` is a live controller for the same accounts this PM2
+    // fleet is about to own. Unknown verification is not permission to start.
+    // This runs before key/profile checks, PM2 installation, log rotation,
+    // credentials, ecosystem generation, or any other PM2 mutation.
+    // clawOnly uses strict "no PM2 while monolithic" policy.
+    try {
+        assertNoMonolithicConflict(operation);
+    } catch (err) {
+        if (err instanceof MonolithicConflictError) {
+            console.error(pm2Error(err.message));
+            process.exit(1);
+        }
+        throw err;
+    }
+
     if (typeof chainKeys.checkKeysFileSecurity === 'function') chainKeys.checkKeysFileSecurity();
     if (typeof credentialPolicy.checkPolicyFileSecurity === 'function') credentialPolicy.checkPolicyFileSecurity(PATHS.PROFILES.DAEMON_POLICIES_JSON);
 
@@ -513,23 +547,6 @@ async function main({ botNameFilter = null, clawOnly = false, headless = false, 
         // prefixed lines process-wide to keep the launcher banner and the
         // connection confirmation as the only startup output.
         muteChainLogs();
-
-        // DOUBLE-CONTROLLER GUARD: a monolithic instance started via
-        // `dexbot start` is a live controller for the same accounts this PM2
-        // fleet is about to own. Two controllers on one account corrupt each
-        // other's grids and fills (observed live 2026-11-14), so refuse here
-        // instead of letting the per-bot instance lock kill each PM2 app 3
-        // seconds later.
-        const monoPid = readLiveMonolithicPidLite();
-        if (monoPid > 0) {
-            console.error(pm2Error(
-                `DEXBot2 is already running outside PM2 (monolithic PID ${monoPid}).\n` +
-                `Starting the PM2 fleet now would put two controllers on the same accounts.\n` +
-                `Stop it first with 'dexbot stop', then rerun this command.`
-            ));
-            await flushVersionStatusOrHeader(versionStatus);
-            process.exit(1);
-        }
 
         await waitForConnected(TIMING.CONNECTION_TIMEOUT_MS);
 
@@ -586,7 +603,9 @@ async function main({ botNameFilter = null, clawOnly = false, headless = false, 
     await flushVersionStatusOrHeader(versionStatus);
 }
 
-function startPM2Process(args: string[], env: ReturnType<typeof buildScopedChildEnv> = buildScopedChildEnv()): Promise<void> {
+async function startPM2Process(args: string[], env: ReturnType<typeof buildScopedChildEnv> = buildScopedChildEnv()): Promise<void> {
+    await assertNoMonolithicConflictForPm2Action(args[0] || '', `PM2 ${args[0] || 'start'}`);
+
     return new Promise((resolve, reject) => {
         const pm2 = spawn('pm2', args, {
             cwd: PATHS.PROJECT_ROOT,
@@ -624,37 +643,10 @@ function startPM2Process(args: string[], env: ReturnType<typeof buildScopedChild
     });
 }
 
-function startManagedAppsPM2(apps: Pm2App[] | null | undefined): Promise<void> {
-    if (!apps || apps.length === 0) {
-        return Promise.resolve();
-    }
+async function startManagedAppsPM2(apps: Pm2App[] | null | undefined): Promise<void> {
+    if (!apps || apps.length === 0) return;
+    await assertNoMonolithicConflict('PM2 ecosystem start');
     return startPM2Process(['start', ECOSYSTEM_FILE]);
-}
-
-/**
- * Lightweight "a `dexbot start` monolithic instance is live" probe.
- *
- * Reads the monolithic pid file, so it must confirm the pid still belongs to
- * an unlock process (a recycled pid must not block PM2 forever). Kept local
- * instead of importing launcher/monolithic_runtime: pm2.ts is loaded by the
- * ESM-mocked launcher tests, and that module drags in the whole launcher graph
- * (bot settings, supervisor, credential runtime) for one check. The
- * authoritative backstop remains the per-bot instance lock.
- *
- * @returns {number} Live monolithic pid, or 0 when absent/dead/unrelated
- */
-function readLiveMonolithicPidLite(): number {
-    try {
-        const pid = Number(storage.readFile(PATHS.PROFILES.MONOLITHIC_PID).trim());
-        if (!Number.isInteger(pid) || pid <= 0) return 0;
-        const discovery = getProcessDiscovery();
-        if (!discovery.isAlive(pid)) return 0;
-        const cmdline = discovery.readCmdline(pid);
-        if (!/(^|[\\/])unlock\.(?:js|ts)(?:\0|$| )/.test(cmdline)) return 0;
-        return pid;
-    } catch (_) {
-        return 0;
-    }
 }
 
 /**
@@ -747,6 +739,10 @@ function startCredentialDaemonPM2({ credentialEnv = {} }: { credentialEnv?: Reco
 }
 
 async function startManagedRuntimePM2({ apps, bootstrap }: { apps?: Pm2App[] | null; bootstrap?: CredentialBootstrap | null } = {}) {
+    // Check before removing/restarting any PM2 process. startManagedAppsPM2
+    // and startPM2Process re-check immediately before process creation.
+    await assertNoMonolithicConflict('PM2 runtime start');
+
     if (bootstrap) {
         await execPM2CommandIgnoreMissing('delete', CREDENTIAL_DAEMON_APP_NAME);
 
@@ -1013,6 +1009,8 @@ async function execPM2Command(action: string, target: string | null | undefined,
         throw new Error(`Invalid PM2 action: ${action}`);
     }
 
+    await assertNoMonolithicConflictForPm2Action(action, `PM2 ${action}`);
+
     // Use spawn instead of shell to avoid injection vulnerabilities
     // spawn passes arguments as array, preventing shell interpretation
     return new Promise((resolve, reject) => {
@@ -1065,6 +1063,7 @@ async function execPM2CommandIgnoreMissing(action: string, target: string | null
         await execPM2Command(action, target, { suppressStderrOnError: true, ...options });
         return true;
     } catch (error) {
+        if (error instanceof MonolithicConflictError) throw error;
         const message = String(error && getErrorMessage(error) ? getErrorMessage(error) : error);
         if (message.includes('Process or Namespace') || message.includes('not found') || message.includes('does not exist')) {
             return false;
@@ -1179,6 +1178,10 @@ async function deletePM2Processes(target: string): Promise<void> {
 }
 
 async function restartPM2Processes(target: string, { headless = false, passwordFile = null }: { headless?: boolean; passwordFile?: string | null } = {}) {
+    // Reject before ecosystem regeneration, credential restart, or PM2 delete/
+    // restart. Shared PM2 spawn re-checks immediately before restarting.
+    await assertNoMonolithicConflict(`dexbot pm2 restart ${target}`);
+
     console.log(`Restarting PM2 processes: ${target}`);
 
     if (target === 'all') {
@@ -1210,6 +1213,9 @@ async function restartPM2Processes(target: string, { headless = false, passwordF
  * @throws {Error} If target not found, is dexbot-cred, or reloading fails.
  */
 async function reloadPM2Processes(target: string): Promise<void> {
+    // Reject before ecosystem regeneration or restarting any PM2 process.
+    await assertNoMonolithicConflict(`dexbot pm2 reload ${target}`);
+
     console.log(`Reloading PM2 processes: ${target}`);
 
     if (target === 'all') {
