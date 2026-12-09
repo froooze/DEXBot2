@@ -1663,6 +1663,10 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         }
 
         const mpRaw = manager.config.startPrice;
+        // Live-derived start ("pool"/"book"/auto-derived) vs fixed numeric
+        // pin: only the former is a live market reading the AMA-relative
+        // bounds must contain (see outsideBoundsRecenterEligible below).
+        const startPriceLiveDerived = typeof mpRaw !== 'number' || Number.isNaN(mpRaw);
         manager.logger?.log?.(`[DIAGNOSTIC] initializeGrid: mpRaw type=${typeof mpRaw}, value=${mpRaw}`, 'debug');
 
         // Auto-derive price if not a fixed numeric value (e.g. "pool", "book", or undefined)
@@ -1863,9 +1867,10 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         const rMinP = resolvedMinP ?? 0;
         const rMaxP = resolvedMaxP ?? 0;
 
-        // Explicit/manual recenter: rebuild AMA-relative bounds around live pool.
-        // Do this before stale-AMA bound fallback so a stale center cannot block
-        // an explicit recovery. Numeric hard bounds are never widened.
+        // Live-pool recenter predicates: rebuild AMA-relative bounds around
+        // the live pool before the stale-AMA bound fallback below can move
+        // the center away from the market. Numeric hard bounds are never
+        // widened.
         const rawMinBound = manager.config.minPrice ?? DEFAULT_CONFIG.minPrice;
         const rawMaxBound = manager.config.maxPrice ?? DEFAULT_CONFIG.maxPrice;
         const minBound = (rawMinBound === null || rawMinBound === '') ? DEFAULT_CONFIG.minPrice : rawMinBound;
@@ -1876,15 +1881,46 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         const outsideResolvedBounds = !(gridStartPrice >= rMinP && gridStartPrice <= rMaxP);
         const numericMinOk = minRelative || !Number.isFinite(Number(minBound)) || mp >= Number(minBound);
         const numericMaxOk = maxRelative || !Number.isFinite(Number(maxBound)) || mp <= Number(maxBound);
-        // One eligibility predicate + one retry path for every live-pool
-        // recenter trigger below (outside bounds here, generation failure
-        // at createOrderGrid): explicit recenter request, AMA-relative
-        // bounds, live pool inside any numeric hard bound, not already
-        // retried. The retry restores the operator-configured bounds
-        // (relative strings) before recursing — by generation time this
-        // attempt has already overwritten config.min/maxPrice with the
-        // resolved AMA numerics — and restores them again on failure.
-        // Numeric hard bounds are never widened.
+        // One retry path for every live-pool recenter below, two
+        // eligibility predicates sharing the same base conditions
+        // (AMA-relative bounds, live pool inside any numeric hard bound,
+        // not already retried; numeric hard bounds are never widened):
+        //
+        // - `outsideBoundsRecenterEligible` (no flag required, but only
+        //   for a live-derived startPrice): the live pool lies outside
+        //   the resolved AMA-relative bounds. A fixed numeric startPrice
+        //   outside the bounds keeps the AMA fallback below (pinned-price
+        //   bots; pinned by test_grid_logic). This is NOT geometry
+        //   preservation being overridden — regeneration always recomputes
+        //   from config + the AMA snapshot, there is no persisted ladder
+        //   input to preserve, and the fallback below would silently move
+        //   the center to the stale AMA (`gridStartPrice = gp`), producing
+        //   a grid that excludes the live pool and every live order priced
+        //   around it (the reconcile then reprices those orders onto stale
+        //   AMA slots). Live incident 2026-12-09: a funds-ladder resync and
+        //   a recovery structural resync — both unflagged — each rebuilt
+        //   around the stale AMA center while the pool sat above the upper
+        //   bound, stranding the pool-priced sells as out-of-grid holds and
+        //   leaving the buys down at the AMA slots. Retrying around the
+        //   pool is the only generation that contains the market.
+        //
+        // - `liveRecenterEligible` (explicit `recenterOnLiveMarket`
+        //   flag): the in-bounds generation-failure retries at
+        //   createOrderGrid below. Those stay flag-gated so routine
+        //   structural resyncs keep their geometry when it is valid
+        //   (retrospective §2.6 #1).
+        //
+        // The retry restores the operator-configured bounds (relative
+        // strings) before recursing — by generation time this attempt
+        // has already overwritten config.min/maxPrice with the resolved
+        // AMA numerics — and restores them again on failure.
+        const outsideBoundsRecenterEligible = outsideResolvedBounds
+            && startPriceLiveDerived
+            && options._recenteredOnLiveMarket !== true
+            && gpSource === 'ama'
+            && hasRelativeBound
+            && Number.isFinite(mp) && mp > 0
+            && numericMinOk && numericMaxOk;
         const liveRecenterEligible = options.recenterOnLiveMarket === true
             && options._recenteredOnLiveMarket !== true
             && gpSource === 'ama'
@@ -1909,18 +1945,22 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         };
         if (
             outsideResolvedBounds
-            && options.recenterOnLiveMarket === true
             && gpSource === 'ama'
             && hasRelativeBound
             && Number.isFinite(mp) && mp > 0
         ) {
-            if (liveRecenterEligible) {
+            // Either eligibility path retries: the live-derived containment
+            // safety, or an explicit recenter flag (which also covers
+            // fixed numeric starts on explicit resets, as before).
+            if (outsideBoundsRecenterEligible || liveRecenterEligible) {
                 return await retryOnLivePool();
             }
-            manager.logger?.log?.(
-                `initializeGrid: live recenter skipped because numeric hard bound blocks market ${mp} (min=${String(minBound)}, max=${String(maxBound)})`,
-                'warn'
-            );
+            if (!(numericMinOk && numericMaxOk)) {
+                manager.logger?.log?.(
+                    `initializeGrid: live recenter skipped because numeric hard bound blocks market ${mp} (min=${String(minBound)}, max=${String(maxBound)})`,
+                    'warn'
+                );
+            }
         }
 
         if (!(gridStartPrice >= rMinP && gridStartPrice <= rMaxP)) {

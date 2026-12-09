@@ -4,6 +4,7 @@ const { PATHS } = require('../modules/paths');
 const { OrderManager } = require('../modules/order/manager');
 const Grid = require('../modules/order/grid');
 const storage = require('../modules/storage').getStorage();
+const { setDerivePriceTestHook } = require('../modules/order/utils/system');
 
 const STALE_AMA_CENTER = 1740.89225891;
 const LIVE_POOL_PRICE = 3383.86859581;
@@ -52,15 +53,43 @@ async function run() {
     const runId = `recenter-live-market-${process.pid}`;
     const files: string[] = [];
     try {
-        // Ordinary rebuilds retain the conservative existing fallback.
+        // Ordinary rebuilds with a live-derived pool OUTSIDE the stale
+        // AMA-relative bounds also recenter: regeneration recomputes from
+        // config + AMA snapshot (no persisted ladder to preserve), so the
+        // AMA-center fallback would build a grid excluding the market and
+        // strand every live order priced around it. Live incident
+        // 2026-12-09: an unflagged funds-ladder resync rebuilt around stale
+        // AMA while the pool sat above the bound, repricing buys onto AMA
+        // slots. (In-bounds generation failures below stay
+        // flag-gated; a fixed numeric startPrice keeps the AMA fallback.)
         {
             const key = `${runId}-ordinary`;
             files.push(writeAmaSnapshot(key));
-            const manager = await makeManager(key);
-            await Grid.initializeGrid(manager);
-            const levels = ((manager as any)._genesis.priceLevels as number[]).slice();
-            const market = Number(manager.config.startPrice);
-            assert(levels[levels.length - 1] < market, 'ordinary rebuild keeps current conservative fallback');
+            {
+                const manager = await makeManager(key);
+                (manager.config as any).startPrice = 'pool';
+                setDerivePriceTestHook(async () => LIVE_POOL_PRICE);
+                try {
+                    await Grid.initializeGrid(manager);
+                } finally {
+                    setDerivePriceTestHook(null);
+                }
+                const levels = ((manager as any)._genesis.priceLevels as number[]).slice();
+                const market = Number(manager.config.startPrice);
+                assert(Math.abs(market - LIVE_POOL_PRICE) < 1e-8, 'pool derivation supplied the live market');
+                assert(levels[0] <= market && market <= levels[levels.length - 1], 'ordinary rebuild with pool outside AMA bounds recenters on live pool');
+                assert(Math.abs(Number((manager as any)._genesis.startPrice) - market) < 1e-8, 'ordinary outside-bounds rebuild center is live pool');
+                assert.strictEqual(manager.config.gridPrice, 'ama2', 'operator gridPrice restored after ordinary recenter');
+            }
+            {
+                // Fixed numeric startPrice outside the bounds: pinned-price
+                // semantics keep the AMA-center fallback (test_grid_logic).
+                const manager = await makeManager(key);
+                await Grid.initializeGrid(manager);
+                const levels = ((manager as any)._genesis.priceLevels as number[]).slice();
+                const market = Number(manager.config.startPrice);
+                assert(levels[levels.length - 1] < market, 'fixed numeric startPrice keeps AMA fallback on ordinary rebuild');
+            }
         }
 
         // Reproduce live pool above stale AMA-centered 1.5x range. An explicit
@@ -190,16 +219,68 @@ async function run() {
             }
         }
 
-        // Below-min relative bounds also recenter on explicit reset.
+        // Below-min relative bounds also recenter on explicit reset, and on
+        // an ordinary rebuild (pool below the AMA-relative range is the
+        // same outside-bounds containment failure).
         {
             const key = `${runId}-below-min`;
             files.push(writeAmaSnapshot(key));
+            {
+                const manager = await makeManager(key);
+                (manager as any).config.startPrice = 500;
+                await Grid.initializeGrid(manager, { recenterOnLiveMarket: true });
+                const levels = ((manager as any)._genesis.priceLevels as number[]).slice();
+                const market = Number(manager.config.startPrice);
+                assert(levels[0] <= market && market <= levels[levels.length - 1], 'below-min market recentered on explicit reset');
+            }
+            {
+                const manager = await makeManager(key);
+                (manager.config as any).startPrice = 'pool';
+                setDerivePriceTestHook(async () => 500);
+                try {
+                    await Grid.initializeGrid(manager);
+                } finally {
+                    setDerivePriceTestHook(null);
+                }
+                const levels = ((manager as any)._genesis.priceLevels as number[]).slice();
+                const market = Number(manager.config.startPrice);
+                assert(levels[0] <= market && market <= levels[levels.length - 1], 'below-min market recentered on ordinary rebuild');
+            }
+        }
+
+        // Numeric hard bounds still block the ordinary outside-bounds retry:
+        // the pool is never allowed to widen an operator numeric bound.
+        {
+            const key = `${runId}-ordinary-numeric-blocked`;
+            files.push(writeAmaSnapshot(key));
             const manager = await makeManager(key);
-            (manager as any).config.startPrice = 500;
-            await Grid.initializeGrid(manager, { recenterOnLiveMarket: true });
+            (manager.config as any).minPrice = 1479.46;
+            (manager.config as any).maxPrice = 3328.79;
+            (manager.config as any).startPrice = 'pool';
+            setDerivePriceTestHook(async () => LIVE_POOL_PRICE);
+            try {
+                await Grid.initializeGrid(manager);
+            } finally {
+                setDerivePriceTestHook(null);
+            }
             const levels = ((manager as any)._genesis.priceLevels as number[]).slice();
             const market = Number(manager.config.startPrice);
-            assert(levels[0] <= market && market <= levels[levels.length - 1], 'below-min market recentered');
+            assert(levels[levels.length - 1] < market, 'numeric hard bounds block ordinary-pooled recenter too');
+            // Mixed bounds, ordinary pool-derived: the numeric max still
+            // blocks the outside-bounds safety (only the relative side
+            // may re-base).
+            const mixed = await makeManager(key);
+            (mixed.config as any).minPrice = '1.5x';
+            (mixed.config as any).maxPrice = 3328.79; // blocks live market
+            (mixed.config as any).startPrice = 'pool';
+            setDerivePriceTestHook(async () => LIVE_POOL_PRICE);
+            try {
+                await Grid.initializeGrid(mixed);
+            } finally {
+                setDerivePriceTestHook(null);
+            }
+            const mixedLevels = ((mixed as any)._genesis.priceLevels as number[]).slice();
+            assert(mixedLevels[mixedLevels.length - 1] < LIVE_POOL_PRICE, 'numeric hard max blocks ordinary mixed-bound recenter');
         }
     } finally {
         for (const file of files) {
