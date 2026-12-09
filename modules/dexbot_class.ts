@@ -2074,7 +2074,7 @@ class DEXBot implements BotLike {
     }
 
     async requestGridReset(reason: unknown = 'structural change', options: UnknownRecord = {}): Promise<unknown> {
-        return DexbotMaintenanceRuntime.requestGridReset(this, reason as string | undefined, options as { refreshCenterPrice?: boolean });
+        return DexbotMaintenanceRuntime.requestGridReset(this, reason as string | undefined, options as { refreshCenterPrice?: boolean; skipIdle?: boolean; skipFillLock?: boolean; recenterOnLiveMarket?: boolean });
     }
 
     _wireStructuralGridResyncRequest() {

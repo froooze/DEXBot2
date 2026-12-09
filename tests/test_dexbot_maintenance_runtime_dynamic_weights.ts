@@ -929,6 +929,7 @@ async function testManualNormalResetKeepsLastFillGuard() {
             assert.strictEqual(expireCalls.length, 0, 'a plain manual reset must not clear guard references');
             assert.strictEqual(recalcOptions.length, 1);
             assert.strictEqual(recalcOptions[0]?.clearLastFillGuards, false, 'normal reset must keep the guard');
+            assert.strictEqual(recalcOptions[0]?.recenterOnLiveMarket, true, 'legacy manual trigger must permit live-pool recenter');
             assert.strictEqual(self.manager._lastFilledPrice, 7.7, 'live pivot must survive a normal reset');
             assert.strictEqual(self.manager.lastFillPivotSource, 'fill');
         },
@@ -982,9 +983,11 @@ async function testManualTriggerResetKeepsOffsetWhenCenterAlreadyCurrent() {
 }
 
 async function testMarketAdapterTriggerResetRefreshesAmaCenterPrice() {
+    const recalcOptions: any[] = [];
     await runManualTriggerScenario({
         botName: 'Market Adapter Reset Bot',
         botKey: `market-adapter-reset-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        mocks: { recalculateSpy: async (_manager: unknown, opts: unknown) => { recalcOptions.push(opts); } },
         snapshotPayload: {
             gridCenterPrice: 100,
             centerPrice: 100,
@@ -1003,6 +1006,7 @@ async function testMarketAdapterTriggerResetRefreshesAmaCenterPrice() {
             assert.strictEqual(updated.centerPrice, 123.45, 'market-adapter reset should refresh centerPrice from latest amaCenterPrice');
             assert.strictEqual(updated.amaCenterPrice, 123.45, 'market-adapter reset should preserve raw AMA diagnostics');
             assert.strictEqual(updated.lastGridResetSource, 'market_adapter_delta_threshold', 'market-adapter reset should preserve the trigger reason as reset provenance');
+            assert.strictEqual(recalcOptions[0]?.recenterOnLiveMarket, true, 'market-adapter trigger must permit live-pool recenter');
             assert.ok(
                 logs.some((msg) => String(msg).includes('AMA center grid reset')),
                 'market-adapter reset should log that the AMA center snapshot was refreshed'
@@ -1209,6 +1213,7 @@ async function testRmsDivergenceRunsFullGridResync() {
         centerRefreshLabel: 'RMS structural grid resync',
         resetSource: 'rms_structural_grid_resync',
         clearLastFillGuards: false,
+        recenterOnLiveMarket: false,
     }, 'RMS divergence should run full grid resync as state repair WITHOUT clearing the last-fill guards or re-anchoring (docs/ORDER_ENGINE_POST_1.0_RETROSPECTIVE.md §2 fix #1: re-anchoring orphaned live orders)');
     assert.strictEqual(correctionCalled, false, 'RMS divergence should not use correction-only path');
     assert.strictEqual(spreadChecked, false, 'maintenance should stop after full RMS resync');
@@ -1259,6 +1264,7 @@ async function testLadderRebuildRunsFullGridResync() {
         centerRefreshLabel: 'funds ladder grid resync',
         resetSource: 'funds_ladder_grid_resync',
         clearLastFillGuards: false,
+        recenterOnLiveMarket: false,
     }, 'a stepped whole-side ladder must take the unconditional resync, not a gate-driven resize');
     assert.strictEqual(correctionCalled, false, 'stepped ladder must not use the correction-only path');
     assert.ok(
@@ -1525,10 +1531,12 @@ const STAGE_UNITS = [
     [
         'manual_trigger_reset_refreshes_center_price',
         'manual_trigger_reset_keeps_offset_when_current',
-        'market_adapter_trigger_reset_refreshes_center',
         'market_adapter_bootstrap_trigger_reset',
         'market_adapter_slope_trigger_reset',
     ],
+    // Own unit: recalculateGrid capture (frozen ESM namespace in the grouped
+    // worker above would keep the first stage's noop spy).
+    'market_adapter_trigger_reset_refreshes_center',
     'rms_divergence_runs_full_grid_resync',
     // Own unit: installs its own stepped-ladder divergence mock.
     'ladder_rebuild_runs_full_grid_resync',

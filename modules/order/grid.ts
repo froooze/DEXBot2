@@ -1874,6 +1874,39 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         const maxRelative = MathUtils.parseRelativeMultiplier(maxBound) !== null;
         const hasRelativeBound = minRelative || maxRelative;
         const outsideResolvedBounds = !(gridStartPrice >= rMinP && gridStartPrice <= rMaxP);
+        const numericMinOk = minRelative || !Number.isFinite(Number(minBound)) || mp >= Number(minBound);
+        const numericMaxOk = maxRelative || !Number.isFinite(Number(maxBound)) || mp <= Number(maxBound);
+        // One eligibility predicate + one retry path for every live-pool
+        // recenter trigger below (outside bounds here, generation failure
+        // at createOrderGrid): explicit recenter request, AMA-relative
+        // bounds, live pool inside any numeric hard bound, not already
+        // retried. The retry restores the operator-configured bounds
+        // (relative strings) before recursing — by generation time this
+        // attempt has already overwritten config.min/maxPrice with the
+        // resolved AMA numerics — and restores them again on failure.
+        // Numeric hard bounds are never widened.
+        const liveRecenterEligible = options.recenterOnLiveMarket === true
+            && options._recenteredOnLiveMarket !== true
+            && gpSource === 'ama'
+            && hasRelativeBound
+            && Number.isFinite(mp) && mp > 0
+            && numericMinOk && numericMaxOk;
+        const retryOnLivePool = async (): Promise<void> => {
+            manager.config.minPrice = configuredMinPrice as any;
+            manager.config.maxPrice = configuredMaxPrice as any;
+            try {
+                return await initializeGrid(manager, {
+                    ...options,
+                    recenterOnLiveMarket: false,
+                    _recenteredOnLiveMarket: true,
+                });
+            } catch (e) {
+                // Restore operator-config values only when retry failed.
+                manager.config.minPrice = configuredMinPrice as any;
+                manager.config.maxPrice = configuredMaxPrice as any;
+                throw e;
+            }
+        };
         if (
             outsideResolvedBounds
             && options.recenterOnLiveMarket === true
@@ -1881,26 +1914,8 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
             && hasRelativeBound
             && Number.isFinite(mp) && mp > 0
         ) {
-            const numericMinOk = minRelative || !Number.isFinite(Number(minBound)) || mp >= Number(minBound);
-            const numericMaxOk = maxRelative || !Number.isFinite(Number(maxBound)) || mp <= Number(maxBound);
-            if (numericMinOk && numericMaxOk) {
-                const originalMin = manager.config.minPrice;
-                const originalMax = manager.config.maxPrice;
-                try {
-                    // Rebase only relative bound(s); keep numeric bounds as hard limits.
-                    if (minRelative) manager.config.minPrice = minBound as any;
-                    if (maxRelative) manager.config.maxPrice = maxBound as any;
-                    return await initializeGrid(manager, {
-                        ...options,
-                        recenterOnLiveMarket: false,
-                        _recenteredOnLiveMarket: true,
-                    });
-                } catch (e) {
-                    // Restore operator-config values only when retry failed.
-                    manager.config.minPrice = originalMin;
-                    manager.config.maxPrice = originalMax;
-                    throw e;
-                }
+            if (liveRecenterEligible) {
+                return await retryOnLivePool();
             }
             manager.logger?.log?.(
                 `initializeGrid: live recenter skipped because numeric hard bound blocks market ${mp} (min=${String(minBound)}, max=${String(maxBound)})`,
@@ -2035,12 +2050,56 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
             throw new Error(`Cannot initialize grid without account totals: ${getErrorMessage(e)}`);
         }
 
-        const { orders: derivedOrders, boundaryIdx, initialSpreadCount, gapSlots, genesis } = createOrderGrid({
-            ...manager.config,
-            startPrice: gridStartPrice,
-            minPrice: resolvedMinP,
-            maxPrice: resolvedMaxP,
-        });
+        let derivedGrid: ReturnType<typeof createOrderGrid>;
+        try {
+            derivedGrid = createOrderGrid({
+                ...manager.config,
+                startPrice: gridStartPrice,
+                minPrice: resolvedMinP,
+                maxPrice: resolvedMaxP,
+            });
+        } catch (e) {
+            // Generation-failure exception to geometry preservation: the
+            // AMA-relative ladder cannot produce a two-sided rail at all
+            // (live pool inside the bounds but against the top/bottom
+            // bound, leaving sell=0 or buy=0). No valid geometry exists
+            // to preserve, so an eligible explicit recenter retries once
+            // around the live pool instead of failing every reset cycle.
+            // Routine resyncs without the flag keep the throw unchanged.
+            if (
+                liveRecenterEligible
+                && e instanceof Error
+                && e.message.includes('imbalanced rail')
+            ) {
+                manager.logger?.log?.(
+                    `initializeGrid: AMA-relative generation imbalanced (${e.message}); retrying once around live pool ${mp}`,
+                    'warn'
+                );
+                return await retryOnLivePool();
+            }
+            throw e;
+        }
+        const { orders: derivedOrders, boundaryIdx, initialSpreadCount, gapSlots, genesis } = derivedGrid;
+        // Same exception, non-throwing form: the ladder generated but one
+        // side has fewer slots than the configured core+edge window can
+        // ever fill (market pinned against a bound). An eligible
+        // recenter rebuilds around the live pool; otherwise the
+        // short-sided generation stands as before. Runs before genesis
+        // is published on the manager, so retrying here replaces no
+        // live generation state.
+        if (liveRecenterEligible) {
+            const generatedBuyCount = derivedOrders.filter((o) => o.type === ORDER_TYPES.BUY).length;
+            const generatedSellCount = derivedOrders.filter((o) => o.type === ORDER_TYPES.SELL).length;
+            const targetBuyCount = Math.max(0, manager.config.coreOrders?.buy ?? 1) + resolveEdgeCount(manager.config, 'buy');
+            const targetSellCount = Math.max(0, manager.config.coreOrders?.sell ?? 1) + resolveEdgeCount(manager.config, 'sell');
+            if (generatedBuyCount < targetBuyCount || generatedSellCount < targetSellCount) {
+                manager.logger?.log?.(
+                    `initializeGrid: AMA-relative generation short-sided (buy=${generatedBuyCount}/${targetBuyCount}, sell=${generatedSellCount}/${targetSellCount} at startPrice=${gridStartPrice}); retrying once around live pool ${mp}`,
+                    'warn'
+                );
+                return await retryOnLivePool();
+            }
+        }
         // Re-typed below if the fill anchor moves the boundary off the
         // structural center; the derived array's roles are only valid for
         // `boundaryIdx`.

@@ -92,6 +92,7 @@ async function main() {
             await bot.manager.requestStructuralGridResync('deferred-hold-stale');
             while (scheduled.length > 0) { const fn = scheduled.shift(); if (fn) await fn(); }
             assert.strictEqual(resetCalls.length, 1, 'stranded hold remaining after reload must escalate');
+            assert.notStrictEqual(resetCalls[0].options.recenterOnLiveMarket, true, 'deferred-hold escalation must NOT recenter on live pool (update-first onto existing rail)');
         }
 
         // Deferred-hold-stale: only transient hold remains -> do not escalate.
@@ -122,6 +123,7 @@ async function main() {
             await bot.manager.requestStructuralGridResync('boundary-at-rail-edge');
             while (scheduled.length > 0) { const fn = scheduled.shift(); if (fn) await fn(); }
             assert.strictEqual(resetCalls.length, 1, 'rail-edge condition remaining after reload must escalate');
+            assert.strictEqual(resetCalls[0].options.recenterOnLiveMarket, true, 'rail-edge escalation (reload still one-sided) should permit live recenter');
         }
 
         // Boundary-at-rail-edge: one side empty but geometry still has room -> do not escalate.

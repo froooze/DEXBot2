@@ -127,6 +127,69 @@ async function run() {
             assert(Math.abs(mid - marketBefore) / marketBefore < 0.02, 'recentered grid remains around live market');
         }
 
+        // In-bounds but rail-edge: live pool just inside the stale AMA upper
+        // bound leaves zero sell slots (imbalanced rail throw). Ordinary
+        // rebuilds keep the throw; an explicit recenter retries once
+        // around the live pool instead of failing every reset cycle.
+        {
+            const key = `${runId}-rail-edge`;
+            files.push(writeAmaSnapshot(key));
+            const staleMax = STALE_AMA_CENTER * 1.5; // 1.5x upper bound around stale AMA
+            const poolNearTop = staleMax * 0.995; // inside bounds, ~1 slot of headroom
+            {
+                const manager = await makeManager(key);
+                (manager as any).config.startPrice = poolNearTop;
+                await assert.rejects(
+                    Grid.initializeGrid(manager),
+                    /imbalanced rail/,
+                    'ordinary rebuild at the upper bound keeps the imbalanced-rail refusal'
+                );
+            }
+            {
+                const manager = await makeManager(key);
+                (manager as any).config.startPrice = poolNearTop;
+                await Grid.initializeGrid(manager, { recenterOnLiveMarket: true });
+                const center = Number((manager as any)._genesis?.startPrice);
+                assert(Math.abs(center - poolNearTop) < 1e-8, 'rail-edge retry centers on live pool');
+                const types = Array.from((manager as any).orders.values()).map((o: any) => o.type);
+                assert(types.filter((t: string) => t === 'sell').length >= 20, 'retry produces a full sell side');
+                assert(types.filter((t: string) => t === 'buy').length >= 20, 'retry produces a full buy side');
+            }
+        }
+
+        // Short-sided generation (side present but below coreOrders): the
+        // eligible recenter retries around the pool; without the flag the
+        // short-sided generation stands unchanged.
+        {
+            const key = `${runId}-short-side`;
+            files.push(writeAmaSnapshot(key));
+            const staleMax = STALE_AMA_CENTER * 1.5;
+            const poolShortSide = staleMax * 0.96; // a handful of sell slots above the gap
+            const countSides = (manager: any) => {
+                const types = Array.from(manager.orders.values()).map((o: any) => o.type);
+                return {
+                    buy: types.filter((t: string) => t === 'buy').length,
+                    sell: types.filter((t: string) => t === 'sell').length,
+                };
+            };
+            {
+                const manager = await makeManager(key);
+                (manager as any).config.startPrice = poolShortSide;
+                await Grid.initializeGrid(manager);
+                const sides = countSides(manager);
+                assert(sides.sell > 0 && sides.sell < 20, `ordinary rebuild keeps short sell side (sell=${sides.sell})`);
+            }
+            {
+                const manager = await makeManager(key);
+                (manager as any).config.startPrice = poolShortSide;
+                await Grid.initializeGrid(manager, { recenterOnLiveMarket: true });
+                const sides = countSides(manager);
+                assert(sides.sell >= 20 && sides.buy >= 20, `recenter retry restores both core sides (${JSON.stringify(sides)})`);
+                const center = Number((manager as any)._genesis?.startPrice);
+                assert(Math.abs(center - poolShortSide) < 1e-8, 'short-side retry centers on live pool');
+            }
+        }
+
         // Below-min relative bounds also recenter on explicit reset.
         {
             const key = `${runId}-below-min`;

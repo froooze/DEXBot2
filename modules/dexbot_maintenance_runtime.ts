@@ -163,22 +163,29 @@ const MANUAL_TRIGGER_METADATA = {
     centerRefreshContext: 'manual grid resync',
     centerRefreshLabel: 'manual grid reset',
     resetSource: 'manual_grid_resync',
+    // Legacy/manual triggers intentionally re-anchor (retrospective §2.6 #1):
+    // a stale AMA center must not pull the rebuild back when the live pool
+    // has left the AMA-relative bounds or the AMA generation is one-sided.
+    recenterOnLiveMarket: true,
 };
 const MARKET_ADAPTER_TRIGGER_RESETS = Object.freeze({
     market_adapter_bootstrap: {
         shouldRefreshCenterPrice: true,
         centerRefreshContext: 'AMA bootstrap grid resync',
         centerRefreshLabel: 'AMA bootstrap grid reset',
+        recenterOnLiveMarket: true,
     },
     market_adapter_ama_slope_delta_threshold: {
         shouldRefreshCenterPrice: true,
         centerRefreshContext: 'AMA slope grid resync',
         centerRefreshLabel: 'AMA slope grid reset',
+        recenterOnLiveMarket: true,
     },
     market_adapter_delta_threshold: {
         shouldRefreshCenterPrice: true,
         centerRefreshContext: 'AMA center grid resync',
         centerRefreshLabel: 'AMA center grid reset',
+        recenterOnLiveMarket: true,
     },
 });
 const GRID_RESYNC_REASONS = Object.freeze({
@@ -193,6 +200,7 @@ const GRID_RESYNC_REASONS = Object.freeze({
         centerRefreshLabel: 'manual full grid reset',
         clearLastFillGuards: true,
         resetSource: MANUAL_GRID_FULL_RESET_SOURCE,
+        recenterOnLiveMarket: true,
     },
     rms_structural_grid_resync: {
         shouldRefreshCenterPrice: false,
@@ -1435,6 +1443,7 @@ function buildGridResyncOptions(reasonOrMetadata: unknown): {
     centerRefreshLabel?: string;
     resetSource?: string;
     clearLastFillGuards?: boolean;
+    recenterOnLiveMarket?: boolean;
 } {
     const metadata = (typeof reasonOrMetadata === 'string'
         ? buildGridResyncMetadata(reasonOrMetadata)
@@ -1445,6 +1454,7 @@ function buildGridResyncOptions(reasonOrMetadata: unknown): {
         centerRefreshLabel: metadata?.centerRefreshLabel as string | undefined,
         resetSource: metadata?.resetSource as string | undefined,
         clearLastFillGuards: metadata?.clearLastFillGuards === true,
+        recenterOnLiveMarket: metadata?.recenterOnLiveMarket === true,
     };
 }
 
@@ -4485,7 +4495,15 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                 raiseRecoveryInFlight(bot);
                 let resetResult: JsonObj;
                 try {
-                    const recenterOnLiveMarket = reason === 'spread-stale-persistent';
+                    // Pool recenter is permission, not a mandate: initializeGrid
+                    // only retries when the AMA-relative generation is outside
+                    // bounds or cannot produce a two-sided rail at core size.
+                    // 'boundary-at-rail-edge' qualifies because its preserved
+                    // geometry is provably one-sided; 'deferred-hold-stale'
+                    // deliberately does not — its remedy is the update-first
+                    // reconcile onto the existing rail (retrospective §2.6 #1).
+                    const recenterOnLiveMarket = reason === 'spread-stale-persistent'
+                        || reason === 'boundary-at-rail-edge';
                     resetResult = await (bot.requestGridReset('rms_structural_grid_resync', {
                         refreshCenterPrice: false,
                         // Structural resync is a chain-read/rebuild; do not let a
