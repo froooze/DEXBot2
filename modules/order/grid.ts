@@ -1637,7 +1637,7 @@ export function applyRebuildFillAnchor(
      * @return {Promise<void>}
      * @throws {Error} If initialization fails or account totals are missing.
      */
-export async function initializeGrid(manager: OrderManagerLike, options: { skipLastFillGuard?: boolean } = {}): Promise<void> {
+export async function initializeGrid(manager: OrderManagerLike, options: { skipLastFillGuard?: boolean; recenterOnLiveMarket?: boolean; _recenteredOnLiveMarket?: boolean } = {}): Promise<void> {
         if (!manager) throw new Error('initializeGrid requires a manager instance');
         // A manual clean-slate reset (dexbot reset) deliberately drops both
         // last-fill guard references instead of re-arming/fill-anchoring the
@@ -1705,7 +1705,14 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         let gridPriceOffsetPct = 0;
         const gpRaw = manager.config.gridPrice;
         const gpMode = (typeof gpRaw === 'string') ? gpRaw.trim().toLowerCase() : null;
-        if (typeof gpRaw === 'number' && Number.isFinite(gpRaw) && gpRaw > 0) {
+        if (options._recenteredOnLiveMarket === true) {
+            // Internal reset retry: live pool is the grid center/reference.
+            // Bounds are recomputed relative to this center; AMA bound shaping
+            // is intentionally not re-applied (stale AMA bounds caused the miss).
+            gp = mp;
+            gpSource = 'startPrice';
+            manager.logger?.log?.(`[DIAGNOSTIC] initializeGrid: recentered start/grid reference to live pool ${gp.toFixed(8)}`, 'info');
+        } else if (typeof gpRaw === 'number' && Number.isFinite(gpRaw) && gpRaw > 0) {
             gp = gpRaw;
             gpSource = 'numeric';
             manager.logger?.log?.(`[DIAGNOSTIC] initializeGrid: gridPrice=numeric ${gp.toFixed(8)}`, 'info');
@@ -1849,6 +1856,30 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         const rMinP = resolvedMinP ?? 0;
         const rMaxP = resolvedMaxP ?? 0;
         if (!(gridStartPrice >= rMinP && gridStartPrice <= rMaxP)) {
+            // An explicitly requested reset must not rebuild around stale
+            // AMA bounds just because current pool price has left that range.
+            // Re-derive RELATIVE bounds around the live pool center, then run
+            // the complete grid build + validation once against a live-centered
+            // range. Explicit numeric bounds and ordinary out-of-bounds ticks
+            // retain their existing conservative behavior.
+            const rawMinBound = manager.config.minPrice ?? DEFAULT_CONFIG.minPrice;
+            const rawMaxBound = manager.config.maxPrice ?? DEFAULT_CONFIG.maxPrice;
+            const minBound = (rawMinBound === null || rawMinBound === '') ? DEFAULT_CONFIG.minPrice : rawMinBound;
+            const maxBound = (rawMaxBound === null || rawMaxBound === '') ? DEFAULT_CONFIG.maxPrice : rawMaxBound;
+            const boundsAreRelative = MathUtils.parseRelativeMultiplier(minBound) !== null
+                && MathUtils.parseRelativeMultiplier(maxBound) !== null;
+            if (
+                options.recenterOnLiveMarket === true
+                && gpSource === 'ama'
+                && boundsAreRelative
+                && Number.isFinite(mp) && mp > 0
+            ) {
+                return await initializeGrid(manager, {
+                    ...options,
+                    recenterOnLiveMarket: false,
+                    _recenteredOnLiveMarket: true,
+                });
+            }
             if (Number.isFinite(gp) && gp > 0 && gp >= rMinP && gp <= rMaxP) {
                 gridStartPrice = gp;
                 manager.logger?.log?.(
@@ -2146,7 +2177,7 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
      *   as `skipLastFillGuard` for a manual clean-slate reset.
      * @returns {Promise<void>}
      */
-export async function recalculateGrid(manager: OrderManagerLike, opts: { readOpenOrdersFn: () => Promise<unknown>; chainOrders: unknown; account: string; privateKey: string; clearLastFillGuards?: boolean; [key: string]: unknown }): Promise<void> {
+export async function recalculateGrid(manager: OrderManagerLike, opts: { readOpenOrdersFn: () => Promise<unknown>; chainOrders: unknown; account: string; privateKey: string; clearLastFillGuards?: boolean; recenterOnLiveMarket?: boolean; [key: string]: unknown }): Promise<void> {
         const { readOpenOrdersFn, chainOrders, account, privateKey } = opts;
 
         // Suppress invariant warnings during full resync
@@ -2218,7 +2249,10 @@ export async function recalculateGrid(manager: OrderManagerLike, opts: { readOpe
                 await manager.persistGrid(undefined, undefined, fundSnapshot);
 
                 if (_resyncAborted) return;
-                await initializeGrid(manager, { skipLastFillGuard: opts.clearLastFillGuards === true });
+                await initializeGrid(manager, {
+                    skipLastFillGuard: opts.clearLastFillGuards === true,
+                    recenterOnLiveMarket: opts.recenterOnLiveMarket === true,
+                });
 
                 if (_resyncAborted) return;
                 const { reconcileGridOrders } = require('./grid_reconcile');

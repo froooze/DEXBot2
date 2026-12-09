@@ -1539,6 +1539,7 @@ function performGridResync(bot: BotLike, options: {
     resetSource?: string;
     skipIdle?: boolean;
     clearLastFillGuards?: boolean;
+    recenterOnLiveMarket?: boolean;
 } = {}) {
     const self = bot;
     let success = false;
@@ -1699,6 +1700,8 @@ function performGridResync(bot: BotLike, options: {
                 privateKey: self.privateKey,
                 config: self.config,
                 clearLastFillGuards,
+                recenterOnLiveMarket: options.recenterOnLiveMarket === true
+                    || resetSource === MANUAL_GRID_FULL_RESET_SOURCE,
             });
 
             if (resyncReadAmbiguous) {
@@ -4089,10 +4092,10 @@ function drainFillQueueAfterPipelineClear(bot: BotLike) {
  * Request a full grid reset from fresh on-chain state.
  * @param {import('./dexbot_class.js').DEXBot} bot
  * @param {string} [reason='structural change']
- * @param {{refreshCenterPrice?: boolean, skipIdle?: boolean, skipFillLock?: boolean}} [options={}]
+ * @param {{refreshCenterPrice?: boolean, skipIdle?: boolean; skipFillLock?: boolean; recenterOnLiveMarket?: boolean}} [options={}]
  * @returns {Promise<Object>}
  */
-async function requestGridReset(bot: BotLike, reason: string = 'structural change', options: { refreshCenterPrice?: boolean; skipIdle?: boolean; skipFillLock?: boolean } = {}) {
+async function requestGridReset(bot: BotLike, reason: string = 'structural change', options: { refreshCenterPrice?: boolean; skipIdle?: boolean; skipFillLock?: boolean; recenterOnLiveMarket?: boolean } = {}) {
     if (!bot.manager || typeof bot._performGridResync !== 'function') {
         return { skipped: true, reason: 'grid resync unavailable' };
     }
@@ -4397,9 +4400,19 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                     if (bot.manager?._recoveryState) {
                         bot.manager._recoveryState = { ...bot.manager._recoveryState, attemptCount: 0, lastAttemptAt: 0, lastFailureAt: 0 };
                     }
-                    return;
-                }
-                if (persistedResult.halt) {
+                    // A recoverable snapshot is not proof that spread recovered.
+                    // Persistent SPREAD-STALE reached this point because normal
+                    // corrections could not heal; if reload alone leaves the
+                    // violation, escalate to the promised structural re-center
+                    // instead of returning success on an unchanged stale grid.
+                    const reloadLeftSpreadStale = reason === 'spread-stale-persistent'
+                        && Number(bot.manager?.outOfSpread || 0) > 0;
+                    if (!reloadLeftSpreadStale) return;
+                    bot._warn(
+                        `[RECOVERY] Reload left persistent spread violation ` +
+                        `(outOfSpread=${Number(bot.manager?.outOfSpread || 0)}); escalating to full re-center`
+                    );
+                } else if (persistedResult.halt) {
                     // Missing-genesis policy 'halt': the operator must reset the
                     // grid manually. Do not fall through to the automatic
                     // structural resync below (docs/GRID_PRICE_INVARIANT.md).
@@ -4429,6 +4442,7 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                             // fill-processing lock.
                             skipIdle: true,
                             skipFillLock: true,
+                            recenterOnLiveMarket: reason === 'spread-stale-persistent',
                         })) as JsonObj;
                     } finally {
                         lowerRecoveryInFlight(bot);
