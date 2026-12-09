@@ -94,6 +94,50 @@ async function run() {
             const market = Number(manager.config.startPrice);
             assert(levels[levels.length - 1] < market, 'explicit numeric hard bounds are preserved');
         }
+
+        // Mixed bounds blocked by numeric hard bound: do not widen numeric side.
+        {
+            const key = `${runId}-mixed-blocked`;
+            files.push(writeAmaSnapshot(key));
+            const manager = await makeManager(key);
+            (manager.config as any).minPrice = '1.5x';
+            (manager.config as any).maxPrice = 3328.79; // blocks live market
+            await Grid.initializeGrid(manager, { recenterOnLiveMarket: true });
+            const levels = ((manager as any)._genesis.priceLevels as number[]).slice();
+            const market = Number(manager.config.startPrice);
+            assert(levels[levels.length - 1] < market, 'numeric hard max blocks unsafe recenter');
+        }
+
+        // Owed crawls must not shift a live-market recentered center.
+        {
+            const key = `${runId}-crawls`;
+            files.push(writeAmaSnapshot(key));
+            const manager = await makeManager(key);
+            const marketBefore = Number(manager.config.startPrice);
+            (manager as any)._pendingFillCrawls = [
+                { slotId: 'slot-1', side: 'sell' },
+                { slotId: 'slot-2', side: 'sell' },
+                { slotId: 'slot-3', side: 'sell' },
+            ];
+            await Grid.initializeGrid(manager, { recenterOnLiveMarket: true });
+            const levels = ((manager as any)._genesis.priceLevels as number[]).slice();
+            const mid = levels[Math.floor(levels.length / 2)];
+            const center = Number((manager as any)._genesis?.startPrice);
+            assert(Math.abs(center - marketBefore) / marketBefore < 0.001, 'owed crawls do not shift live recentered center');
+            assert(Math.abs(mid - marketBefore) / marketBefore < 0.02, 'recentered grid remains around live market');
+        }
+
+        // Below-min relative bounds also recenter on explicit reset.
+        {
+            const key = `${runId}-below-min`;
+            files.push(writeAmaSnapshot(key));
+            const manager = await makeManager(key);
+            (manager as any).config.startPrice = 500;
+            await Grid.initializeGrid(manager, { recenterOnLiveMarket: true });
+            const levels = ((manager as any)._genesis.priceLevels as number[]).slice();
+            const market = Number(manager.config.startPrice);
+            assert(levels[0] <= market && market <= levels[levels.length - 1], 'below-min market recentered');
+        }
     } finally {
         for (const file of files) {
             try { storage.unlink(file); } catch {}

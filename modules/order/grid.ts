@@ -1707,11 +1707,18 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         const gpMode = (typeof gpRaw === 'string') ? gpRaw.trim().toLowerCase() : null;
         if (options._recenteredOnLiveMarket === true) {
             // Internal reset retry: live pool is the grid center/reference.
-            // Bounds are recomputed relative to this center; AMA bound shaping
-            // is intentionally not re-applied (stale AMA bounds caused the miss).
+            // Keep AMA source semantics so relative bounds/offset/asymmetry are
+            // recomputed around the live center (not stale AMA center), while
+            // operator config remains AMA-based.
             gp = mp;
-            gpSource = 'startPrice';
-            manager.logger?.log?.(`[DIAGNOSTIC] initializeGrid: recentered start/grid reference to live pool ${gp.toFixed(8)}`, 'info');
+            gpSource = 'ama';
+            amaSnapshot = loadAmaCenterSnapshot(manager.config.botKey ?? '') as AmaSnapshot | null;
+            const snapshotGridPriceOffsetPct = Number(amaSnapshot?.gridPriceOffsetPct);
+            const hasGridPriceOffset = isGridRangeScalingWhitelisted
+                && Number.isFinite(snapshotGridPriceOffsetPct)
+                && snapshotGridPriceOffsetPct !== 0;
+            gridPriceOffsetPct = hasGridPriceOffset ? snapshotGridPriceOffsetPct : 0;
+            manager.logger?.log?.(`[DIAGNOSTIC] initializeGrid: recentered AMA-relative grid reference to live pool ${gp.toFixed(8)}`, 'info');
         } else if (typeof gpRaw === 'number' && Number.isFinite(gpRaw) && gpRaw > 0) {
             gp = gpRaw;
             gpSource = 'numeric';
@@ -1855,31 +1862,53 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         }
         const rMinP = resolvedMinP ?? 0;
         const rMaxP = resolvedMaxP ?? 0;
-        if (!(gridStartPrice >= rMinP && gridStartPrice <= rMaxP)) {
-            // An explicitly requested reset must not rebuild around stale
-            // AMA bounds just because current pool price has left that range.
-            // Re-derive RELATIVE bounds around the live pool center, then run
-            // the complete grid build + validation once against a live-centered
-            // range. Explicit numeric bounds and ordinary out-of-bounds ticks
-            // retain their existing conservative behavior.
-            const rawMinBound = manager.config.minPrice ?? DEFAULT_CONFIG.minPrice;
-            const rawMaxBound = manager.config.maxPrice ?? DEFAULT_CONFIG.maxPrice;
-            const minBound = (rawMinBound === null || rawMinBound === '') ? DEFAULT_CONFIG.minPrice : rawMinBound;
-            const maxBound = (rawMaxBound === null || rawMaxBound === '') ? DEFAULT_CONFIG.maxPrice : rawMaxBound;
-            const boundsAreRelative = MathUtils.parseRelativeMultiplier(minBound) !== null
-                && MathUtils.parseRelativeMultiplier(maxBound) !== null;
-            if (
-                options.recenterOnLiveMarket === true
-                && gpSource === 'ama'
-                && boundsAreRelative
-                && Number.isFinite(mp) && mp > 0
-            ) {
-                return await initializeGrid(manager, {
-                    ...options,
-                    recenterOnLiveMarket: false,
-                    _recenteredOnLiveMarket: true,
-                });
+
+        // Explicit/manual recenter: rebuild AMA-relative bounds around live pool.
+        // Do this before stale-AMA bound fallback so a stale center cannot block
+        // an explicit recovery. Numeric hard bounds are never widened.
+        const rawMinBound = manager.config.minPrice ?? DEFAULT_CONFIG.minPrice;
+        const rawMaxBound = manager.config.maxPrice ?? DEFAULT_CONFIG.maxPrice;
+        const minBound = (rawMinBound === null || rawMinBound === '') ? DEFAULT_CONFIG.minPrice : rawMinBound;
+        const maxBound = (rawMaxBound === null || rawMaxBound === '') ? DEFAULT_CONFIG.maxPrice : rawMaxBound;
+        const minRelative = MathUtils.parseRelativeMultiplier(minBound) !== null;
+        const maxRelative = MathUtils.parseRelativeMultiplier(maxBound) !== null;
+        const hasRelativeBound = minRelative || maxRelative;
+        const outsideResolvedBounds = !(gridStartPrice >= rMinP && gridStartPrice <= rMaxP);
+        if (
+            outsideResolvedBounds
+            && options.recenterOnLiveMarket === true
+            && gpSource === 'ama'
+            && hasRelativeBound
+            && Number.isFinite(mp) && mp > 0
+        ) {
+            const numericMinOk = minRelative || !Number.isFinite(Number(minBound)) || mp >= Number(minBound);
+            const numericMaxOk = maxRelative || !Number.isFinite(Number(maxBound)) || mp <= Number(maxBound);
+            if (numericMinOk && numericMaxOk) {
+                const originalMin = manager.config.minPrice;
+                const originalMax = manager.config.maxPrice;
+                try {
+                    // Rebase only relative bound(s); keep numeric bounds as hard limits.
+                    if (minRelative) manager.config.minPrice = minBound as any;
+                    if (maxRelative) manager.config.maxPrice = maxBound as any;
+                    return await initializeGrid(manager, {
+                        ...options,
+                        recenterOnLiveMarket: false,
+                        _recenteredOnLiveMarket: true,
+                    });
+                } catch (e) {
+                    // Restore operator-config values only when retry failed.
+                    manager.config.minPrice = originalMin;
+                    manager.config.maxPrice = originalMax;
+                    throw e;
+                }
             }
+            manager.logger?.log?.(
+                `initializeGrid: live recenter skipped because numeric hard bound blocks market ${mp} (min=${String(minBound)}, max=${String(maxBound)})`,
+                'warn'
+            );
+        }
+
+        if (!(gridStartPrice >= rMinP && gridStartPrice <= rMaxP)) {
             if (Number.isFinite(gp) && gp > 0 && gp >= rMinP && gp <= rMaxP) {
                 gridStartPrice = gp;
                 manager.logger?.log?.(
@@ -1941,7 +1970,9 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         // gridPrice still has a static center — a live gridPrice (bounds
         // reference only) does not make that static center fresh.
         const startPriceWasDerived = typeof mpRaw !== 'number' || Number.isNaN(Number(mpRaw));
-        const centerIsLive = startPriceWasDerived || gpSource === 'ama';
+        // Explicit live-market recenter retry is also live: it rebuilds around
+        // current pool and must not fold stale owed crawls into that center.
+        const centerIsLive = startPriceWasDerived || gpSource === 'ama' || options._recenteredOnLiveMarket === true;
         if (owedCrawls.length > 0 && !centerIsLive) {
             // Edge fills never crawl (static insurance). Classify them
             // against the OLD generation (manager.orders is replaced below)
@@ -3509,7 +3540,7 @@ export function calculateCurrentSpread(manager: OrderManagerLike): number {
      * @param {import('../types.js').OrderManagerLike} manager - Manager instance
      * @returns {{ currentSpread: number, nominalSpread: number, excess: number, buyCount: number, sellCount: number }}
      */
-function measureSpreadExcess(manager: OrderManagerLike): { currentSpread: number; nominalSpread: number; excess: number; buyCount: number; sellCount: number } {
+export function measureSpreadExcess(manager: OrderManagerLike): { currentSpread: number; nominalSpread: number; excess: number; buyCount: number; sellCount: number } {
         const { onChainBuys, onChainSells } = _getOnChainOrders(manager);
         const currentSpread = calculateSpreadFromOrders(onChainBuys, onChainSells);
         const nominalSpread = manager.config.targetSpreadPercent ?? DEFAULT_CONFIG.targetSpreadPercent;

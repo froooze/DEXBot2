@@ -365,7 +365,7 @@ resting grid.
 
 | Event | Action |
 |---|---|
-| Market moves beyond configured bounds | Keep the grid as-is. Do not recenter, rescale, or extend the boundary. |
+| Market moves beyond configured bounds | Keep the grid as-is. Do not recenter, rescale, or extend the boundary. **Exception:** an explicit/manual recenter reset may rebuild relative AMA bounds around live market when stale relative bounds no longer cover price; explicit numeric hard bounds are never widened. |
 | Chain order exists outside the grid range | Hold untouched (`out-of-grid-deferred`). Do not adopt, do not cancel. |
 | Fill occurs while out of bounds | Apply its accounting; do **not** let its price become grid evidence. |
 | A slot *inside* the grid empties | Refill at `priceForSlot(idx)` — **this continues even out of bounds.** |

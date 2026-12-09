@@ -126,6 +126,8 @@ const calculateOrderCreationFees = lazyShim('./order/utils/math', 'calculateOrde
 const calculateSwapInAmount = lazyShim('./order/utils/math', 'calculateSwapInAmount');
 const floatToBlockchainInt = lazyShim('./order/utils/math', 'floatToBlockchainInt');
 const blockchainToFloat = lazyShim('./order/utils/math', 'blockchainToFloat');
+const resolveGapSlots = lazyShim('./order/utils/math', 'resolveGapSlots');
+const getSellStartIdx = lazyShim('./order/utils/math', 'getSellStartIdx');
 const updateDynamicGridSnapshotSync = lazyShim('../market_adapter/utils/dynamic_grid_snapshot', 'updateDynamicGridSnapshotSync');
 // Lazy require: dexbot_fill_runtime imports this module, so a static import
 // would be circular; at call time both modules are fully loaded.
@@ -4400,18 +4402,66 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                     if (bot.manager?._recoveryState) {
                         bot.manager._recoveryState = { ...bot.manager._recoveryState, attemptCount: 0, lastAttemptAt: 0, lastFailureAt: 0 };
                     }
-                    // A recoverable snapshot is not proof that spread recovered.
-                    // Persistent SPREAD-STALE reached this point because normal
-                    // corrections could not heal; if reload alone leaves the
-                    // violation, escalate to the promised structural re-center
-                    // instead of returning success on an unchanged stale grid.
-                    const reloadLeftSpreadStale = reason === 'spread-stale-persistent'
-                        && Number(bot.manager?.outOfSpread || 0) > 0;
-                    if (!reloadLeftSpreadStale) return;
-                    bot._warn(
-                        `[RECOVERY] Reload left persistent spread violation ` +
-                        `(outOfSpread=${Number(bot.manager?.outOfSpread || 0)}); escalating to full re-center`
-                    );
+                    // A recoverable snapshot is not proof that the triggering
+                    // structural condition healed. Recompute/inspect post-reload
+                    // state for reasons where reload can return success while the
+                    // condition remains.
+                    let reloadLeftUnhealedCondition = false;
+                    if (reason === 'spread-stale-persistent') {
+                        try {
+                            const { measureSpreadExcess } = require('./order/grid');
+                            const measured = measureSpreadExcess(bot.manager);
+                            bot.manager.outOfSpread = measured.excess;
+                            reloadLeftUnhealedCondition = measured.excess > 0;
+                            if (reloadLeftUnhealedCondition) {
+                                bot._warn(
+                                    `[RECOVERY] Reload left persistent spread violation ` +
+                                    `(outOfSpread=${Number(bot.manager?.outOfSpread || 0)}); escalating to full re-center`
+                                );
+                            }
+                        } catch {
+                            // If measurement fails, fall back to stale field rather than masking.
+                            reloadLeftUnhealedCondition = Number(bot.manager?.outOfSpread || 0) > 0;
+                        }
+                    } else if (reason === 'deferred-hold-stale') {
+                        const remaining = Array.isArray(bot.manager?._lastUnmatchedChainOrders)
+                            ? bot.manager._lastUnmatchedChainOrders
+                            : [];
+                        // Only escalate for stranded holds (out-of-rail/out-of-grid/no-genesis
+                        // deferred) which reload intentionally keeps. Transient holds are excluded.
+                        reloadLeftUnhealedCondition = remaining.some((u: any) => isStrandedHoldOrder(u));
+                        if (reloadLeftUnhealedCondition) {
+                            bot._warn(`[RECOVERY] Reload left ${remaining.length} deferred hold(s) (stranded); escalating to full reset`);
+                        }
+                    } else if (reason === 'boundary-at-rail-edge') {
+                        const orders = bot.manager?.orders instanceof Map ? Array.from(bot.manager.orders.values()) : [];
+                        const boundaryIdx = Number(bot.manager?.boundaryIdx);
+                        const gapSlots = resolveGapSlots(bot.manager, bot.manager?._genesis?.gapSlots);
+                        const isOnChain = (o: any) => (o?.state === 'active' || o?.state === 'partial')
+                            && Number(o?.size) > 0
+                            && typeof o?.id === 'string' && o.id.startsWith('slot-')
+                            && Boolean(o?.orderId);
+                        const activeBuys = orders.filter((o: any) => isOnChain(o) && o?.type === 'buy').length;
+                        const activeSells = orders.filter((o: any) => isOnChain(o) && o?.type === 'sell').length;
+                        const oneSideEmpty = activeBuys === 0 || activeSells === 0;
+                        const slotPrices = orders
+                            .map((o: any) => Number(o?.price))
+                            .filter((p: number) => Number.isFinite(p))
+                            .sort((a: number, b: number) => a - b);
+                        if (oneSideEmpty && Number.isFinite(boundaryIdx) && Number.isFinite(gapSlots) && slotPrices.length > 0) {
+                            const railLen = slotPrices.length;
+                            const buySideCount = Math.max(0, Math.min(railLen, boundaryIdx + 1));
+                            const sellStartIdx = getSellStartIdx(boundaryIdx, gapSlots);
+                            const sellSideCount = Math.max(0, railLen - sellStartIdx);
+                            reloadLeftUnhealedCondition = buySideCount < 2 || sellSideCount < 2;
+                        } else {
+                            reloadLeftUnhealedCondition = oneSideEmpty && !Number.isFinite(boundaryIdx);
+                        }
+                        if (reloadLeftUnhealedCondition) {
+                            bot._warn('[RECOVERY] Reload left boundary-at-rail-edge condition; escalating to full reset');
+                        }
+                    }
+                    if (!reloadLeftUnhealedCondition) return;
                 } else if (persistedResult.halt) {
                     // Missing-genesis policy 'halt': the operator must reset the
                     // grid manually. Do not fall through to the automatic
@@ -4424,29 +4474,30 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                 }
 
                 const suffix = unmatchedCount > 0 ? ` (${unmatchedCount} unmatched chain order(s))` : '';
-                    bot._warn(`[RECOVERY] Running structural full grid resync for ${reason}${suffix}`);
-                    // Same protection as the persisted-grid reload above: the
-                    // reset's reconcile Phase-2 placement runs for minutes; a
-                    // fill arriving mid-reset must not start a COW batch whose
-                    // broadcast overlaps it (commit refusal + duplicate
-                    // generation orphans). _recoverFromPersistedGrid already
-                    // incremented and released the counter; increment again
-                    // for the full-resync branch.
-                    raiseRecoveryInFlight(bot);
-                    let resetResult: JsonObj;
-                    try {
-                        resetResult = await (bot.requestGridReset('rms_structural_grid_resync', {
-                            refreshCenterPrice: false,
-                            // Structural resync is a chain-read/rebuild; do not let a
-                            // fill storm starve it behind the idle cooldown or the
-                            // fill-processing lock.
-                            skipIdle: true,
-                            skipFillLock: true,
-                            recenterOnLiveMarket: reason === 'spread-stale-persistent',
-                        })) as JsonObj;
-                    } finally {
-                        lowerRecoveryInFlight(bot);
-                    }
+                bot._warn(`[RECOVERY] Running structural full grid resync for ${reason}${suffix}`);
+                // Same protection as the persisted-grid reload above: the
+                // reset's reconcile Phase-2 placement runs for minutes; a
+                // fill arriving mid-reset must not start a COW batch whose
+                // broadcast overlaps it (commit refusal + duplicate
+                // generation orphans). _recoverFromPersistedGrid already
+                // incremented and released the counter; increment again
+                // for the full-resync branch.
+                raiseRecoveryInFlight(bot);
+                let resetResult: JsonObj;
+                try {
+                    const recenterOnLiveMarket = reason === 'spread-stale-persistent';
+                    resetResult = await (bot.requestGridReset('rms_structural_grid_resync', {
+                        refreshCenterPrice: false,
+                        // Structural resync is a chain-read/rebuild; do not let a
+                        // fill storm starve it behind the idle cooldown or the
+                        // fill-processing lock.
+                        skipIdle: true,
+                        skipFillLock: true,
+                        recenterOnLiveMarket,
+                    })) as JsonObj;
+                } finally {
+                    lowerRecoveryInFlight(bot);
+                }
                 if (resetResult && bot.manager?._recoveryState) {
                     bot.manager._recoveryState = { ...bot.manager._recoveryState, attemptCount: 0, lastAttemptAt: 0, lastFailureAt: 0 };
                 }
