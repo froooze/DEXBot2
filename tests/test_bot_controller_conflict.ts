@@ -41,7 +41,10 @@ async function runStage() {
 
         assert.ifError(result.error);
         assert.strictEqual(result.status, CONFLICT_EXIT_CODE, `stdout=${result.stdout}\nstderr=${result.stderr}`);
-        assert.match(`${result.stdout}\n${result.stderr}`, /already running outside PM2|another controller|cannot verify/);
+        const output = `${result.stdout}\n${result.stderr}`;
+        assert.match(output, /already running outside PM2|another controller|cannot verify/);
+        assert.match(output, /bot AAA-BBB startup/);
+        assert.ok(!output.includes('Starting PM2 would put two controllers'), 'bot conflict must not claim PM2 was being started');
         assert.ok(!fs.existsSync(path.join(profileRoot, 'keys.json')), 'no key profile should be created');
         assert.ok(!fs.existsSync(path.join(profileRoot, 'bots.json')), 'bot profile must not be read/created on conflict');
         console.log('Bot controller conflict tests passed');

@@ -2,7 +2,6 @@
 
 import { getErrorCode } from '../../modules/utils/errors.js';
 import { getStorage } from '../../modules/storage/index.js';
-import type { FileStat } from '../../modules/storage/types.js';
 import type { UnknownRecord } from '../../modules/types.js';
 import { getProcessDiscovery } from '../../modules/process_discovery.js';
 import { runtime } from '../../modules/runtime.js';
@@ -80,12 +79,9 @@ function sleepAsync(ms: number): Promise<void> {
 }
 
 function _isLockStaleOrDead(lockPath: string, staleMs: number, now: number, aliveCheck: ((pid: number) => boolean) | null): boolean {
-    let stat: FileStat | null = null;
-    try {
-        stat = storage.stat(lockPath);
-    } catch (_) {
-        return true;
-    }
+    // Verification failure is not evidence that a foreign lock is stale.
+    // Propagate it; callers reject acquisition and preserve the lock.
+    const stat = storage.stat(lockPath);
     if ((now - stat.mtimeMs) > staleMs) return true;
     if (aliveCheck) {
         const info = loadLockInfo(lockPath);
@@ -346,6 +342,7 @@ async function acquireFileLock(filePath: string, opts: AcquireLockOptions = {}):
         staleMs,
         timeoutMs,
         aliveCheck: opts.aliveCheck,
+        conflictError: opts.conflictError,
         contention: 'wait',
         timeoutMsg: `Could not acquire lock on ${filePath} within ${timeoutMs}ms`,
     });

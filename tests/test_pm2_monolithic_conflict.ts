@@ -75,6 +75,7 @@ function setConflict(status: ConflictStatus) {
     const discovery = new NullProcessDiscovery();
     discovery.isAlive = () => true;
     discovery.readCmdline = () => 'node /root/DEXBot2/dist/unlock.js';
+    discovery.readArgs = () => ['node', '/root/DEXBot2/dist/unlock.js'];
     setProcessDiscovery(discovery);
 }
 
@@ -120,7 +121,9 @@ async function assertBlocked(
         try {
             await operation();
         } catch (err) {
+            const conflictErr = err as { conflict: { status: ConflictStatus } };
             assert.ok(err instanceof MonolithicConflictError, `unexpected error: ${err instanceof Error ? err.stack : String(err)}`);
+            assert.strictEqual(conflictErr.conflict.status, status, 'rejected conflict must preserve running vs unknown');
             rejected = true;
         }
     }
