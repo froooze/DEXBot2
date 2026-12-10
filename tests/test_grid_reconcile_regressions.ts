@@ -497,6 +497,71 @@ async function testNoExcessCancelWhenMatchedOnGridIsZero() {
     console.log('✅ Regression 5 passed: no excess cancel when matchedOnGrid is zero (fresh grid)');
 }
 
+async function testFreshGenerationSurplusIsCancelled() {
+    // Companion to Regression 5: once every desired slot is covered by a
+    // planned update, the leftover chain order is genuine surplus and must be
+    // cancelled even though matchedOnGrid is 0. Without this, the 21st chain
+    // sell on a fresh 20-slot generation stayed unowned forever
+    // (log: "40/41 unmatched chain order(s) adopted").
+
+    const orders = new Map();
+    const chainOpenOrders: any[] = [];
+    const sellPrices = [1010, 1020, 1030, 1040, 1050, 1060]; // one more than slots
+    sellPrices.forEach((price, i) => {
+        chainOpenOrders.push({
+            id: `1.7.${i + 1}`,
+            sell_price: { base: { amount: 100000, asset_id: '1.3.1' }, quote: { amount: Math.round(price * 100), asset_id: '1.3.0' } },
+            for_sale: 100000,
+        });
+    });
+
+    for (let i = 0; i < 5; i++) {
+        const price = 1000 + i * 10;
+        orders.set(`slot-${i}`, { id: `slot-${i}`, price, type: ORDER_TYPES.SELL, state: ORDER_STATES.VIRTUAL, orderId: '', size: 100 });
+    }
+
+    const cancelledIds: string[] = [];
+    const chainOrders = {
+        updateOrder: async () => {},
+        buildUpdateOrderOp: async () => ({ op: { op_name: 'limit_order_update', op_data: { fee: { amount: 0, asset_id: '1.3.0' } } } }),
+        executeBatch: async () => ({ success: true, operation_results: [] }),
+        cancelOrder: async (_account: any, _pk: any, orderId: string) => { cancelledIds.push(orderId); },
+        createOrder: async () => [],
+        // Phase 2 cancels before the Phase 3 re-fetch: a real node no longer
+        // returns the cancelled order, so the mock must not either.
+        readOpenOrders: async () => chainOpenOrders.filter((o) => !cancelledIds.includes(o.id)),
+    };
+
+    const manager = {
+        orders,
+        logger: { log: () => {} },
+        assets: { assetA: { id: '1.3.1', precision: 5, symbol: 'XRP' }, assetB: { id: '1.3.0', precision: 5, symbol: 'BTS' } },
+        accountTotals: { sellFree: 10000, buyFree: 10000 },
+        getOrdersByTypeAndState: (type: any, state: any) => Array.from(orders.values()).filter((o: any) => o && o.type === type && o.state === state),
+        _gridLock: { acquire: async (fn: any) => await fn() },
+        _fundLock: { acquire: async (fn: any) => await fn() },
+        synchronizeWithChain: async () => {},
+        _applySync: async () => {},
+        _applyOrderUpdate: async (order: any) => { orders.set(order.id, order); return true; },
+        accountant: { addToChainFree: async () => {} },
+    };
+
+    await reconcileGridOrders({
+        manager,
+        config: { coreOrders: { sell: 5, buy: 0 } },
+        account: 'acct',
+        privateKey: 'pk',
+        chainOrders,
+        chainOpenOrders,
+    });
+
+    assert.strictEqual(cancelledIds.length, 1,
+        `fresh generation with one surplus sell must cancel exactly one (got ${cancelledIds.length})`);
+    assert.ok(chainOpenOrders.some((o) => o.id === cancelledIds[0]),
+        'the cancelled order must be a real chain order');
+    console.log('✅ Regression 5b passed: fresh-generation surplus cancelled once all slots are planned');
+}
+
 // Regression 8: phantom cleanup must defer freshly assigned orderIds.
 // An orderId stamped in _orderIdAssignedAt within SYNC_LOCK_TIMEOUT_MS may be
 // an in-flight create/adopt broadcast not yet visible to a lagging/truncated
@@ -1018,6 +1083,7 @@ async function testPlanDiscardedWhenPlacementLeaseWasTornDown() {
     await testStartupAlignCreditRolledBackWhenSyncFails();
     await testAttemptResumeAwaitsStoreGrid();
     await testNoExcessCancelWhenMatchedOnGridIsZero();
+    await testFreshGenerationSurplusIsCancelled();
     await testPhase3CancelsStaleSurplusUntrackedByGrid();
     await testPhantomCleanupDefersFreshlyAssignedOrderIds();
     await testRecalculateGridFundLockSerialization();

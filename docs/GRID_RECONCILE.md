@@ -95,7 +95,7 @@ Phase 2 and 3 both respect the `dryRun` flag: when true, no on-chain mutations a
    - Match sorted unmatched chain orders to virtual slots → `plannedUpdates`
    - Detect grid-edge lock and plan a largest-order cancel
    - Plan creates for remaining slots
-   - Plan excess cancellations (guarded by `matchedOnGrid > 0`): orphans first, then **matched surplus** (`chainCount - targetCount`, edge slots last) — ONE selection feeds both the planOnly and the inline sink (the `excessPlans` list), so planning can never drift from execution; matched slots omit `releaseUntrackedFunds` (their funds are tracked on the grid slot). Every plan stamps the gap geometry from `resolveGapSlots` (never the raw `_gapSlots` field), which is also what the Phase-2 plan validator compares against
+   - Plan excess cancellations (guarded by `matchedOnGrid > 0`, `neededSlots === 0`, or all desired slots covered by planned updates): orphans first, then **matched surplus** (`chainCount - targetCount`, edge slots last) — ONE selection feeds both the planOnly and the inline sink (the `excessPlans` list), so planning can never drift from execution; matched slots omit `releaseUntrackedFunds` (their funds are tracked on the grid slot). Every plan stamps the gap geometry from `resolveGapSlots` (never the raw `_gapSlots` field), which is also what the Phase-2 plan validator compares against
    - Fork-kept **shelf orders** (live non-slot-N ids below the rail, e.g. `deep-*`) are never cancel candidates or reserve members — see [Shelf Orders](#shelf-orders-fork-kept-manual-orders)
    - **Vacated-rail refill**: each PROCEEDING update whose vacated price exactly matches (`priceSlotEqual`) an empty, sized, in-rail slot of the same side queues a refill CREATE in the same plan (`source startupVacatedRailRefill`) — skipped updates, ghost prices (lattice moved), in-band slots, and already-desired slots never refill; refill targets require VIRTUAL state with no `orderId`
 
@@ -185,12 +185,16 @@ If Phase 2 partially succeeds (some cancels, some creates fail), there is no rol
 When a brand-new grid is generated, every slot is VIRTUAL — `matchedOnGrid = 0`. Without a guard, every on-chain order appears "unmatched" and would be cancelled as excess:
 
 ```typescript
-if (matchedOnGrid > 0 || neededSlots === 0) {
+const allDesiredSlotsCovered = desiredSlots.length >= targetCount
+    && updateCount >= desiredSlots.length;
+if (matchedOnGrid > 0 || neededSlots === 0 || allDesiredSlotsCovered) {
     cancelCount = Math.max(0, chainCount - targetCount);
 }
 ```
 
 When `matchedOnGrid === 0` AND scaling up (`neededSlots > 0`), excess cancellation is skipped — the guard covers both the fresh-grid scenario and the scale-down case (`neededSlots === 0`). Stale duplicates are still caught by the SUSPECTED DUPLICATE detection in Phase 1 of `reconcileGridOrders`.
+
+The `allDesiredSlotsCovered` exception closes the leftover-orphan case: once every desired slot is covered by a planned update, any remaining chain order cannot fill a slot this pass and `chainCount > targetCount` is genuine surplus. Without it, one extra chain order was neither adopted nor cancelled and stayed unowned across resets. A desired-slot shortfall keeps the conservative guard.
 
 ### Grid-Edge Lock
 
@@ -300,7 +304,7 @@ Commit `e64db685` replaced 6 single-value boolean state fields with refcounts/st
 | Test File | Coverage |
 |-----------|----------|
 | `tests/test_grid_reconcile.ts` | 8: grid detection, largest-order cancel, ordering |
-| `tests/test_grid_reconcile_regressions.ts` | 16 startup scenarios: fund/fund-lock behavior, verified-after-failure, slot/skip cases, `matchedOnGrid`, Phase-3 surplus, phantom deferral, duplicate ownership and settlement, persistent-duplicate escalation, changed-plan rejection, per-plan independence, and truncated/failed pre-cancel reads |
+| `tests/test_grid_reconcile_regressions.ts` | 17 startup scenarios: fund/fund-lock behavior, verified-after-failure, slot/skip cases, `matchedOnGrid`, Phase-3 surplus, fresh-generation surplus, phantom deferral, duplicate ownership and settlement, persistent-duplicate escalation, changed-plan rejection, per-plan independence, and truncated/failed pre-cancel reads |
 | `tests/test_resync_duplicate_race.ts` | Phase 3 duplicate race |
 | `tests/test_resync_balance_fix.ts` | Fund reuse during Phase 3 |
 | `tests/test_resync_invariants.ts` | Fund invariant suppression during transient resync |

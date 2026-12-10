@@ -19,6 +19,8 @@
  *   4a. slot.type adopted the chain side but the rail geometry disagrees → cancel.
  *   4b. slot.type AND the rail geometry agree with the chain side → drop.
  *   4c. a gap-band level is never "repaired" by its label.
+ * Fix 5 — after a rebuild, only stale plain price updates are pruned;
+ *   cancel-class and still-actionable entries stay queued.
  */
 const assert = require('assert');
 const {
@@ -26,6 +28,7 @@ const {
     correctAllPriceMismatches,
     _validatePriceCorrectionEntry,
     _stampCorrectionProvenance,
+    pruneStaleCorrectionsAfterRebuild,
 } = require('../modules/order/utils/order');
 const { ORDER_TYPES, ORDER_STATES } = require('../modules/constants');
 const { makeLadderFromPrices } = require('./helpers/order_test_helpers');
@@ -921,6 +924,39 @@ async function run() {
         await correctAllPriceMismatches(manager, 'acct', 'k', withCancelReads(accountOrders));
         assert.strictEqual(cancels, 1, 'unpublished gap width resolves from config, keeping the in-band cancel actionable');
         console.log('  - unpublished gap width no longer collapses the band');
+    }
+
+    // ---- 5. Stale price updates are pruned after a rebuild ----
+    {
+        const { manager, logs } = createManager(
+            [liveSell('slot-93', '1.7.903', 0.33)], // still owns its queued update
+            [
+                priceEntry('slot-90', '1.7.900', 0.30), // slot gone -> stale
+                {
+                    ...priceEntry('slot-91', '1.7.901', 0.31),
+                    cancelOnly: true,
+                    isSurplus: false,
+                },
+                {
+                    ...priceEntry('slot-92', '1.7.902', 0.32),
+                    isSurplus: true,
+                },
+                priceEntry('slot-93', '1.7.903', 0.33), // still actionable -> kept
+            ]
+        );
+        const dropped = pruneStaleCorrectionsAfterRebuild(manager);
+        assert.strictEqual(dropped, 1, 'only the stale plain price update is dropped');
+        assert.deepStrictEqual(
+            manager.ordersNeedingPriceCorrection.map((e) => e.chainOrderId),
+            ['1.7.901', '1.7.902', '1.7.903'],
+            'cancel-class and still-actionable entries survive the prune'
+        );
+        assert(logs.some((l) => l.includes('Dropped 1 stale price update(s)')), 'prune is logged once');
+        console.log('  - stale price updates pruned, cancel-class and live entries kept');
+    }
+    {
+        const { manager } = createManager([], []);
+        assert.strictEqual(pruneStaleCorrectionsAfterRebuild(manager), 0, 'empty queue is a no-op');
     }
 
     console.log('PASS test_correction_queue_staleness');

@@ -2385,8 +2385,19 @@ async function _reconcileStartupSide({
     // divergence cycle. Better to over-keep than to nuke on a false-positive.
     // When targetCount is 0 or matchedOnGrid > 0 the existing cancel logic
     // applies as before.
+    //
+    // EXCEPTION: once every desired slot is covered by a planned update
+    // (desiredSlots.length >= targetCount && updateCount >= desiredSlots.length),
+    // the leftover unmatched orders cannot fill any slot this pass and
+    // chainCount > targetCount is genuine surplus. Without this the 21st
+    // chain sell on a fresh 20-slot generation was neither adopted nor
+    // cancelled and stayed unowned forever (log: 40/41 adopted at every
+    // hourly reset). The shortfall case (fewer desired slots than target)
+    // still keeps the conservative guard.
+    const allDesiredSlotsCovered = desiredSlots.length >= targetCount
+        && updateCount >= desiredSlots.length;
     let cancelCount = 0;
-    if (matchedOnGrid > 0 || neededSlots === 0) {
+    if (matchedOnGrid > 0 || neededSlots === 0 || allDesiredSlotsCovered) {
         cancelCount = Math.max(0, chainCount - targetCount);
     }
     if (cancelCount > 0) {

@@ -60,8 +60,9 @@ async function run() {
         // strand every live order priced around it. Live incident
         // 2026-12-09: an unflagged funds-ladder resync rebuilt around stale
         // AMA while the pool sat above the bound, repricing buys onto AMA
-        // slots. (In-bounds generation failures below stay
-        // flag-gated; a fixed numeric startPrice keeps the AMA fallback.)
+        // slots. In-bounds but rail-edge/short-sided generations retry too
+        // when the startPrice is live-derived (no valid geometry to
+        // preserve); a fixed numeric startPrice keeps the old behavior.
         {
             const key = `${runId}-ordinary`;
             files.push(writeAmaSnapshot(key));
@@ -157,9 +158,10 @@ async function run() {
         }
 
         // In-bounds but rail-edge: live pool just inside the stale AMA upper
-        // bound leaves zero sell slots (imbalanced rail throw). Ordinary
-        // rebuilds keep the throw; an explicit recenter retries once
-        // around the live pool instead of failing every reset cycle.
+        // bound leaves zero sell slots (imbalanced rail throw). A
+        // live-derived startPrice retries around the live pool even without
+        // the explicit flag (containment: no valid geometry to preserve);
+        // a fixed numeric startPrice keeps the refusal.
         {
             const key = `${runId}-rail-edge`;
             files.push(writeAmaSnapshot(key));
@@ -167,11 +169,26 @@ async function run() {
             const poolNearTop = staleMax * 0.995; // inside bounds, ~1 slot of headroom
             {
                 const manager = await makeManager(key);
+                (manager.config as any).startPrice = 'pool';
+                setDerivePriceTestHook(async () => poolNearTop);
+                try {
+                    await Grid.initializeGrid(manager);
+                } finally {
+                    setDerivePriceTestHook(null);
+                }
+                const center = Number((manager as any)._genesis?.startPrice);
+                assert(Math.abs(center - poolNearTop) < 1e-8, 'ordinary rail-edge retry centers on live pool');
+                const types = Array.from((manager as any).orders.values()).map((o: any) => o.type);
+                assert(types.filter((t: string) => t === 'sell').length >= 20, 'ordinary rail-edge retry produces a full sell side');
+                assert(types.filter((t: string) => t === 'buy').length >= 20, 'ordinary rail-edge retry produces a full buy side');
+            }
+            {
+                const manager = await makeManager(key);
                 (manager as any).config.startPrice = poolNearTop;
                 await assert.rejects(
                     Grid.initializeGrid(manager),
                     /imbalanced rail/,
-                    'ordinary rebuild at the upper bound keeps the imbalanced-rail refusal'
+                    'fixed numeric startPrice at the upper bound keeps the imbalanced-rail refusal'
                 );
             }
             {
@@ -186,9 +203,9 @@ async function run() {
             }
         }
 
-        // Short-sided generation (side present but below coreOrders): the
-        // eligible recenter retries around the pool; without the flag the
-        // short-sided generation stands unchanged.
+        // Short-sided generation (side present but below coreOrders): a
+        // live-derived startPrice retries around the pool without the flag;
+        // a fixed numeric start keeps the short-sided generation.
         {
             const key = `${runId}-short-side`;
             files.push(writeAmaSnapshot(key));
@@ -203,10 +220,24 @@ async function run() {
             };
             {
                 const manager = await makeManager(key);
+                (manager.config as any).startPrice = 'pool';
+                setDerivePriceTestHook(async () => poolShortSide);
+                try {
+                    await Grid.initializeGrid(manager);
+                } finally {
+                    setDerivePriceTestHook(null);
+                }
+                const sides = countSides(manager);
+                assert(sides.sell >= 20 && sides.buy >= 20, `ordinary short-side retry restores both core sides (${JSON.stringify(sides)})`);
+                const center = Number((manager as any)._genesis?.startPrice);
+                assert(Math.abs(center - poolShortSide) < 1e-8, 'ordinary short-side retry centers on live pool');
+            }
+            {
+                const manager = await makeManager(key);
                 (manager as any).config.startPrice = poolShortSide;
                 await Grid.initializeGrid(manager);
                 const sides = countSides(manager);
-                assert(sides.sell > 0 && sides.sell < 20, `ordinary rebuild keeps short sell side (sell=${sides.sell})`);
+                assert(sides.sell > 0 && sides.sell < 20, `fixed numeric start keeps short sell side (sell=${sides.sell})`);
             }
             {
                 const manager = await makeManager(key);

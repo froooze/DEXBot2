@@ -568,7 +568,8 @@ import {
     getOrderTypeFromUpdatedFlags,
     resolveSizeUpdateMinChangePercent,
     resolveSizeTolerancePercent,
-    isSignificantSizeChange
+    isSignificantSizeChange,
+    pruneStaleCorrectionsAfterRebuild
 } from './utils/order.js';
 import { parseSlotIndex } from './utils/slot.js';
 import { loadAmaCenterPrice, loadAmaCenterSnapshot, withBlockchainRetry, restoreLastFillPivot, resetLastFillPivot, rearmLastFillPivotFromMarketFill, reanchorBoundaryFromLastFill, evaluateSpreadCorrectionReadiness, maybeRefreshLiveMarketPrice, resolveLastFillGuardReference, isLastFillPlacementBlocked } from './utils/system.js';
@@ -1881,7 +1882,7 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         const outsideResolvedBounds = !(gridStartPrice >= rMinP && gridStartPrice <= rMaxP);
         const numericMinOk = minRelative || !Number.isFinite(Number(minBound)) || mp >= Number(minBound);
         const numericMaxOk = maxRelative || !Number.isFinite(Number(maxBound)) || mp <= Number(maxBound);
-        // One retry path for every live-pool recenter below, two
+        // One retry path for every live-pool recenter below, three
         // eligibility predicates sharing the same base conditions
         // (AMA-relative bounds, live pool inside any numeric hard bound,
         // not already retried; numeric hard bounds are never widened):
@@ -1904,23 +1905,31 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         //   leaving the buys down at the AMA slots. Retrying around the
         //   pool is the only generation that contains the market.
         //
+        // - `containmentRecenterEligible` (no flag required, same
+        //   live-derived precondition): the band CONTAINS the pool but
+        //   cannot hold the configured core window on both sides (pool
+        //   pinned at a bound). Generation then throws `imbalanced rail`
+        //   (buy=288, sell=0 in the 2026-12-09 log) or comes out
+        //   short-sided. Those retries used to be flag-gated, so
+        //   unflagged funds-ladder/structural resyncs failed in a 60s
+        //   loop while the pool sat just inside the upper bound.
+        //
         // - `liveRecenterEligible` (explicit `recenterOnLiveMarket`
-        //   flag): the in-bounds generation-failure retries at
-        //   createOrderGrid below. Those stay flag-gated so routine
-        //   structural resyncs keep their geometry when it is valid
-        //   (retrospective §2.6 #1).
+        //   flag): keeps the old behavior for fixed numeric starts and
+        //   is what the market-adapter/manual triggers pass.
         //
         // The retry restores the operator-configured bounds (relative
         // strings) before recursing — by generation time this attempt
         // has already overwritten config.min/maxPrice with the resolved
         // AMA numerics — and restores them again on failure.
-        const outsideBoundsRecenterEligible = outsideResolvedBounds
-            && startPriceLiveDerived
+        const containmentRecenterEligible = startPriceLiveDerived
             && options._recenteredOnLiveMarket !== true
             && gpSource === 'ama'
             && hasRelativeBound
             && Number.isFinite(mp) && mp > 0
             && numericMinOk && numericMaxOk;
+        const outsideBoundsRecenterEligible = outsideResolvedBounds
+            && containmentRecenterEligible;
         const liveRecenterEligible = options.recenterOnLiveMarket === true
             && options._recenteredOnLiveMarket !== true
             && gpSource === 'ama'
@@ -1953,6 +1962,14 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
             // safety, or an explicit recenter flag (which also covers
             // fixed numeric starts on explicit resets, as before).
             if (outsideBoundsRecenterEligible || liveRecenterEligible) {
+                if (outsideBoundsRecenterEligible && Number.isFinite(gp) && gp > 0) {
+                    manager.logger?.log?.(
+                        `initializeGrid: live pool ${mp.toFixed(8)} is outside AMA-relative bounds ` +
+                        `[${rMinP.toFixed(8)}, ${rMaxP.toFixed(8)}] (AMA center ${gp.toFixed(8)}, ` +
+                        `gap ${(((mp - gp) / gp) * 100).toFixed(2)}%); recentering on the live pool`,
+                        'warn'
+                    );
+                }
                 return await retryOnLivePool();
             }
             if (!(numericMinOk && numericMaxOk)) {
@@ -2103,11 +2120,11 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
             // AMA-relative ladder cannot produce a two-sided rail at all
             // (live pool inside the bounds but against the top/bottom
             // bound, leaving sell=0 or buy=0). No valid geometry exists
-            // to preserve, so an eligible explicit recenter retries once
-            // around the live pool instead of failing every reset cycle.
-            // Routine resyncs without the flag keep the throw unchanged.
+            // to preserve, so an eligible containment/explicit recenter
+            // retries once around the live pool instead of failing every
+            // reset cycle.
             if (
-                liveRecenterEligible
+                (liveRecenterEligible || containmentRecenterEligible)
                 && e instanceof Error
                 && e.message.includes('imbalanced rail')
             ) {
@@ -2123,11 +2140,11 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         // Same exception, non-throwing form: the ladder generated but one
         // side has fewer slots than the configured core+edge window can
         // ever fill (market pinned against a bound). An eligible
-        // recenter rebuilds around the live pool; otherwise the
-        // short-sided generation stands as before. Runs before genesis
-        // is published on the manager, so retrying here replaces no
-        // live generation state.
-        if (liveRecenterEligible) {
+        // containment/explicit recenter rebuilds around the live pool;
+        // otherwise the short-sided generation stands as before. Runs
+        // before genesis is published on the manager, so retrying here
+        // replaces no live generation state.
+        if (liveRecenterEligible || containmentRecenterEligible) {
             const generatedBuyCount = derivedOrders.filter((o) => o.type === ORDER_TYPES.BUY).length;
             const generatedSellCount = derivedOrders.filter((o) => o.type === ORDER_TYPES.SELL).length;
             const targetBuyCount = Math.max(0, manager.config.coreOrders?.buy ?? 1) + resolveEdgeCount(manager.config, 'buy');
@@ -2422,6 +2439,24 @@ export async function recalculateGrid(manager: OrderManagerLike, opts: { readOpe
                 // without this flush the corrected boundary never reaches disk and the
                 // [BOUNDARY-EVIDENCE] contradiction re-fires on every resync. Persist the
                 // reconciled grid (corrected boundary included) now.
+                // The rebuild has just repriced every slot and reconciled the chain, so
+                // plain price corrections queued before it are usually stale: drop the
+                // ones validation rejects now instead of letting the next maintenance
+                // tick drain them one by one (they block isPipelineEmpty and log a
+                // backlog warning in between). Cancel-class and still-actionable
+                // entries stay queued.
+                try {
+                    const prune = () => pruneStaleCorrectionsAfterRebuild(manager);
+                    // The correction queue is drained under _gridLock; take it
+                    // here too so the prune cannot race a concurrent drain.
+                    if (manager._gridLock && typeof manager._gridLock.acquire === 'function') {
+                        await manager._gridLock.acquire(async () => { prune(); });
+                    } else {
+                        prune();
+                    }
+                } catch (pruneErr) {
+                    manager.logger?.log?.(`Error pruning stale corrections after rebuild: ${getErrorMessage(pruneErr)}`, 'warn');
+                }
                 try {
                     await manager.persistGrid(undefined);
                 } catch (persistErr) {

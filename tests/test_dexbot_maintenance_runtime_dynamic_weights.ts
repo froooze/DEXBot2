@@ -88,7 +88,7 @@ const NAMES = {
         'resolveOnChainRetypeType', 'resolveEdgeCount',
         'resolveSpreadOrderSide', 'selectEdgeSlots', 'shouldFlagOutOfSpread', 'virtualizeOrder',
         'formatUnmatchedChainOrder', 'correctAllPriceMismatches',
-        'getOrderTypeFromUpdatedFlags',
+        'getOrderTypeFromUpdatedFlags', 'pruneStaleCorrectionsAfterRebuild',
         // Gap-evac stranding sweep (dexbot_state_recovery.scheduleGapEvacRepair,
         // reached from the maintenance tick).
         'detectGapEvacuationCandidates', 'updateGapEvacuationStreaks',

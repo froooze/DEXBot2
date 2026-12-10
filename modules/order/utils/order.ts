@@ -2027,6 +2027,63 @@ async function _correctAllPriceMismatchesLocked(manager: OrderManagerLike, accou
     });
 }
 
+/**
+ * Drop price-update corrections that the next drain would reject as stale.
+ *
+ * A structural rebuild re-derives every slot price from config + the market
+ * snapshot and reconciles the chain against that fresh ladder. A plain price
+ * update queued before the rebuild is usually generation-bound: at drain time
+ * it is detected as stale and dropped one entry at a time, while the queue
+ * blocks `isPipelineEmpty` and delays every maintenance step in between.
+ *
+ * Entries are validated against the rebuilt ladder here instead of being
+ * dropped wholesale: still-actionable updates (e.g. a shelf/manual order the
+ * rebuild did not re-map) stay queued.
+ *
+ * Cancel-class and specially flagged entries (`cancelOnly` / `isSurplus` /
+ * `gapEvacuation` / `typeMismatch`) are fund-safety decisions with their own
+ * drain bookkeeping, not generation geometry, so they are always kept.
+ *
+ * @param manager - OrderManager holding the correction queue
+ * @returns Number of dropped entries
+ */
+function pruneStaleCorrectionsAfterRebuild(manager: OrderManagerLike): number {
+    const queue = manager?.ordersNeedingPriceCorrection;
+    if (!Array.isArray(queue) || queue.length === 0) return 0;
+    const kept: PendingPriceCorrection[] = [];
+    let dropped = 0;
+    for (const entry of queue) {
+        // Cancel-class and specially flagged entries keep their own drain
+        // bookkeeping (orphan-detection memory, gap-evac queue), so they are
+        // never pruned here.
+        if (entry?.cancelOnly === true || entry?.isSurplus === true
+            || entry?.gapEvacuation === true || entry?.typeMismatch === true) {
+            kept.push(entry);
+            continue;
+        }
+        // Keep plain price updates that are STILL actionable against the
+        // rebuilt ladder (e.g. a shelf/manual order the rebuild did not
+        // re-map). Only entries the drain would drop as stale are removed.
+        let check: { valid: boolean; reason: string };
+        try {
+            check = _validatePriceCorrectionEntry(manager, entry);
+        } catch {
+            kept.push(entry); // fail-open: leave it to the drain
+            continue;
+        }
+        if (check.valid) kept.push(entry);
+        else dropped++;
+    }
+    if (dropped <= 0) return 0;
+    manager.ordersNeedingPriceCorrection = kept;
+    manager?.logger?.log?.(
+        `[CORRECTION] Dropped ${dropped} stale price update(s) after grid rebuild ` +
+        `(cancel-class and still-actionable entries kept); the next sync re-queues anything still off-target`,
+        'info'
+    );
+    return dropped;
+}
+
 // ================================================================================
 // SECTION 2-3: ORDER CONSTRUCTION & STATE TRANSITIONS
 // ================================================================================
@@ -4711,7 +4768,7 @@ function collectKnownOnChainOrderIds(mgr: OrderManagerLike, placedResults: unkno
     return { masterIds: [...masterIds], createIds: [...createIds], all: [...all] };
 }
 
-export { parseChainOrder, resolveLiveOrderLadderPosition, applyChainSizeToGridOrder, resolveExecutionPrice, reviveVirtualSlotFromChain, attributeUnmatchedFillToGrid, getLivePendingBroadcasts,  buildFillKey, correctOrderPriceOnChain, correctAllPriceMismatches, _validatePriceCorrectionEntry, _stampCorrectionProvenance, findLiveOrderOwnerByChainId, buildCreateOrderArgs, getOrderTypeFromUpdatedFlags, resolveConfiguredPriceBound, virtualizeOrder, convertToSpreadPlaceholder, toRailHolePlaceholder, geometryTypeForSlotIndex, detectGapEvacuationCandidates, updateGapEvacuationStreaks, resolveSpreadOrderSide, chainOrderMatchesSlot, chainOrderMatchesSlotWithTolerance, crossingCandidateChainId, isCrossingCheckCandidate, buildCrossingCheckCandidates, filterOrdersByType, buildOutsideInPairGroups, extractBatchOperationResults, formatUnmatchedChainOrder, isNonBlockingUnmatchedOrder, isStrandedHoldOrder, isOrderOnChain, isOrderVirtual, hasOnChainId, isOrderPlaced, isPhantomOrder, isSlotAvailable, isEmptyGridSlot, isOrderHealthy, checkSizeThreshold, checkSizesBeforeMinimum, calculateIdealBoundary, assignGridRoles, resolveOnChainRetypeType, shouldFlagOutOfSpread, buildIndexes, validateIndexes, ordersEqual, buildDelta, resolveSizeUpdateMinChangePercent, isSignificantSizeChange, deriveTargetBoundary, isShiftEligibleFill, resolveEdgeCount, resolveEdgeOrders, selectEdgeSlots, getCoreOrdersTotal, getSideBudget, calculateBudgetedSizes, buildCreateOpFingerprint, isOrderGoneErrorMessage, isStructuralRebuildStaleReason, recordDuplicateOrphanDetection, clearDuplicateOrphanDetection, duplicateOrphanLogInfo, chainOrderUnchangedFromCache, detectCrossedBookPlan, describeMarketCrossingActions, collectKnownOnChainOrderIds, collectEdgePinnedFillIds, edgeOrderIdSet, liveWindowIdSet, checkGridPriceInvariant, reportGridPriceInvariant };
+export { parseChainOrder, resolveLiveOrderLadderPosition, applyChainSizeToGridOrder, resolveExecutionPrice, reviveVirtualSlotFromChain, attributeUnmatchedFillToGrid, getLivePendingBroadcasts,  buildFillKey, correctOrderPriceOnChain, correctAllPriceMismatches, _validatePriceCorrectionEntry, _stampCorrectionProvenance, pruneStaleCorrectionsAfterRebuild, findLiveOrderOwnerByChainId, buildCreateOrderArgs, getOrderTypeFromUpdatedFlags, resolveConfiguredPriceBound, virtualizeOrder, convertToSpreadPlaceholder, toRailHolePlaceholder, geometryTypeForSlotIndex, detectGapEvacuationCandidates, updateGapEvacuationStreaks, resolveSpreadOrderSide, chainOrderMatchesSlot, chainOrderMatchesSlotWithTolerance, crossingCandidateChainId, isCrossingCheckCandidate, buildCrossingCheckCandidates, filterOrdersByType, buildOutsideInPairGroups, extractBatchOperationResults, formatUnmatchedChainOrder, isNonBlockingUnmatchedOrder, isStrandedHoldOrder, isOrderOnChain, isOrderVirtual, hasOnChainId, isOrderPlaced, isPhantomOrder, isSlotAvailable, isEmptyGridSlot, isOrderHealthy, checkSizeThreshold, checkSizesBeforeMinimum, calculateIdealBoundary, assignGridRoles, resolveOnChainRetypeType, shouldFlagOutOfSpread, buildIndexes, validateIndexes, ordersEqual, buildDelta, resolveSizeUpdateMinChangePercent, isSignificantSizeChange, deriveTargetBoundary, isShiftEligibleFill, resolveEdgeCount, resolveEdgeOrders, selectEdgeSlots, getCoreOrdersTotal, getSideBudget, calculateBudgetedSizes, buildCreateOpFingerprint, isOrderGoneErrorMessage, isStructuralRebuildStaleReason, recordDuplicateOrphanDetection, clearDuplicateOrphanDetection, duplicateOrphanLogInfo, chainOrderUnchangedFromCache, detectCrossedBookPlan, describeMarketCrossingActions, collectKnownOnChainOrderIds, collectEdgePinnedFillIds, edgeOrderIdSet, liveWindowIdSet, checkGridPriceInvariant, reportGridPriceInvariant };
 export type { CrawlEntry }
 export { resolveEdgeAnchorPrice, resolveLiveEdgeAnchorPrice, compareEdge, collectRefillSlotIds, isFreshlyPlacedOrder, _filterUnmatchedChainOrders };
 
