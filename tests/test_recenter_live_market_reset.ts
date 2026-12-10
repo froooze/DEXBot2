@@ -25,6 +25,30 @@ function writeAmaSnapshot(botKey: string, center: number = STALE_AMA_CENTER): st
     return file;
 }
 
+let seededOrderSeq = 0;
+// Inject live on-chain orders (ACTIVE with an orderId, slot-N id, positive
+// size) so the recenter rule sees real open orders. Replaces the frozen map
+// with a mutable copy and bumps the grid version so the lazy type/state
+// indexes rebuild from the injected entries.
+function seedOpenOrders(manager: any, side: 'buy' | 'sell', count: number) {
+    const next = new Map(manager.orders);
+    for (let i = 0; i < count; i++) {
+        const id = `slot-${10000 + seededOrderSeq}`;
+        next.set(id, {
+            id,
+            type: side,
+            state: 'active',
+            orderId: `1.7.${900000 + seededOrderSeq}`,
+            // Far outside any test ladder; only type/state/orderId/size are read.
+            price: side === 'sell' ? 4000 : 1000,
+            size: 1,
+        });
+        seededOrderSeq++;
+    }
+    manager.orders = next;
+    manager._gridVersion += 1;
+}
+
 async function makeManager(botKey: string) {
     const manager = new OrderManager({
         assetA: 'TESTA',
@@ -108,8 +132,10 @@ async function run() {
                 const firstCenter = Number((manager as any)._lastGridPricingContext?.gridPrice);
                 assert(Math.abs(firstCenter - LIVE_POOL_PRICE) < 1e-6, 'first call recenters on live pool');
                 // Tighten the AMA band: it still contains the pool but leaves
-                // too few sell slots, so only a recovered live mode retries.
+                // too few sell slots for the 20 open sells, so only a
+                // recovered live mode retries.
                 files.push(writeAmaSnapshot(key, (LIVE_POOL_PRICE / 1.5) * 1.01));
+                seedOpenOrders(manager, 'sell', 20);
                 await Grid.initializeGrid(manager);
             } finally {
                 setDerivePriceTestHook(null);
@@ -229,9 +255,11 @@ async function run() {
             }
         }
 
-        // Short-sided generation (side present but below coreOrders): a
-        // live-derived startPrice retries around the pool without the flag;
-        // a fixed numeric start keeps the short-sided generation.
+        // Short-sided generation: only retried when an OPEN order has no
+        // slot. The configured core window is a ceiling, not a demand, so a
+        // short rail with fewer open orders than the window keeps the AMA
+        // geometry (an empty manager is the exception: state unknown, full
+        // window required).
         {
             const key = `${runId}-short-side`;
             files.push(writeAmaSnapshot(key));
@@ -247,6 +275,7 @@ async function run() {
             {
                 const manager = await makeManager(key);
                 (manager.config as any).startPrice = 'pool';
+                seedOpenOrders(manager, 'sell', 20);
                 setDerivePriceTestHook(async () => poolShortSide);
                 try {
                     await Grid.initializeGrid(manager);
@@ -254,9 +283,38 @@ async function run() {
                     setDerivePriceTestHook(null);
                 }
                 const sides = countSides(manager);
-                assert(sides.sell >= 20 && sides.buy >= 20, `ordinary short-side retry restores both core sides (${JSON.stringify(sides)})`);
+                assert(sides.sell >= 20 && sides.buy >= 20, `open-order short-side retry restores both core sides (${JSON.stringify(sides)})`);
                 const center = Number((manager as any)._genesis?.startPrice);
-                assert(Math.abs(center - poolShortSide) < 1e-8, 'ordinary short-side retry centers on live pool');
+                assert(Math.abs(center - poolShortSide) < 1e-8, 'open-order short-side retry centers on live pool');
+            }
+            {
+                // No grid loaded at all: open-order state is unknown (the
+                // startup-regenerate path runs before syncFromOpenOrders), so
+                // the configured window is required and a short rail retries.
+                const manager = await makeManager(key);
+                (manager.config as any).startPrice = 'pool';
+                setDerivePriceTestHook(async () => poolShortSide);
+                try {
+                    await Grid.initializeGrid(manager);
+                } finally {
+                    setDerivePriceTestHook(null);
+                }
+                const context = (manager as any)._lastGridPricingContext;
+                assert(Math.abs(Number(context.gridPrice) - poolShortSide) < 1e-6, 'empty manager falls back to the full window and recenters');
+            }
+            {
+                // Few open orders that fit the short rail: still no recenter.
+                const manager = await makeManager(key);
+                (manager.config as any).startPrice = 'pool';
+                seedOpenOrders(manager, 'sell', 3);
+                setDerivePriceTestHook(async () => poolShortSide);
+                try {
+                    await Grid.initializeGrid(manager);
+                } finally {
+                    setDerivePriceTestHook(null);
+                }
+                const context = (manager as any)._lastGridPricingContext;
+                assert(Math.abs(Number(context.gridPrice) - STALE_AMA_CENTER) < 1e-6, 'open orders that fit do not trigger a recenter');
             }
             {
                 const manager = await makeManager(key);
@@ -268,6 +326,7 @@ async function run() {
             {
                 const manager = await makeManager(key);
                 (manager as any).config.startPrice = poolShortSide;
+                seedOpenOrders(manager, 'sell', 20);
                 await Grid.initializeGrid(manager, { recenterOnLiveMarket: true });
                 const sides = countSides(manager);
                 assert(sides.sell >= 20 && sides.buy >= 20, `recenter retry restores both core sides (${JSON.stringify(sides)})`);

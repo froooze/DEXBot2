@@ -2201,21 +2201,42 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
             throw e;
         }
         const { orders: derivedOrders, boundaryIdx, initialSpreadCount, gapSlots, genesis } = derivedGrid;
-        // Same exception, non-throwing form: the ladder generated but one
-        // side has fewer slots than the configured core+edge window can
-        // ever fill (market pinned against a bound). An eligible
-        // containment/explicit recenter rebuilds around the live pool;
-        // otherwise the short-sided generation stands as before. Runs
-        // before genesis is published on the manager, so retrying here
+        // Same exception, non-throwing form: the ladder generated but cannot
+        // hold the orders that are actually open (market pinned against a
+        // bound). The configured core+edge window is a CEILING, not a demand:
+        // with fewer live orders than the window a short rail is acceptable
+        // and the AMA geometry is kept. An eligible containment/explicit
+        // recenter rebuilds around the live pool only when an open order has
+        // no slot; otherwise the short-sided generation stands as before.
+        // Runs before genesis is published on the manager, so retrying here
         // replaces no live generation state.
         if (liveRecenterEligible || containmentBaseEligible) {
             const generatedBuyCount = derivedOrders.filter((o) => o.type === ORDER_TYPES.BUY).length;
             const generatedSellCount = derivedOrders.filter((o) => o.type === ORDER_TYPES.SELL).length;
             const targetBuyCount = Math.max(0, manager.config.coreOrders?.buy ?? 1) + resolveEdgeCount(manager.config, 'buy');
             const targetSellCount = Math.max(0, manager.config.coreOrders?.sell ?? 1) + resolveEdgeCount(manager.config, 'sell');
-            if (generatedBuyCount < targetBuyCount || generatedSellCount < targetSellCount) {
+            // Open orders = live on-chain slots (ACTIVE/PARTIAL with an orderId),
+            // the same set the startup reconcile matches. Capped by the target:
+            // surplus above the window is cancelled by the reconcile anyway.
+            const { onChainBuys, onChainSells } = _getOnChainOrders(manager);
+            const openBuyCount = onChainBuys.length;
+            const openSellCount = onChainSells.length;
+            // No grid loaded at all means the live order state is unknown, not
+            // empty: the startup-regenerate path calls initializeGrid BEFORE
+            // syncFromOpenOrders, so chain orders exist but are not counted
+            // here yet. Fall back to the configured window in that case so a
+            // short AMA rail cannot strand the orders that are about to be
+            // synced. A loaded grid with zero open orders is known and keeps
+            // the open-order rule. (A zero-side generation never reaches this
+            // point: createOrderGrid throws `imbalanced rail` above and that
+            // path already retries for an eligible containment/explicit call.)
+            const openCountsKnown = manager.orders.size > 0;
+            const requiredBuyCount = openCountsKnown ? Math.min(openBuyCount, targetBuyCount) : targetBuyCount;
+            const requiredSellCount = openCountsKnown ? Math.min(openSellCount, targetSellCount) : targetSellCount;
+            if (generatedBuyCount < requiredBuyCount || generatedSellCount < requiredSellCount) {
                 manager.logger?.log?.(
-                    `initializeGrid: AMA-relative generation short-sided (buy=${generatedBuyCount}/${targetBuyCount}, sell=${generatedSellCount}/${targetSellCount} at startPrice=${gridStartPrice}); retrying once around live pool ${mp}`,
+                    `initializeGrid: AMA-relative generation unusable (buy=${generatedBuyCount} slots vs open=${openBuyCount}/required=${requiredBuyCount}/target=${targetBuyCount}, ` +
+                    `sell=${generatedSellCount} slots vs open=${openSellCount}/required=${requiredSellCount}/target=${targetSellCount} at startPrice=${gridStartPrice}); retrying once around live pool ${mp}`,
                     'warn'
                 );
                 return await retryOnLivePool();
