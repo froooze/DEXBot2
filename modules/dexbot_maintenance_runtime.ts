@@ -4480,6 +4480,73 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                         if (reloadLeftUnhealedCondition) {
                             bot._warn('[RECOVERY] Reload left boundary-at-rail-edge condition; escalating to full reset');
                         }
+                    } else if (OWNERSHIP_RESYNC_SOURCES.has(String(details?.source ?? ''))) {
+                        // Ownership conflict (startup reconcile left live chain
+                        // orders unmapped): a successful reload is NOT proof
+                        // the conflict healed. When the persisted snapshot is
+                        // a stale generation, sync classifies the live orders
+                        // as out-of-grid holds and the reload reports success —
+                        // returning here re-schedules the same reload forever
+                        // (2026-12-09: a live market-pair bot looped every
+                        // ~60s after reboot with gridActive sell=0 and a full
+                        // side of chain sells unmapped, orders never
+                        // updated). Escalate to the full reset
+                        // below when a full rail side is still unowned with
+                        // zero active grid orders on that side — the
+                        // stale-rail signature. A few genuine holds on an
+                        // otherwise active rail stay untouched (the
+                        // deferred-hold-stale path owns permanent holds).
+                        try {
+                            const triggerIds = (Array.isArray(details?.orderIds) ? details.orderIds : [])
+                                .map((id: unknown) => String(id))
+                                .filter((id: string) => id.length > 0);
+                            if (triggerIds.length > 0) {
+                                // Owned = live chain order id registered on a
+                                // grid slot (collectOwnedOrderIds contract,
+                                // inlined to avoid a new cross-module shim).
+                                const gridOrders = bot.manager?.orders instanceof Map
+                                    ? Array.from(bot.manager.orders.values())
+                                    : [];
+                                const ownedIds = new Set<string>();
+                                for (const o of gridOrders) {
+                                    if (o?.orderId) ownedIds.add(String(o.orderId));
+                                }
+                                const stillUnowned = new Set(triggerIds.filter((id) => !ownedIds.has(id)));
+                                if (stillUnowned.size > 0) {
+                                    const unmatched = (Array.isArray(bot.manager?._lastUnmatchedChainOrders)
+                                        ? bot.manager._lastUnmatchedChainOrders
+                                        : []) as Array<Record<string, unknown>>;
+                                    const cfg = (bot.manager?.config ?? {}) as Record<string, unknown>;
+                                    const core = (cfg.coreOrders ?? {}) as Record<string, unknown>;
+                                    for (const [type, side] of [[ORDER_TYPES.SELL, 'sell'], [ORDER_TYPES.BUY, 'buy']] as const) {
+                                        const unownedOnSide = unmatched.filter(
+                                            (u) => u?.type === type && stillUnowned.has(String(u?.chainOrderId ?? ''))
+                                        ).length;
+                                        if (unownedOnSide === 0) continue;
+                                        const coreVal = Number(core[side]);
+                                        const target = (Number.isFinite(coreVal) ? Math.max(0, coreVal) : 1)
+                                            + (Number(resolveEdgeCount(cfg, side)) || 0);
+                                        const activeOnSide = gridOrders.filter(
+                                            (o) => o?.type === type
+                                                && (o.state === ORDER_STATES.ACTIVE || o.state === ORDER_STATES.PARTIAL)
+                                                && o.orderId
+                                                && Number(o?.size) > 0
+                                        ).length;
+                                        if (target > 0 && unownedOnSide >= target && activeOnSide === 0) {
+                                            reloadLeftUnhealedCondition = true;
+                                            bot._warn(
+                                                `[RECOVERY] Reload left startup ownership conflict unhealed ` +
+                                                `(${unownedOnSide} live ${side} order(s) still unowned, ` +
+                                                `0 active ${side} on grid, target ${target}); escalating to full reset`
+                                            );
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        } catch {
+                            // Fall back to reload-success semantics; never mask the resync.
+                        }
                     }
                     if (!reloadLeftUnhealedCondition) return;
                 } else if (persistedResult.halt) {

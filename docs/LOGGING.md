@@ -232,6 +232,7 @@ Prefix tags used in log messages to help operators identify event types. To find
 | `[COW]` | `dexbot_cow_runtime.ts`, `order/manager.ts`, `dexbot_state_recovery.ts` | Copy-on-write grid rebalance planning and broadcast |
 | `[SYNC]` | `order/sync_engine.ts`, `order/manager.ts` | Blockchain order synchronization |
 | `[RECOVERY]` | `dexbot_state_recovery.ts`, `order/accounting.ts` | Fund invariant recovery attempts and resets |
+| `[RECOVERY] Reload left startup ownership conflict unhealed (N live <side> order(s) still unowned, 0 active <side> on grid, target T); escalating to full reset` | `dexbot_maintenance_runtime.ts` | Post-reload ownership re-check found the stale-snapshot signature (full side unowned, zero active on that side): the structural resync escalates past the successful reload to a full regeneration instead of re-scheduling the same reload (2026-12-09 loop) |
 | `[ORPHAN-FILL]` | `dexbot_fill_runtime.ts` | Double-credit prevention for stale-cleaned orders |
 | `[HARD-ABORT]` | `dexbot_state_recovery.ts`, `dexbot_class.ts` | Illegal state during batch processing |
 | `[FILL-QUEUE]` | `dexbot_fill_runtime.ts` | Fill consumer health, backoff, and escalation |

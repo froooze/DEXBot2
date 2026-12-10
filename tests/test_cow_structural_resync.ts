@@ -654,6 +654,165 @@ async function runTests() {
         }
     }
 
+    console.log(' - Ownership-conflict resync escalates past a successful reload when a full rail side stays unowned (2026-12-09 stale-snapshot loop)...');
+    {
+        const bot = new DEXBot({
+            botKey: 'test_cow_structural_resync_ownership_escalate',
+            dryRun: false,
+            startPrice: 1,
+            assetA: 'BTS',
+            assetB: 'USD',
+            incrementPercent: 0.5
+        });
+
+        // Persisted (stale-generation) grid after reload: buys active, every
+        // sell slot virtual — the live chain sells cannot adopt onto it.
+        const masterOrders = new Map([
+            ['slot-b1', createOrder('slot-b1', { type: ORDER_TYPES.BUY, orderId: '1.7.9001' })],
+            ['slot-b2', createOrder('slot-b2', { type: ORDER_TYPES.BUY, orderId: '1.7.9002' })],
+            ['slot-s1', createOrder('slot-s1', { state: ORDER_STATES.VIRTUAL, orderId: '' })],
+            ['slot-s2', createOrder('slot-s2', { state: ORDER_STATES.VIRTUAL, orderId: '' })],
+            ['slot-s3', createOrder('slot-s3', { state: ORDER_STATES.VIRTUAL, orderId: '' })]
+        ]);
+
+        const manager = {
+            assets: {
+                assetA: { id: '1.3.0', precision: 8, symbol: 'BTS' },
+                assetB: { id: '1.3.1', precision: 5, symbol: 'USD' }
+            },
+            config: { coreOrders: { sell: 2, buy: 2 } },
+            orders: masterOrders,
+            logger: { log: () => {}, logFundsStatus: () => {} },
+            lockOrders: () => {},
+            unlockOrders: () => {},
+            _setRebalanceState: () => {},
+            _resetRebalanceStateToDepth: () => {},
+            startBroadcasting: () => {},
+            stopBroadcasting: () => {},
+            pauseFundRecalc: () => {},
+            resumeFundRecalc: async () => {},
+            _commitWorkingGrid: async () => {},
+            persistGrid: async () => {},
+            _clearWorkingGridRef: () => {},
+            _unmappedStartupOrderIds: ['1.7.8001', '1.7.8002'],
+            _lastUnmatchedChainOrders: [
+                { chainOrderId: '1.7.8001', type: ORDER_TYPES.SELL, price: 1.1, size: 10, reason: 'out-of-grid-deferred' },
+                { chainOrderId: '1.7.8002', type: ORDER_TYPES.SELL, price: 1.1, size: 10, reason: 'out-of-grid-deferred' }
+            ],
+            _recoveryState: { attemptCount: 0, lastAttemptAt: 0, lastFailureAt: 0, structuralResyncRequested: false }
+        };
+
+        bot.manager = manager;
+        bot.account = 'test-account';
+        bot.privateKey = 'test-private-key';
+
+        const requestGridResetCalls = [];
+        bot.requestGridReset = async (reason, options) => {
+            requestGridResetCalls.push({ reason, options });
+            return { success: true };
+        };
+        // Reload "succeeds" (holds kept) exactly like the 2026-12-09 loop.
+        bot._recoverFromPersistedGrid = async () => ({ success: true });
+
+        bot._wireStructuralGridResyncRequest();
+
+        const scheduled = await (manager as any).requestStructuralGridResync(
+            'startup reconcile left live chain orders unmapped',
+            { orderIds: ['1.7.8001', '1.7.8002'], source: 'startup-reconcile-ownership-conflict' }
+        );
+        assert.strictEqual(scheduled.scheduled, true, 'Ownership resync should be scheduled');
+
+        await waitFor(
+            () => requestGridResetCalls.length >= 1 && !bot._structuralGridResyncRunning,
+            'reload-unhealed ownership conflict to escalate to full reset'
+        );
+        assert.strictEqual(requestGridResetCalls.length, 1, 'Escalation must fall through to exactly one full reset');
+        assert.strictEqual(
+            requestGridResetCalls[0].reason,
+            'rms_structural_grid_resync',
+            'Escalation must use the structural resync reset reason'
+        );
+
+        console.log('\u2713 COW-STRUCTURAL-RESYNC-007 passed');
+    }
+
+    console.log(' - Ownership-conflict resync does NOT escalate over genuine holds on an active rail...');
+    {
+        const bot = new DEXBot({
+            botKey: 'test_cow_structural_resync_ownership_holds',
+            dryRun: false,
+            startPrice: 1,
+            assetA: 'BTS',
+            assetB: 'USD',
+            incrementPercent: 0.5
+        });
+
+        const masterOrders = new Map([
+            ['slot-b1', createOrder('slot-b1', { type: ORDER_TYPES.BUY, orderId: '1.7.9001' })],
+            ['slot-s1', createOrder('slot-s1', { orderId: '1.7.9003' })],
+            ['slot-s2', createOrder('slot-s2', { orderId: '1.7.9004' })]
+        ]);
+
+        const manager = {
+            assets: {
+                assetA: { id: '1.3.0', precision: 8, symbol: 'BTS' },
+                assetB: { id: '1.3.1', precision: 5, symbol: 'USD' }
+            },
+            config: { coreOrders: { sell: 2, buy: 2 } },
+            orders: masterOrders,
+            logger: { log: () => {}, logFundsStatus: () => {} },
+            lockOrders: () => {},
+            unlockOrders: () => {},
+            _setRebalanceState: () => {},
+            _resetRebalanceStateToDepth: () => {},
+            startBroadcasting: () => {},
+            stopBroadcasting: () => {},
+            pauseFundRecalc: () => {},
+            resumeFundRecalc: async () => {},
+            _commitWorkingGrid: async () => {},
+            persistGrid: async () => {},
+            _clearWorkingGridRef: () => {},
+            _unmappedStartupOrderIds: ['1.7.8001', '1.7.8002'],
+            _lastUnmatchedChainOrders: [
+                { chainOrderId: '1.7.8001', type: ORDER_TYPES.SELL, price: 1.1, size: 10, reason: 'out-of-grid-deferred' },
+                { chainOrderId: '1.7.8002', type: ORDER_TYPES.SELL, price: 1.1, size: 10, reason: 'out-of-grid-deferred' }
+            ],
+            _recoveryState: { attemptCount: 0, lastAttemptAt: 0, lastFailureAt: 0, structuralResyncRequested: false }
+        };
+
+        bot.manager = manager;
+        bot.account = 'test-account';
+        bot.privateKey = 'test-private-key';
+
+        const requestGridResetCalls = [];
+        bot.requestGridReset = async (reason) => {
+            requestGridResetCalls.push(reason);
+            return { success: true };
+        };
+        bot._recoverFromPersistedGrid = async () => ({ success: true });
+
+        bot._wireStructuralGridResyncRequest();
+
+        const scheduled = await (manager as any).requestStructuralGridResync(
+            'startup reconcile left live chain orders unmapped',
+            { orderIds: ['1.7.8001', '1.7.8002'], source: 'startup-reconcile-ownership-conflict' }
+        );
+        assert.strictEqual(scheduled.scheduled, true, 'Ownership resync should be scheduled');
+
+        await waitFor(
+            () => !bot._structuralGridResyncRunning && !bot._structuralGridResyncTimer,
+            'reload-success resync to complete without escalation'
+        );
+        await new Promise((r) => setTimeout(r, 25));
+        assert.strictEqual(
+            requestGridResetCalls.length,
+            0,
+            'Genuine holds on an active rail must not escalate to a full reset'
+        );
+
+        console.log('\u2713 COW-STRUCTURAL-RESYNC-008 passed');
+    }
+
     console.log('\u2713 COW structural resync wiring tests passed!');
 }
 
