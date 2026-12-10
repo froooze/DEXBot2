@@ -4,7 +4,7 @@ import { lazyShim } from './lazy_shim.js';
 import { path } from './path_api.js';
 import * as chainOrders from './chain_orders.js';
 import { readOpenOrdersGuarded } from './chain_orders.js';
-import { ORDER_STATES, TIMING } from './constants.js';
+import { GRID_LIMITS, ORDER_STATES, ORDER_TYPES, TIMING } from './constants.js';
 import { Config } from './config.js';
 import { PATHS } from './paths.js';
 import { getStorage } from './storage/index.js';
@@ -17,12 +17,15 @@ import orderModule from './order/index.js';
 import { getErrorMessage } from './utils/errors.js';
 import type { BotLike, ManagedOrder } from './types.js';
 import { processSweepOrphanFill, handleErroredTrackedFill, processableDrainedFills, drainedBatchPartialIndexes, fillOrderCounts, isResidualByFillSize, settleFillPipelineIfQueueEmpty } from './dexbot_fill_runtime.js';
-import { restoreLastMarketFill } from './order/utils/system.js';
+import { loadAmaCenterPrice, loadAmaCenterSnapshot, restoreLastMarketFill } from './order/utils/system.js';
+import { derivePriceWithPoolRef, resolveStartPriceMode } from './order/utils/withPoolRef.js';
 import {
     ON_MISSING_GENESIS,
     buildLivePricingSignature,
     evaluatePricingSignature,
+    evaluateStalePersistedGeometry,
     recordMissingGenesisFault,
+    resolveLivePricingConfigView,
     resolvePersistedGenesis
 } from './order/genesis_policy.js';
 import type { PricingSignature } from './order/genesis_policy.js';
@@ -34,6 +37,8 @@ const withBlockchainRetry = lazyShim('./order/utils/system', 'withBlockchainRetr
 const buildFillKey = lazyShim('./order/utils/order', 'buildFillKey');
 const correctAllPriceMismatches = lazyShim('./order/utils/order', 'correctAllPriceMismatches');
 const parseChainOrder = lazyShim('./order/utils/order', 'parseChainOrder');
+const resolveEdgeCount = lazyShim('./order/utils/order', 'resolveEdgeCount');
+const calculateGapSlots = lazyShim('./order/utils/math', 'calculateGapSlots');
 const restoreGapEvacStreaks = lazyShim('./order/utils/system', 'restoreGapEvacStreaks');
 const fillEvidenceFromEconomics = lazyShim('./order/utils/system', 'fillEvidenceFromEconomics');
 const applyPersistedPendingCrawls = lazyShim('./order/utils/system', 'applyPersistedPendingCrawls');
@@ -52,6 +57,7 @@ function botRetryLogger(bot: BotLike): { log: (msg: string) => void } {
 interface GridModuleLike {
     initializeGrid(manager: unknown): Promise<void>;
     loadGrid(...args: unknown[]): Promise<unknown>;
+    resolveLiveMarketExpectedBounds?(...args: unknown[]): unknown;
 }
 interface GridReconcileModuleLike {
     decideStartupGridAction(...args: unknown[]): Promise<{ shouldRegenerate: boolean; [key: string]: unknown }>;
@@ -277,6 +283,184 @@ function evaluatePricingSignatureGate(bot: BotLike, persistedPricingSignature: P
         // to the normal resume decision exactly like the unknown case.
         bot._log(`[PRICING-SIG] Signature check failed (${getErrorMessage(err)}) — resuming persisted grid`, 'warn');
         return { needsRebuild: false };
+    }
+}
+
+/**
+ * Stale-geometry gate: the pricing signature above is operator-input-only,
+ * so it cannot see market-varying staleness — a restart after the pool/AMA
+ * moved (or after a deploy changed generation behavior) signature-matches
+ * and resumes the old rail until the external market adapter's next
+ * trigger (next candle, adapter running + whitelisted) or a reactive
+ * watchdog (RMS fund drift, spread-stale, boundary-at-rail-edge) happens
+ * to regenerate it. Live running bots are covered by that adapter trigger;
+ * this gate closes the restart gap with the bot's own live readings:
+ *
+ *   scope (mirrors initializeGrid's containment case): live-derived
+ *     startPrice (pool/book/auto) + AMA gridPrice. Fixed numeric pins keep
+ *     their semantics (the gate defers). A pending adapter trigger file is
+ *     handled earlier in startup and never reaches this gate.
+ *   expected bounds: grid.resolveLiveMarketExpectedBounds — the SAME
+ *     resolver pieces `initializeGrid` generates with (plain AMA-relative
+ *     bounds, or the 1:2 live-recenter split when the pool sits outside
+ *     them), fed with slot-fit floors from the actual open orders (open
+ *     counts capped by the configured window; full window when the chain
+ *     read was truncated/unknown — the same rule as generation).
+ *   verdict: genesis_policy.evaluateStalePersistedGeometry compares the
+ *     expected bounds against the persisted genesis bounds, one grid step
+ *     of tolerance per side.
+ *
+ * STALE -> the caller takes the existing regeneration branch, where
+ * `initializeGrid`'s containment retry produces the current geometry.
+ * MATCH/UNKNOWN (incl. any failure, an unavailable resolver seam, or an
+ * unusable live reading) -> resume unchanged: detection must never break
+ * startup, exactly like the signature gate's defer-on-uncertainty rule.
+ * A bot restarted moments after a generation with unchanged market/AMA
+ * verdicts MATCH and resumes without churn.
+ */
+async function evaluateStaleGeometryGate(
+    bot: BotLike,
+    persistedGenesis: unknown,
+    chainOpenOrders: unknown,
+    chainReadTruncated: boolean
+): Promise<{ needsRebuild: boolean }> {
+    const resume = { needsRebuild: false };
+    try {
+        const manager = bot.manager;
+        if (!manager) return resume;
+        const view = resolveLivePricingConfigView(manager);
+        const rawStart = view?.startPrice;
+        const startLiveDerived = !(typeof rawStart === 'number' && !Number.isNaN(rawStart));
+        const gpMode = typeof view?.gridPrice === 'string' ? view.gridPrice.trim().toLowerCase() : '';
+        if (!startLiveDerived || !/^ama(?:[1-4])?$/.test(gpMode)) {
+            bot._log('[STALE-GEOMETRY] skipped (not a live-derived AMA bot) — resuming persisted grid', 'debug');
+            return resume;
+        }
+        const gridModule = botGridModule(bot);
+        if (typeof gridModule.resolveLiveMarketExpectedBounds !== 'function') {
+            bot._log('[STALE-GEOMETRY] expected-bounds resolver unavailable — resuming persisted grid', 'warn');
+            return resume;
+        }
+        const botKey = String(view?.botKey ?? manager.config?.botKey ?? bot.config?.botKey ?? '');
+        const amaSnapshot = loadAmaCenterSnapshot(botKey) as { gridCenterPrice?: unknown } | null;
+        const amaCenter = Number(amaSnapshot?.gridCenterPrice ?? loadAmaCenterPrice(botKey));
+        if (!Number.isFinite(amaCenter) || amaCenter <= 0) {
+            bot._log('[STALE-GEOMETRY] no usable AMA center snapshot — resuming persisted grid', 'debug');
+            return resume;
+        }
+
+        const startMode = resolveStartPriceMode(rawStart, manager.config?.priceMode || 'auto');
+        const assetA = String(manager.config?.assetA ?? bot.config?.assetA ?? '');
+        const assetB = String(manager.config?.assetB ?? bot.config?.assetB ?? '');
+        const poolRef = (view?.poolRef ?? manager.config?.poolRef) as string | null | undefined;
+        const deriveHook = (bot as unknown as { _deriveLivePriceHook?: unknown })._deriveLivePriceHook;
+        const livePrice = typeof deriveHook === 'function'
+            ? await (deriveHook as (args: Record<string, unknown>) => Promise<unknown>)({ assetA, assetB, mode: startMode, poolRef, config: view })
+            : await derivePriceWithPoolRef(BitShares, assetA, assetB, startMode, poolRef);
+        const marketPrice = Number(livePrice);
+        if (!Number.isFinite(marketPrice) || marketPrice <= 0) {
+            bot._log('[STALE-GEOMETRY] no usable live market price — resuming persisted grid', 'debug');
+            return resume;
+        }
+
+        // Slot-fit floors for a would-be split, mirroring generation: open
+        // orders (slot-N, sized) capped by the core+edge window; the full
+        // window when the open-order state is unknown (truncated read or
+        // unparseable rows). Gap half-bands ride on top, as in initializeGrid.
+        const viewCore = view?.coreOrders as { buy?: unknown; sell?: unknown } | undefined;
+        const coreBuy = Math.max(0, Number(viewCore?.buy ?? manager.config?.coreOrders?.buy ?? 1));
+        const coreSell = Math.max(0, Number(viewCore?.sell ?? manager.config?.coreOrders?.sell ?? 1));
+        const targetBuy = coreBuy + Math.max(0, Number(resolveEdgeCount(view, 'buy')) || 0);
+        const targetSell = coreSell + Math.max(0, Number(resolveEdgeCount(view, 'sell')) || 0);
+        let openBuy = 0;
+        let openSell = 0;
+        let openCountsKnown = !chainReadTruncated;
+        if (openCountsKnown) {
+            const assets = manager.assets;
+            if (!assets || !Array.isArray(chainOpenOrders)) {
+                openCountsKnown = false;
+            } else {
+                for (const row of chainOpenOrders as unknown[]) {
+                    const parsed = parseChainOrder(row, assets) as { type?: unknown; orderId?: unknown; size?: unknown } | null;
+                    if (!parsed?.orderId || !(Number(parsed.size || 0) > 0)) continue;
+                    if (parsed.type === ORDER_TYPES.BUY) openBuy++;
+                    else if (parsed.type === ORDER_TYPES.SELL) openSell++;
+                }
+            }
+        }
+        const gapSlots = Math.max(0, Number(calculateGapSlots(
+            Number(view?.incrementPercent ?? manager.config?.incrementPercent),
+            Number(view?.targetSpreadPercent ?? manager.config?.targetSpreadPercent),
+            manager.config?.gridLimits
+        )) || 0);
+        const halfGapBuy = Math.floor(gapSlots / 2);
+        const requiredBuyLevels = (openCountsKnown ? Math.min(openBuy, targetBuy) : targetBuy) + halfGapBuy;
+        const requiredSellLevels = (openCountsKnown ? Math.min(openSell, targetSell) : targetSell) + (gapSlots - halfGapBuy);
+
+        const expected = gridModule.resolveLiveMarketExpectedBounds({
+            amaCenterPrice: amaCenter,
+            marketPrice,
+            minPrice: view?.minPrice,
+            maxPrice: view?.maxPrice,
+            incrementPercent: view?.incrementPercent,
+            nearSideShare: manager.config?.gridLimits?.LIVE_RECENTER_NEAR_SIDE_SHARE ?? GRID_LIMITS.LIVE_RECENTER_NEAR_SIDE_SHARE,
+            requiredBuyLevels,
+            requiredSellLevels,
+        }) as {
+            expectedMinPrice?: unknown;
+            expectedMaxPrice?: unknown;
+            outsideAmaBounds?: unknown;
+            appliedSplit?: unknown;
+        } | null;
+        if (!expected) {
+            bot._log('[STALE-GEOMETRY] no expected generation bounds — resuming persisted grid', 'debug');
+            return resume;
+        }
+
+        const levels = (persistedGenesis as { priceLevels?: unknown } | null)?.priceLevels;
+        if (!Array.isArray(levels) || levels.length === 0) {
+            bot._log('[STALE-GEOMETRY] persisted genesis has no price ladder to compare — resuming persisted grid', 'debug');
+            return resume;
+        }
+        let genesisMin = Number.POSITIVE_INFINITY;
+        let genesisMax = 0;
+        for (const rawLevel of levels) {
+            const level = Number(rawLevel);
+            if (!Number.isFinite(level) || level <= 0) continue;
+            if (level < genesisMin) genesisMin = level;
+            if (level > genesisMax) genesisMax = level;
+        }
+        if (!Number.isFinite(genesisMin) || genesisMax <= 0) {
+            bot._log('[STALE-GEOMETRY] persisted genesis ladder is unusable — resuming persisted grid', 'debug');
+            return resume;
+        }
+        const verdict = evaluateStalePersistedGeometry({
+            genesisMinPrice: genesisMin,
+            genesisMaxPrice: genesisMax,
+            expectedMinPrice: expected.expectedMinPrice,
+            expectedMaxPrice: expected.expectedMaxPrice,
+            incrementPercent: view?.incrementPercent,
+        });
+        if (verdict.verdict === 'stale') {
+            bot._log(
+                `[STALE-GEOMETRY] Persisted grid bounds [${genesisMin.toFixed(8)}, ${genesisMax.toFixed(8)}] no longer match current ` +
+                `generation bounds [${Number(expected.expectedMinPrice).toFixed(8)}, ${Number(expected.expectedMaxPrice).toFixed(8)}] ` +
+                `(fields: ${verdict.fields.join(', ')}; market ${marketPrice.toFixed(8)}, AMA ${amaCenter.toFixed(8)}` +
+                `${expected.outsideAmaBounds === true ? ', outside AMA bounds' : ''}${expected.appliedSplit === true ? ', 1:2 split would apply' : ''}` +
+                `) — regenerating grid from live market (update-first reconcile keeps live orders managed)`,
+                'warn'
+            );
+            return { needsRebuild: true };
+        }
+        if (verdict.verdict === 'match') {
+            bot._log('[STALE-GEOMETRY] Persisted grid bounds still match current generation bounds — resuming persisted grid', 'info');
+        } else {
+            bot._log('[STALE-GEOMETRY] comparison inconclusive — resuming persisted grid', 'debug');
+        }
+        return resume;
+    } catch (err) {
+        bot._log(`[STALE-GEOMETRY] check failed (${getErrorMessage(err)}) — resuming persisted grid`, 'warn');
+        return resume;
     }
 }
 
@@ -718,7 +902,14 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
             const pricingGate = genesisGate.needsRebuild
                 ? { needsRebuild: false }
                 : evaluatePricingSignatureGate(bot, persistedPricingSignature);
-            if (genesisGate.needsRebuild || pricingGate.needsRebuild) {
+            // Market-varying staleness the (operator-only) signature cannot
+            // see: live pool + current AMA vs the persisted genesis bounds.
+            // Only consulted when both earlier gates pass; a stale verdict
+            // takes the same regeneration branch as a signature mismatch.
+            const staleGate = (genesisGate.needsRebuild || pricingGate.needsRebuild)
+                ? { needsRebuild: false }
+                : await evaluateStaleGeometryGate(bot, persistedGenesis, chainOpenOrders, chainReadTruncated);
+            if (genesisGate.needsRebuild || pricingGate.needsRebuild || staleGate.needsRebuild) {
                 shouldRegenerate = true;
             } else {
                 await bot.manager._initializeAssets();

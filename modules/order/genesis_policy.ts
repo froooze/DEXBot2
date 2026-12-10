@@ -556,3 +556,54 @@ export function evaluatePricingSignature(
         ? { verdict: 'mismatch', fields }
         : { verdict: 'match', fields: [] };
 }
+
+/**
+ * Stale-geometry verdict for a persisted genesis at startup: does the
+ * generation the bot would produce NOW (live pool + current AMA snapshot,
+ * resolved by the caller via grid.resolveLiveMarketExpectedBounds) differ
+ * materially from the bounds the persisted ladder was actually built with?
+ *
+ * The pricing signature cannot answer this — it is operator-input-only by
+ * design, so a restart after the market/AMA moved (or after a deploy that
+ * changed generation behavior) signature-matches and resumes the old rail
+ * indefinitely until an external adapter trigger or a reactive watchdog
+ * regenerates it. This verdict closes that gap for the resume decision:
+ *
+ *   - STALE when either expected bound sits more than one grid step (in
+ *     log space, per side) away from the persisted bound. The per-side
+ *     step thresholds (up: ln(1+inc), down: -ln(1-inc)) absorb the fact
+ *     that a genesis bound is read from its extreme LEVELS, which sit up
+ *     to one step inside the resolved bound they were generated from —
+ *     a just-generated grid therefore always verdicts MATCH.
+ *   - MATCH when both bounds are within one step.
+ *   - UNKNOWN for any unusable input (missing/non-finite/inverted bounds,
+ *     unusable increment) — the caller resumes, same defer-on-uncertainty
+ *     rule as the signature gate (§9.1).
+ */
+export function evaluateStalePersistedGeometry(params: {
+    genesisMinPrice?: unknown;
+    genesisMaxPrice?: unknown;
+    expectedMinPrice?: unknown;
+    expectedMaxPrice?: unknown;
+    incrementPercent?: unknown;
+}): { verdict: 'stale' | 'match' | 'unknown'; fields: string[] } {
+    const genesisMin = Number(params?.genesisMinPrice);
+    const genesisMax = Number(params?.genesisMaxPrice);
+    const expectedMin = Number(params?.expectedMinPrice);
+    const expectedMax = Number(params?.expectedMaxPrice);
+    const inc = Number(params?.incrementPercent);
+    const usable = (v: number) => Number.isFinite(v) && v > 0;
+    if (!usable(genesisMin) || !usable(genesisMax) || !usable(expectedMin) || !usable(expectedMax)
+        || !(genesisMin < genesisMax) || !(expectedMin < expectedMax)
+        || !Number.isFinite(inc) || inc <= 0 || inc >= 100) {
+        return { verdict: 'unknown', fields: [] };
+    }
+    const upStepLog = Math.log(1 + inc / 100);
+    const downStepLog = -Math.log(1 - inc / 100);
+    const fields: string[] = [];
+    if (Math.abs(Math.log(expectedMin / genesisMin)) > downStepLog) fields.push('minPrice');
+    if (Math.abs(Math.log(expectedMax / genesisMax)) > upStepLog) fields.push('maxPrice');
+    return fields.length > 0
+        ? { verdict: 'stale', fields }
+        : { verdict: 'match', fields: [] };
+}

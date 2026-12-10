@@ -357,6 +357,26 @@ a pin far from the market should set the pin ≈ current market/AMA first —
 flagged (adapter/manual) resyncs rebase around the pin by design. Covered
 by `tests/test_pricing_signature_transitions.ts` (SIG-01..13).
 
+**Stale geometry across restarts (the third startup gate).** The signature
+is operator-only, so it cannot see market-varying staleness: after the
+pool/AMA moved while the bot was down (or a deploy changed generation
+behavior, e.g. the 1:2 live-recenter split), a restart signature-matched
+and resumed the old rail until the market adapter's next trigger or a
+reactive watchdog regenerated it. The stale-geometry gate
+(`evaluateStaleGeometryGate` in `modules/dexbot_startup_runtime.ts`, verdict
+`evaluateStalePersistedGeometry` in `genesis_policy.ts`) closes that gap for
+live-derived AMA bots: it derives the live pool, loads the current AMA
+snapshot, resolves the bounds a generation now would produce
+(`resolveLiveMarketExpectedBounds` in `grid.ts` — plain AMA-relative bounds,
+or the 1:2 split when the pool sits outside them), and forces the existing
+regeneration branch when either expected bound differs from the persisted
+genesis bound by more than one grid step (per-side log tolerance, so a
+just-generated grid always matches). Any missing/unusable reading defers to
+resume, like the signature gate. While running, proactive detection stays
+the adapter trigger; in-bot periodic checks remain reactive (RMS fund
+drift, spread-stale geometry watchdog, boundary-at-rail-edge). Covered by
+`tests/test_startup_stale_geometry_gate.ts`.
+
 AMA slope values are stored and compared in percent per bar. The value itself
 is a **Huber-robust linear regression of `ln(AMA)` over the lookback window**
 (`DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS`, default `1` bar; `computeHuberWindowSlopePct` in

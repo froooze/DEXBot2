@@ -1623,6 +1623,133 @@ export function resolveLiveRecenterBounds(params: {
 }
 
 /**
+ * Expected generation bounds for a live market price under the CURRENT AMA
+ * snapshot — the one resolver the startup stale-geometry gate consults to
+ * ask "would a regeneration now produce materially different bounds than
+ * the persisted genesis?" (dexbot_startup_runtime). It shares its pieces
+ * with `initializeGrid` instead of doubling them: plain bounds come from
+ * `resolveConfiguredPriceBound` around the AMA center, and the outside-
+ * bounds recenter comes from `resolveLiveRecenterBounds` (the 1:2 split).
+ *
+ * Scope mirrors the containment behavior it predicts for a LIVE-DERIVED
+ * start (pool/book/auto): generator offset/tilt are deactivated in that
+ * mode, so the plain bounds and the offset-adjusted start coincide with
+ * the market price here. `initializeGrid` remains authoritative when it
+ * actually generates (fixed numeric starts, tilt, narrowing guard).
+ *
+ * Decision tree (mirrors the containment predicates):
+ *   market inside plain AMA bounds        -> expected = plain bounds
+ *   market outside, numeric side blocks   -> expected = plain bounds
+ *     (a numeric hard bound is never widened/moved by a recenter)
+ *   market outside, both bounds relative  -> expected = 1:2 split bounds
+ *   market outside, mixed bounds          -> expected = bounds re-based
+ *     around the market (relative side 1:1, numeric side untouched)
+ * A bot with no relative bound never recenters: expected = plain bounds.
+ */
+export function resolveLiveMarketExpectedBounds(params: {
+    amaCenterPrice?: unknown;
+    marketPrice?: unknown;
+    minPrice?: unknown;
+    maxPrice?: unknown;
+    incrementPercent?: unknown;
+    nearSideShare?: unknown;
+    requiredBuyLevels?: unknown;
+    requiredSellLevels?: unknown;
+}): {
+    amaCenterPrice: number;
+    marketPrice: number;
+    plainMinPrice: number;
+    plainMaxPrice: number;
+    outsideAmaBounds: boolean;
+    recenterBlockedByNumeric: boolean;
+    appliedSplit: boolean;
+    expectedMinPrice: number;
+    expectedMaxPrice: number;
+} | null {
+    const ama = Number(params?.amaCenterPrice);
+    const market = Number(params?.marketPrice);
+    if (!Number.isFinite(ama) || ama <= 0 || !Number.isFinite(market) || market <= 0) {
+        return null;
+    }
+    const effMin = (params?.minPrice === null || params?.minPrice === undefined || params?.minPrice === '')
+        ? DEFAULT_CONFIG.minPrice : params.minPrice;
+    const effMax = (params?.maxPrice === null || params?.maxPrice === undefined || params?.maxPrice === '')
+        ? DEFAULT_CONFIG.maxPrice : params.maxPrice;
+    const plainMinRaw = resolveConfiguredPriceBound(effMin, DEFAULT_CONFIG.minPrice, ama, 'min');
+    const plainMaxRaw = resolveConfiguredPriceBound(effMax, DEFAULT_CONFIG.maxPrice, ama, 'max');
+    if (plainMinRaw === null || plainMaxRaw === null) {
+        return null;
+    }
+    const plainMinPrice = Number(plainMinRaw);
+    const plainMaxPrice = Number(plainMaxRaw);
+    if (!Number.isFinite(plainMinPrice) || plainMinPrice <= 0 || !Number.isFinite(plainMaxPrice) || plainMaxPrice <= 0) {
+        return null;
+    }
+    const minMult = MathUtils.parseRelativeMultiplier(effMin);
+    const maxMult = MathUtils.parseRelativeMultiplier(effMax);
+    const hasRelativeBound = minMult !== null || maxMult !== null;
+    const outsideAmaBounds = !(market >= plainMinPrice && market <= plainMaxPrice);
+    const numericMinOk = minMult !== null || !Number.isFinite(Number(effMin)) || market >= Number(effMin);
+    const numericMaxOk = maxMult !== null || !Number.isFinite(Number(effMax)) || market <= Number(effMax);
+    const recenterBlockedByNumeric = outsideAmaBounds && hasRelativeBound && !(numericMinOk && numericMaxOk);
+
+    if (!outsideAmaBounds || recenterBlockedByNumeric || !hasRelativeBound) {
+        return {
+            amaCenterPrice: ama,
+            marketPrice: market,
+            plainMinPrice,
+            plainMaxPrice,
+            outsideAmaBounds,
+            recenterBlockedByNumeric,
+            appliedSplit: false,
+            expectedMinPrice: plainMinPrice,
+            expectedMaxPrice: plainMaxPrice,
+        };
+    }
+
+    if (minMult !== null && maxMult !== null) {
+        const split = resolveLiveRecenterBounds({
+            marketPrice: market,
+            amaCenterPrice: ama,
+            minMultiplier: minMult,
+            maxMultiplier: maxMult,
+            nearSideShare: params?.nearSideShare,
+            incrementPercent: params?.incrementPercent,
+            requiredBuyLevels: params?.requiredBuyLevels,
+            requiredSellLevels: params?.requiredSellLevels,
+        });
+        if (split) {
+            return {
+                amaCenterPrice: ama,
+                marketPrice: market,
+                plainMinPrice,
+                plainMaxPrice,
+                outsideAmaBounds,
+                recenterBlockedByNumeric,
+                appliedSplit: true,
+                expectedMinPrice: split.minPrice,
+                expectedMaxPrice: split.maxPrice,
+            };
+        }
+    }
+
+    // Mixed bounds (or a split that declined): the retry pass resolves the
+    // relative side against the market price and leaves numerics untouched
+    // — `resolveConfiguredPriceBound` already does exactly that per side.
+    return {
+        amaCenterPrice: ama,
+        marketPrice: market,
+        plainMinPrice,
+        plainMaxPrice,
+        outsideAmaBounds,
+        recenterBlockedByNumeric,
+        appliedSplit: false,
+        expectedMinPrice: Number(resolveConfiguredPriceBound(effMin, DEFAULT_CONFIG.minPrice, market, 'min')),
+        expectedMaxPrice: Number(resolveConfiguredPriceBound(effMax, DEFAULT_CONFIG.maxPrice, market, 'max')),
+    };
+}
+
+/**
  * Anchor a rebuilt or reloaded boundary to the last real fill.
  *
  * A fresh grid generation derives its band from the current market center, but
