@@ -304,6 +304,27 @@ bot even while the global switch is on.
 Versus the ungated path this cuts resets ~35% and whipsaws (~52%→~17%) with lag
 and range tilt unchanged.
 
+**Deactivated in live-price modes.** At grid generation, when `startPrice` is
+live-derived (`pool`/`book`/`auto`, including the live-pool containment
+retry), range scaling is totally deactivated: no slope tilt on the bounds and
+no `gridPriceOffsetPct` shift on the placement price. The placement price
+already tracks the live market, so tilting/offsetting on top would scale the
+range 1:1 with the live price; instead the band stays plain AMA-relative
+(`gridCenterPrice / N … × M`), or pool-rebased on the containment retry, and
+the ladder centers exactly on the live price. Fixed numeric `startPrice`
+bots keep full scaling. The adapter-persisted `appliedAsymmetryFactor`
+remains the slope-derived value (display and replay); the grid runtime simply
+does not apply it in live-price modes (`rangeScalingFactor` stays `null`
+there). Pure `gridPrice: "pool"/"book"` modes had no tilt to begin with
+(scaling is AMA-gated) — the deactivation governs the AMA-referenced band
+paired with a live placement price, containment retry included. The adapter
+mirrors this for bots with an explicit live `startPrice` (`"pool"`/`"book"`):
+the AMA-slope delta trigger (trigger B) is suppressed there, since its
+rebuilds would carry identical plain geometry; the AMA center delta trigger
+is unaffected and still recenters on center moves. Slope diagnostics and the
+accepted baseline still persist in snapshots (baseline never advances without
+a slope reset).
+
 AMA slope values are stored and compared in percent per bar. The value itself
 is a **Huber-robust linear regression of `ln(AMA)` over the lookback window**
 (`DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS`, default `1` bar; `computeHuberWindowSlopePct` in

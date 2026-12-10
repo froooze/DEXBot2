@@ -2330,6 +2330,110 @@ async function testCenterStableButSlopeDeltaTriggersReset() {
     assert.ok(Number.isFinite((state.bots['aaa-bbb-slope'] as any).amaSlopeDeltaPercent), 'state should retain the slope delta');
 }
 
+// Range scaling is deactivated in live-price modes: with an explicit pool
+// startPrice the same slope-delta crossing must NOT emit a slope reset (the
+// grid runtime builds plain bounds there, so the rebuild would carry
+// identical geometry). The snapshot still persists slope diagnostics and the
+// accepted reset baseline must not advance.
+async function testSlopeTriggerSuppressedInLivePriceMode() {
+    let triggerWrites = 0;
+    let lastWrite = null;
+
+    const service = new MarketAdapterService({
+        resolveBotContext: async () => ({
+            assetA: { id: '1.3.1', precision: 4, symbol: 'IOB.XRP' },
+            assetB: { id: '1.3.0', precision: 5, symbol: 'BTS' },
+            poolId: '1.19.133',
+        }),
+        resolveAmaForBot: () => ({ enabled: true, erPeriod: 10, fastPeriod: 2, slowPeriod: 5 }),
+        candleFileForBot: (botKey) => path.join('/tmp', `market_adapter_${botKey}_1h.json`),
+        loadJson: () => ({
+            candles: generateUpThenDownCandles(160, 160, 100, 0.55, 0.75),
+        }),
+        saveJson: () => {},
+        calculateBotThreshold: () => 9999,
+        computeCandleStaleness: () => ({ staleData: false, staleAgeHours: 1.0 }),
+        withRetries: async (fn) => fn(),
+        kibanaSource: {
+            getLpCandlesForPool: async () => [],
+        },
+        fetchNativeTradesSince: async () => ({ trades: [], truncated: false, pages: 1 }),
+        tradesToCandles: () => [],
+        mergeCandles: (existing, incoming) => [...existing, ...incoming],
+        pruneCandles: (candles) => candles,
+        buildAmaRecord: () => [],
+        writeGridResetTrigger: () => {
+            triggerWrites += 1;
+            return '/tmp/recalculate.aaa-bbb-slope-live.trigger';
+        },
+        writeBotDynamicGrid: (...args) => {
+            lastWrite = args;
+            return true;
+        },
+        isBotDynamicWeightWhitelisted: () => false,
+        isBotAsymmetricBoundsWhitelisted: () => true,
+        root: process.cwd(),
+        path,
+    });
+
+    const bot = {
+        name: 'AAA-BBB',
+        botKey: 'aaa-bbb-slope-live',
+        assetA: 'IOB.XRP',
+        assetB: 'BTS',
+        startPrice: 'pool',
+        gridPrice: 'ama',
+        incrementPercent: 0.4,
+        weightDistribution: { sell: 0.6, buy: 0.4 },
+    };
+
+    const state = {
+        bots: {
+            'aaa-bbb-slope-live': {
+                centerPrice: 100,
+                amaCenterPrice: 100,
+                gridCenterPrice: 100,
+                amaSlope: {
+                    trend: 'UP',
+                    slopePct: 1.0,
+                    slopeOffset: 0.5,
+                    isReady: true,
+                },
+                gridRangeScalingAmaSlope: {
+                    trend: 'UP',
+                    slopePct: 1.0,
+                    slopeOffset: 0.5,
+                    isReady: true,
+                },
+            },
+        },
+    };
+
+    const cfg = {
+        intervalSeconds: 3600,
+        bootstrapLookbackHours: 100,
+        nativeBackfillHours: 6,
+        pageLimit: 100,
+        maxPages: 80,
+        sourceRetries: 1,
+        retryDelayMs: 0,
+        maxStaleHours: 6,
+        amaSlopeDeltaThresholdPercent: 0.12,
+        amaSlopePersistBars: 1,
+    };
+
+    const result = await service.processBot(bot, state, cfg, new Map(), {});
+
+    assert.strictEqual(result.ok, true, 'processBot should succeed in live-price mode');
+    assert.strictEqual(result.triggered, false, 'slope delta must not trigger a reset in live-price mode');
+    assert.strictEqual(triggerWrites, 0, 'live-price mode writes no slope reset trigger');
+    assert.ok(lastWrite, 'snapshot diagnostics should still persist in live-price mode');
+    assert.strictEqual((state.bots['aaa-bbb-slope-live'] as any).gridRangeScalingAmaSlope.trend, 'UP',
+        'reset baseline must not advance when the slope reset is suppressed');
+    assert.strictEqual((state.bots['aaa-bbb-slope-live'] as any).gridRangeScalingAmaSlope.slopePct, 1.0,
+        'reset baseline slope must stay at the accepted value');
+}
+
 // The published slope was already covered by the parity test; this closes the
 // remaining gap: the SAME shaped slope must reach amaSlopeDeltaPercent and the
 // reset-trigger payload, not a parallel raw-Huber computation.
@@ -6960,6 +7064,7 @@ async function run() {
     await testFractionalAmaLookbackIsNormalizedBeforeSeriesLoops();
     await testDynamicWeightSignalConfirmBarsCanLatchFlatState();
     await testCenterStableButSlopeDeltaTriggersReset();
+    await testSlopeTriggerSuppressedInLivePriceMode();
     await testAmaSlopeEmaAlphaDrivesLiveResetDelta();
     await testAmaSlopePersistenceGate();
     await testSlopeTriggerRecoversBaselineFromDynamicGridAfterStateClear();

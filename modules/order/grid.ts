@@ -1782,6 +1782,20 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
             }
         }
 
+        // Range scaling (AMA-slope tilt + start offset) is deactivated in
+        // live-price modes: when startPrice is live-derived (pool/book/auto,
+        // including the containment retry via the propagated configured
+        // mode) the placement price already tracks the market, so tilting
+        // the AMA-relative band or offsetting the start would scale the
+        // range 1:1 with the live price on top of it. The band stays plain
+        // AMA-relative (or pool-rebased on the retry) with no tilt and no
+        // offset. Fixed numeric starts keep full scaling.
+        const startIsLiveDerived = typeof configuredStartPriceMode !== 'number'
+            || Number.isNaN(Number(configuredStartPriceMode));
+        if (startIsLiveDerived && gpSource === 'ama') {
+            gridPriceOffsetPct = 0;
+        }
+
         const minP = resolveConfiguredPriceBound(manager.config.minPrice, DEFAULT_CONFIG.minPrice, gp, 'min');
         const maxP = resolveConfiguredPriceBound(manager.config.maxPrice, DEFAULT_CONFIG.maxPrice, gp, 'max');
 
@@ -1794,7 +1808,7 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         let appliedTrend: 'UP' | 'DOWN' | null = null;
         let minScaleSlots: number | null = null;
         if (gpSource === 'ama' && Number.isFinite(minP) && Number.isFinite(maxP)
-            && isGridRangeScalingWhitelisted) {
+            && isGridRangeScalingWhitelisted && !startIsLiveDerived) {
             const dw = amaSnapshot?.dynamicWeights;
             // Fallback to root-level asymmetricBounds when dynamicWeights is
             // absent (asymmetricBounds: true without dynamicWeight: true).
@@ -1867,6 +1881,11 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
                     'info'
                 );
             }
+        } else if (gpSource === 'ama' && isGridRangeScalingWhitelisted && startIsLiveDerived) {
+            manager.logger?.log?.(
+                '[BOUND-ASYMMETRY] range scaling deactivated in live-price mode (pool/book start): plain bounds, no tilt/offset',
+                'info'
+            );
         }
 
         // Guard against geometrically broken bounds (issue #15): the resolved
