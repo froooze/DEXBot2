@@ -69,7 +69,7 @@ import { ORDER_TYPES, ORDER_STATES } from './constants.js';
 import { PATHS } from './paths.js';
 import AsyncLock from './order/async_lock.js';
 import { isPhantomOrder } from './order/utils/order.js';
-import { hasGenesisLadder } from './order/genesis_policy.js';
+import { hasGenesisLadder, normalizePricingSignature } from './order/genesis_policy.js';
 import * as Format from './order/format.js';
 import { ensureDir, nowIso, normalizeLastFillPivot, normalizeLastMarketFill, stripInertGridLimitKeys } from './order/utils/system.js';
 import Logger from './order/logger.js';
@@ -786,6 +786,24 @@ class AccountOrders {
   }
 
   /**
+   * Load the persisted pricing-geometry generation stamp (the raw operator
+   * pricing inputs the snapshot generation was built from). Stored in the
+   * free-form debugInputs blob next to chainSizeAppliedFills — no new row or
+   * ledger (retrospective §9.17 Stage 0). Returns null when absent/malformed
+   * (legacy snapshot): callers treat that as UNKNOWN and resume, never as a
+   * mismatch.
+   * @param {boolean} forceReload - If true, reload from disk
+   * @returns {Object|null} Normalized PricingSignature or null
+   */
+  loadPricingSignature(forceReload: boolean = false) {
+    this._ensureLoaded(forceReload);
+    const stored = this.data && this.data.debugInputs
+      ? (this.data.debugInputs as Record<string, unknown>).pricingSignature
+      : null;
+    return normalizePricingSignature(stored);
+  }
+
+  /**
    * Erase a persisted last-market-fill row that restoreLastMarketFill
    * rejected (TTL expiry / malformed). Mirrors clearPersistedLastFillPivot:
    * without an explicit erase a dead row would re-arm the same rejection on
@@ -971,6 +989,11 @@ class AccountOrders {
       // generation (its slot ids and genesis): a rebuilt grid must re-arm on
       // a fresh fill, not inherit a pivot validated against wiped geometry.
       delete this.data.lastFillPivot;
+      // Pricing-geometry stamp likewise binds to the deleted generation: a
+      // rebuilt grid re-stamps from its own raw inputs in initializeGrid.
+      if (this.data.debugInputs && typeof this.data.debugInputs === 'object') {
+        delete (this.data.debugInputs as Record<string, unknown>).pricingSignature;
+      }
       // The bot-scoped last-market-fill reference is DELIBERATELY preserved:
       // it records the last price the ACCOUNT traded at, not grid geometry, so
       // a rebuilt grid still must not trade through it. (TTL applied on restore.)

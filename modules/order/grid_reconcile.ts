@@ -208,6 +208,7 @@ export async function attemptResumePersistedGridByPriceMatch({
     storeGrid,
     boundaryIdx = null,
     genesis = null,
+    pricingSignature,
 }: {
     manager: OrderManagerLike;
     persistedGrid: ManagedOrder[];
@@ -216,6 +217,7 @@ export async function attemptResumePersistedGridByPriceMatch({
     storeGrid: (orders: ManagedOrder[]) => unknown;
     boundaryIdx?: number | null;
     genesis?: unknown;
+    pricingSignature?: unknown;
 }): Promise<{ resumed: boolean; matchedCount: number }> {
     if (!Array.isArray(persistedGrid) || persistedGrid.length === 0) return { resumed: false, matchedCount: 0 };
     if (!Array.isArray(chainOpenOrders) || chainOpenOrders.length === 0) return { resumed: false, matchedCount: 0 };
@@ -230,7 +232,7 @@ export async function attemptResumePersistedGridByPriceMatch({
         // in-band stranding is the normal SPREAD-GUARD / partial-fill-anchor
         // state and GAP-EVAC owns cleanup; keep the persisted boundary so a
         // re-anchor surviving in the snapshot is not rebuilt away here.
-        await loadGrid(manager, persistedGrid, boundaryIdx, genesisArg, { tolerateTransientStranding: true });
+        await loadGrid(manager, persistedGrid, boundaryIdx, genesisArg, { tolerateTransientStranding: true, pricingSignature });
         await manager.synchronizeWithChain(chainOpenOrders, 'readOpenOrders');
 
         const matchedOrderIds = new Set(
@@ -281,6 +283,7 @@ export async function decideStartupGridAction({
     storeGrid,
     boundaryIdx = null,
     genesis = null,
+    pricingSignature,
     attemptResumeFn = attemptResumePersistedGridByPriceMatch,
 }: {
     persistedGrid: ManagedOrder[];
@@ -290,6 +293,7 @@ export async function decideStartupGridAction({
     storeGrid: (orders: ManagedOrder[]) => unknown;
     boundaryIdx?: number | null;
     genesis?: unknown;
+    pricingSignature?: unknown;
     attemptResumeFn?: typeof attemptResumePersistedGridByPriceMatch;
 }) {
     const persisted = Array.isArray(persistedGrid) ? persistedGrid : [];
@@ -306,7 +310,7 @@ export async function decideStartupGridAction({
     }
 
     if (chain.length > 0) {
-        const resume = await attemptResumeFn({ manager, persistedGrid: persisted, chainOpenOrders: chain, logger, storeGrid, boundaryIdx, genesis });
+        const resume = await attemptResumeFn({ manager, persistedGrid: persisted, chainOpenOrders: chain, logger, storeGrid, boundaryIdx, genesis, pricingSignature });
         return { shouldRegenerate: !resume.resumed, hasActiveMatch: false, resumedByPrice: !!resume.resumed, matchedCount: resume.matchedCount || 0 };
     }
 

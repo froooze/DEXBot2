@@ -325,6 +325,31 @@ is unaffected and still recenters on center moves. Slope diagnostics and the
 accepted baseline still persist in snapshots (baseline never advances without
 a slope reset).
 
+**Mode transitions across restarts (pricing signature).** Every grid
+generation stamps a pricing-geometry signature — the canonical raw operator
+inputs it was built from (`startPrice` kind/value, `gridPrice` source/preset,
+raw `minPrice`/`maxPrice`, `incrementPercent`, `targetSpreadPercent`,
+`coreOrders`, `edgeOrders`, and the generation-time range-scaling whitelist
+flag; market-varying values such as the AMA center, pool price, slope factor
+and resolved bounds are deliberately excluded) — persisted in the snapshot's
+`debugInputs` blob lockstep with the grid (`buildPricingSignature` in
+`modules/order/genesis_policy.ts`, one builder for all callers). At startup,
+a persisted signature that differs from the live config signature forces a
+regeneration from live config instead of resuming the old rail on order-id
+match (live→AMA and AMA→live switches, `gridPrice` preset/source changes,
+bound/increment edits, and range-whitelist toggles alike); the recovery
+reload refuses a mismatched snapshot the same way, so a structural resync
+falls through to a full reset. An absent/malformed stamp or an unreadable
+whitelist is UNKNOWN, not a mismatch: the snapshot resumes unchanged (legacy
+snapshots stamp on their next generation). While a bot keeps running, a
+config edit still applies at the next regeneration (adapter triggers,
+manual reset, structural resync); the restart/reload gates above are what
+make the transition deterministic instead of market-movement-dependent.
+Stale-pin caution unchanged: switching back to a numeric `startPrice` with
+a pin far from the market should set the pin ≈ current market/AMA first —
+flagged (adapter/manual) resyncs rebase around the pin by design. Covered
+by `tests/test_pricing_signature_transitions.ts` (SIG-01..13).
+
 AMA slope values are stored and compared in percent per bar. The value itself
 is a **Huber-robust linear regression of `ln(AMA)` over the lookback window**
 (`DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS`, default `1` bar; `computeHuberWindowSlopePct` in

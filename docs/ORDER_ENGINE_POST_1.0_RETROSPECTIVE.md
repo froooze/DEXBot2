@@ -1856,6 +1856,58 @@ bounded generation exit.
 
 ---
 
+### 9.17 Pricing-geometry signature: mode transitions across restarts (2026-12-10)
+
+> **Scope:** Stages 0–2 of the transition plan recorded in the session that
+> produced this entry. Stage 3 (while-running signature watch) and Stage 4
+> (flagged-numeric rebase semantics, adapter predicate/baseline alignment)
+> are deliberately deferred behind soak evidence, per §9.14's gates.
+
+**Defect.** Switching pricing mode across a restart was invisible: the
+startup resume matched order ids, the genesis gate short-circuited on a
+present ladder, and maintenance divergence compared sizes of the loaded grid
+against itself — all price-geometry blind. A live→numeric (or reverse)
+switch, a `gridPrice` preset/source change, or a range-whitelist toggle
+changed nothing until an unrelated trigger regenerated the grid; in a flat
+market that could be never. This is R3.5's pattern applied to generation
+inputs: three decision sites (startup resume, recovery reload, divergence)
+each carried their own idea of "same grid", and none of them asked the
+question.
+
+**Fix (Stages 0–2 landed together, shadow logging retained).** One pure
+builder (`buildPricingSignature`/`evaluatePricingSignature` in
+`modules/order/genesis_policy.ts`) canonicalizes the raw operator inputs a
+generation was built from — start kind/value, gridPrice source/preset, raw
+bounds, increment/spread, core/edge, generation-time range whitelist —
+excluding every market-varying value by design. `initializeGrid` stamps it;
+it persists in the snapshot's free-form `debugInputs` blob through the
+existing `persistGridSnapshot` writer (no new row or ledger, per §9.16's
+non-goal) and clears with the snapshot in `clearGrid`/snapshot-reject.
+Stage 1: the startup gate regenerates on a known mismatch before the
+resume decision. Stage 2: the recovery reload refuses a known mismatch
+before `loadGrid`, so every structural-resync source falls through to a
+full reset. Unknown on either side (legacy snapshot, malformed stamp,
+unreadable whitelist) defers to the normal resume/load — uncertainty is
+deferral, not destruction (§9.1) — and legacy snapshots stamp on their
+next generation (§9.13 migration-residual precedent).
+
+**Deliberately not done.** No fresh-rail price comparison (market drift is
+normal; §2.6#1 keeps geometry through structural resyncs), no per-tick
+fresh-grid divergence leg (R3.2), no change to flagged numeric pin-rebase
+or the pinned numeric short-side refusal (§9.10/P2, §9.13 — pinned tests
+stand; only a warning-level log was contemplated there and deferred with
+Stage 4), no adapter trigger-B predicate or baseline changes, and no
+while-running auto-resync yet (Stage 3: shadow log first, then enforce
+through the existing resync gates with a per-signature-pair watermark).
+
+**Verification.** `tests/test_pricing_signature_transitions.ts` SIG-01..13
+(builder canonicalization, verdict deferral, generation stamps in both
+modes, persist/clear roundtrip, `loadGrid` restore, startup gate both
+directions + legacy, recovery refusal + legacy proceed); SIG-09 and
+SIG-12 mutation-checked (each fails with its gate disabled).
+
+---
+
 ### A. Grid-Price Invariant — former failure trace
 
 > Companion to [GRID_PRICE_INVARIANT.md](GRID_PRICE_INVARIANT.md), which states the

@@ -577,7 +577,9 @@ import * as MathUtils from './utils/math.js';
 import { derivePriceWithPoolRef, resolveStartPriceMode } from './utils/withPoolRef.js';
 import { getWhitelistFlags } from '../market_adapter_whitelist.js';
 import {
+    buildPricingSignature,
     hasGenesisLadder,
+    normalizePricingSignature,
     recordMissingGenesisFault,
     resolvePersistedGenesis
 } from './genesis_policy.js';
@@ -974,7 +976,7 @@ function _clearOrderCachesLogic(manager: OrderManagerLike): void {
      * @param {number|null} [boundaryIdx=null] - The master boundary index.
      * @returns {Promise<void>}
      */
-export async function loadGrid(manager: OrderManagerLike, grid: ManagedOrder[], boundaryIdx: number | null = null, genesisInput: GridGenesis | null = null, options: { tolerateTransientStranding?: boolean } = {}): Promise<void> {
+export async function loadGrid(manager: OrderManagerLike, grid: ManagedOrder[], boundaryIdx: number | null = null, genesisInput: GridGenesis | null = null, options: { tolerateTransientStranding?: boolean; pricingSignature?: unknown } = {}): Promise<void> {
         if (!Array.isArray(grid)) return;
         return await manager._gridLock.acquire(async () => {
             // Genesis determinism: if snapshot provided genesis, validate slots
@@ -1112,6 +1114,13 @@ export async function loadGrid(manager: OrderManagerLike, grid: ManagedOrder[], 
                     manager.logger?.log?.(`[GENESIS] persisted genesis hash ${genesis.priceLevelsHash} differs from in-memory ${manager._genesis.priceLevelsHash} — keeping in-memory genesis`, 'warn');
                 } else {
                     manager._genesis = genesis;
+                    // Generation stamp rides with the ladder it describes:
+                    // only adopted when the persisted genesis is. Callers that
+                    // pass no pricingSignature option leave any existing
+                    // in-memory stamp untouched (legacy/test paths).
+                    if ('pricingSignature' in options) {
+                        manager._pricingSignature = normalizePricingSignature(options.pricingSignature);
+                    }
                 }
                 // Legacy snapshot with no persisted ladder: the resolver built one
                 // from the live geometric rail and cross-checked it against the
@@ -2226,6 +2235,25 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
             manager._genesisInvariantViolations = 0;
             manager._genesisInvariantLoggedAt = 0;
         }
+        // Pricing-geometry generation stamp: the raw operator inputs this
+        // generation was built from, persisted lockstep with the snapshot
+        // (persistGridSnapshot debugInputs) so a later restart/reload can
+        // detect a mode/geometry switch instead of silently resuming the
+        // old rail (genesis_policy.ts, retrospective §9.17 Stage 0). Stamped
+        // only after the ladder generated successfully (past the containment
+        // retries above): a failed generation must not stamp the new config
+        // onto the retained old grid.
+        manager._pricingSignature = buildPricingSignature({
+            startPrice: configuredStartPriceMode,
+            priceMode: manager.config.priceMode,
+            gridPrice: gpRaw,
+            minPrice: configuredMinPrice,
+            maxPrice: configuredMaxPrice,
+            incrementPercent: manager.config.incrementPercent,
+            targetSpreadPercent: manager.config.targetSpreadPercent,
+            coreOrders: manager.config.coreOrders,
+            edgeOrders: manager.config.edgeOrders
+        }, { asymmetricBoundsWhitelisted: isGridRangeScalingWhitelisted });
 
         // A rebuilt grid is a NEW generation: the boundary below is re-derived
         // absolutely from the fresh price ladder, so owed fill crawls recorded

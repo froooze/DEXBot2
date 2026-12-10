@@ -135,6 +135,17 @@ function isBotAsymmetricBoundsWhitelisted(botKey: string): boolean {
 }
 
 /**
+ * Whether the whitelist document could be read at all. Distinguishes
+ * "file present and parsed, this bot simply has no/few flags" (readable)
+ * from "unreadable -> getWhitelistFlags collapsed to all-off defaults"
+ * (not readable). Pricing-signature gates treat unreadable as UNKNOWN and
+ * defer their decision instead of comparing against the defaulted flags.
+ */
+function isMarketAdapterWhitelistReadable(): boolean {
+    return loadMarketAdapterWhitelist() !== false;
+}
+
+/**
  * Reads the whitelist document from disk, normalizing its `whitelist` payload
  * into a plain botKey-keyed object (the legacy array form is upgraded to the
  * object form on the next write).
@@ -263,5 +274,5 @@ function removeWhitelistEntry(botKey: string): boolean {
     return true;
 }
 
-export { whitelistFile, resetMarketAdapterWhitelistCache, getWhitelistFlags, hasWhitelistEntry, isBotWhitelisted, isBotDynamicWeightWhitelisted, isBotAsymmetricBoundsWhitelisted, setWhitelistFlags, renameWhitelistEntry, removeWhitelistEntry, DEFAULT_WHITELIST_FLAGS, AMA_ONLY_WHITELIST_FLAGS }
+export { whitelistFile, resetMarketAdapterWhitelistCache, getWhitelistFlags, hasWhitelistEntry, isBotWhitelisted, isBotDynamicWeightWhitelisted, isBotAsymmetricBoundsWhitelisted, isMarketAdapterWhitelistReadable, setWhitelistFlags, renameWhitelistEntry, removeWhitelistEntry, DEFAULT_WHITELIST_FLAGS, AMA_ONLY_WHITELIST_FLAGS }
 

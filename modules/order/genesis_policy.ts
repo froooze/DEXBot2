@@ -324,3 +324,235 @@ export function recordMissingGenesisFault(manager: OrderManagerLike, fault: { re
     );
     return new MissingGenesisError(fault.reason, fault.detail, policy, fault.mismatchRatio ?? null);
 }
+
+// =============================================================================
+// Pricing-geometry signature (mode-transition detection)
+//
+// The persisted snapshot historically carried slots + genesis ladder but no
+// record of the OPERATOR pricing inputs the generation was built from.
+// Switching startPrice live<->numeric, gridPrice source/preset, bounds, or
+// the range-scaling whitelist across a restart was therefore invisible: the
+// startup resume matched order ids, maintenance RMS compared sizes of the
+// loaded grid against itself, and the old rail kept trading until an
+// unrelated trigger regenerated it (docs/ORDER_ENGINE_POST_1.0_RETROSPECTIVE
+// §9.17 Stages 0-2).
+//
+// The signature is deliberately OPERATOR-INPUT ONLY: canonical raw
+// startPrice/gridPrice/min/max/increment/spread/core/edge inputs plus the
+// generation-time range-scaling whitelist flag. Market-varying values (AMA
+// center, pool price, slope factor, offset, resolved bounds) are excluded by
+// design — including them would rebuild on every restart. One pure builder
+// serves generation stamping, the startup gate, and the recovery reload, so
+// the three callers cannot drift (retrospective R3.5).
+// =============================================================================
+
+export interface PricingSignature {
+    v: 1;
+    /** Canonical startPrice: `n:<value>` for a numeric pin, `live:<mode>` otherwise (grid predicate). */
+    start: string;
+    /** Canonical gridPrice: `n:<value>`, `s:<mode>`, or `__start__` when unset (falls back to startPrice). */
+    gridPrice: string;
+    /** Canonical raw minPrice input (`n:<value>` / `s:<text>` / `__unset__`). */
+    minPrice: string;
+    /** Canonical raw maxPrice input (`n:<value>` / `s:<text>` / `__unset__`). */
+    maxPrice: string;
+    incrementPercent: number | null;
+    targetSpreadPercent: number | null;
+    /** Canonical JSON of the raw coreOrders input, or `__unset__`. */
+    coreOrders: string;
+    /** Canonical JSON of the raw edgeOrders input, or `__unset__`. */
+    edgeOrders: string;
+    /** Range-scaling whitelist flag at generation time. */
+    asymmetricBounds: boolean;
+}
+
+const PRICING_SIGNATURE_FIELDS = [
+    'start', 'gridPrice', 'minPrice', 'maxPrice',
+    'incrementPercent', 'targetSpreadPercent', 'coreOrders', 'edgeOrders', 'asymmetricBounds'
+] as const;
+
+function stableSignatureJson(value: unknown): string {
+    if (value === null || value === undefined) return '__unset__';
+    if (typeof value === 'number') return Number.isFinite(value) ? String(Object.is(value, -0) ? 0 : value) : 'null';
+    if (typeof value === 'string') return JSON.stringify(value.trim().toLowerCase());
+    if (Array.isArray(value)) return `[${value.map((entry) => stableSignatureJson(entry)).join(',')}]`;
+    if (typeof value === 'object') {
+        const keys = Object.keys(value as Record<string, unknown>).sort();
+        return `{${keys.map((key) => `${JSON.stringify(key)}:${stableSignatureJson((value as Record<string, unknown>)[key])}`).join(',')}}`;
+    }
+    return JSON.stringify(String(value));
+}
+
+function canonicalPriceInput(value: unknown): string {
+    if (typeof value === 'number' && !Number.isNaN(value)) {
+        return `n:${Object.is(value, -0) ? '0' : String(value)}`;
+    }
+    if (typeof value === 'string') {
+        const text = value.trim().toLowerCase();
+        return text.length > 0 ? `s:${text}` : '__unset__';
+    }
+    if (value === null || value === undefined) return '__unset__';
+    return stableSignatureJson(value);
+}
+
+function canonicalStartInput(config: Record<string, unknown> | null | undefined): string {
+    const raw = config?.startPrice;
+    // Same predicate initializeGrid uses: anything that is not a number
+    // (or is NaN) is live-derived; the derivation mode then governs.
+    if (typeof raw === 'number' && !Number.isNaN(raw)) {
+        return `n:${Object.is(raw, -0) ? '0' : String(raw)}`;
+    }
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+        return `live:${raw.trim().toLowerCase()}`;
+    }
+    const fallback = typeof config?.priceMode === 'string' && config.priceMode.trim().length > 0
+        ? config.priceMode.trim().toLowerCase()
+        : 'auto';
+    return `live:${fallback}`;
+}
+
+function canonicalGridPriceInput(config: Record<string, unknown> | null | undefined): string {
+    const raw = config?.gridPrice;
+    if (typeof raw === 'number' && !Number.isNaN(raw)) {
+        return `n:${Object.is(raw, -0) ? '0' : String(raw)}`;
+    }
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+        return `s:${raw.trim().toLowerCase()}`;
+    }
+    if (raw === null || raw === undefined) return '__start__';
+    return stableSignatureJson(raw);
+}
+
+function canonicalPercentInput(value: unknown): number | null {
+    if (value === null || value === undefined || value === '') return null;
+    const num = Number(value);
+    return Number.isFinite(num) ? (Object.is(num, -0) ? 0 : num) : null;
+}
+
+/**
+ * Build the pricing-geometry signature for one config view. `config` must be
+ * the RAW operator view (see resolveLivePricingConfigView): after a grid
+ * generation, manager.config.startPrice/minPrice/maxPrice hold resolved
+ * numerics and would signature-match neither the stamp nor a fresh start.
+ * @param {unknown} config - Raw bot/manager config (or a generation-time view).
+ * @param {{ asymmetricBoundsWhitelisted?: unknown }} [options] - Whitelist flag read by the (node-side) caller.
+ */
+export function buildPricingSignature(
+    config: Record<string, unknown> | null | undefined,
+    options: { asymmetricBoundsWhitelisted?: unknown } = {}
+): PricingSignature {
+    const cfg = config ?? {};
+    return {
+        v: 1,
+        start: canonicalStartInput(cfg),
+        gridPrice: canonicalGridPriceInput(cfg),
+        minPrice: canonicalPriceInput(cfg.minPrice),
+        maxPrice: canonicalPriceInput(cfg.maxPrice),
+        incrementPercent: canonicalPercentInput(cfg.incrementPercent),
+        targetSpreadPercent: canonicalPercentInput(cfg.targetSpreadPercent),
+        coreOrders: stableSignatureJson(cfg.coreOrders),
+        edgeOrders: stableSignatureJson(cfg.edgeOrders),
+        asymmetricBounds: options.asymmetricBoundsWhitelisted === true
+    };
+}
+
+/**
+ * Validate/normalize a persisted signature row. Returns null for anything
+ * malformed or from an unknown version — callers treat null as UNKNOWN
+ * (legacy snapshot: resume + warn), never as a mismatch.
+ */
+export function normalizePricingSignature(raw: unknown): PricingSignature | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const rec = raw as Record<string, unknown>;
+    if (rec.v !== 1) return null;
+    for (const field of ['start', 'gridPrice', 'minPrice', 'maxPrice', 'coreOrders', 'edgeOrders'] as const) {
+        if (typeof rec[field] !== 'string') return null;
+    }
+    for (const field of ['incrementPercent', 'targetSpreadPercent'] as const) {
+        if (rec[field] !== null && rec[field] !== undefined && !Number.isFinite(Number(rec[field]))) return null;
+    }
+    if (typeof rec.asymmetricBounds !== 'boolean') return null;
+    return {
+        v: 1,
+        start: rec.start as string,
+        gridPrice: rec.gridPrice as string,
+        minPrice: rec.minPrice as string,
+        maxPrice: rec.maxPrice as string,
+        incrementPercent: rec.incrementPercent === null || rec.incrementPercent === undefined ? null : Number(rec.incrementPercent),
+        targetSpreadPercent: rec.targetSpreadPercent === null || rec.targetSpreadPercent === undefined ? null : Number(rec.targetSpreadPercent),
+        coreOrders: rec.coreOrders as string,
+        edgeOrders: rec.edgeOrders as string,
+        asymmetricBounds: rec.asymmetricBounds as boolean
+    };
+}
+
+/** Field names whose canonical values differ between two signatures (for logs). */
+export function diffPricingSignatures(a: PricingSignature, b: PricingSignature): string[] {
+    return PRICING_SIGNATURE_FIELDS.filter((field) => a[field] !== b[field]);
+}
+
+/**
+ * The live RAW pricing view of a manager config. initializeGrid overwrites
+ * config.startPrice/minPrice/maxPrice with resolved numerics, so on a running
+ * manager those fields no longer describe the operator configuration; the
+ * recorded pricing context recovers the raw inputs (same recovery rule as
+ * the initializeGrid entry, grid.ts). A config reload that redefines the
+ * pricing keys clears the context, and the freshly merged raw entry then
+ * stands as-is. Used by the startup gate (fresh seeded config, no context)
+ * and the recovery reload (running manager, context present).
+ */
+export function resolveLivePricingConfigView(
+    manager: { config?: Record<string, unknown> | null; _lastGridPricingContext?: Record<string, unknown> | null } | null | undefined
+): Record<string, unknown> {
+    const config = (manager?.config ?? {}) as Record<string, unknown>;
+    const pricing = manager?._lastGridPricingContext;
+    if (pricing
+        && 'startPriceRaw' in pricing
+        && typeof config.startPrice === 'number'
+        && Number(config.startPrice) === Number(pricing.startPriceResolved)) {
+        return {
+            ...config,
+            startPrice: pricing.startPriceRaw,
+            minPrice: pricing.configuredMinPrice,
+            maxPrice: pricing.configuredMaxPrice
+        };
+    }
+    return config;
+}
+
+/**
+ * Build the LIVE pricing signature for a manager, or null when the
+ * range-scaling whitelist flag is UNKNOWN (unreadable whitelist document —
+ * getWhitelistFlags collapses that to all-off defaults, which must not be
+ * compared as if they were a real `false`). Callers pass `null` for the flag
+ * exactly when the whitelist could not be read; every other caller passes
+ * the boolean from getWhitelistFlags.
+ * @param {unknown} manager - Order manager (config + pricing context).
+ * @param {boolean|null} asymmetricBoundsWhitelisted - Whitelist flag, or null when unreadable.
+ */
+export function buildLivePricingSignature(
+    manager: { config?: Record<string, unknown> | null; _lastGridPricingContext?: Record<string, unknown> | null } | null | undefined,
+    asymmetricBoundsWhitelisted: boolean | null
+): PricingSignature | null {
+    if (asymmetricBoundsWhitelisted === null) return null;
+    return buildPricingSignature(resolveLivePricingConfigView(manager), { asymmetricBoundsWhitelisted });
+}
+
+/**
+ * The single mismatch verdict shared by the startup gate and the recovery
+ * reload. UNKNOWN (either side missing/malformed/unreadable) defers — the
+ * caller resumes/loads the snapshot and warns; only two KNOWN signatures
+ * that differ produce a mismatch (retrospective §9.1: uncertainty is
+ * deferral, not destruction; §9.17 Stage 1/2).
+ * @returns {{ verdict: 'match' | 'mismatch' | 'unknown', fields: string[] }}
+ */
+export function evaluatePricingSignature(
+    persisted: PricingSignature | null | undefined,
+    live: PricingSignature | null | undefined
+): { verdict: 'match' | 'mismatch' | 'unknown'; fields: string[] } {
+    if (!persisted || !live) return { verdict: 'unknown', fields: [] };
+    const fields = diffPricingSignatures(persisted, live);
+    return fields.length > 0
+        ? { verdict: 'mismatch', fields }
+        : { verdict: 'match', fields: [] };
+}

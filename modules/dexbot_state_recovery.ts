@@ -10,7 +10,8 @@ import * as grid from './order/grid.js';
 import { convertToSpreadPlaceholder, parseChainOrder, isNonBlockingUnmatchedOrder, detectGapEvacuationCandidates, updateGapEvacuationStreaks } from './order/utils/order.js';
 import { restoreGapEvacStreaks, applyPersistedPendingCrawls, restorePersistedCounterDebts, resetLastFillPivot, hasUnsettledFills, extractGoneOrderIds, extractUpdateTargetOrderIds, readBotInFlightFlags } from './order/utils/system.js';
 import { blockchainToFloat, calculateGapSlots, resolveGapSlots, validatePersistedBoundary, isTransientInBandRejection } from './order/utils/math.js';
-import { ON_MISSING_GENESIS, isMissingGenesisError } from './order/genesis_policy.js';
+import { ON_MISSING_GENESIS, buildLivePricingSignature, evaluatePricingSignature, isMissingGenesisError } from './order/genesis_policy.js';
+import { getWhitelistFlags, isMarketAdapterWhitelistReadable } from './market_adapter_whitelist.js';
 import type { ManagedOrder, ChainOrder } from './types.js';
 import type { GridGenesis } from './order/utils/math.js';
 import { hasExecutableActions } from './order/utils/validate.js';
@@ -400,8 +401,36 @@ async function recoverFromPersistedGrid(bot: BotLike) {
             }
         }
 
+        // PRICING-GEOMETRY GATE (retrospective §9.17 Stage 2): a snapshot
+        // generated under different operator pricing inputs (mode switch,
+        // gridPrice source/preset, bounds, range whitelist) must not reload
+        // "successfully" — refuse it like the boundary gate above so the
+        // structural resync falls through to a full regeneration from live
+        // config. Unknown on either side (legacy snapshot, unreadable
+        // whitelist) defers to the normal load: uncertainty is not mismatch.
+        const persistedPricingSignature = typeof bot.accountOrders.loadPricingSignature === 'function'
+            ? bot.accountOrders.loadPricingSignature(true)
+            : null;
+        {
+            const pricingBotKey = String(bot.manager.config?.botKey ?? bot.config?.botKey ?? '');
+            const livePricingSignature = buildLivePricingSignature(
+                bot.manager,
+                isMarketAdapterWhitelistReadable() ? getWhitelistFlags(pricingBotKey).asymmetricBounds === true : null
+            );
+            const pricingVerdict = evaluatePricingSignature(persistedPricingSignature, livePricingSignature);
+            if (pricingVerdict.verdict === 'mismatch') {
+                bot.manager.logger.log(
+                    `[RECOVERY] Persisted snapshot pricing geometry does not match live config ` +
+                    `(fields: ${pricingVerdict.fields.join(', ')}). ` +
+                    `Rejecting snapshot so structural resync rebuilds clean geometry.`,
+                    'warn'
+                );
+                return { success: false, reason: `pricing geometry mismatch (${pricingVerdict.fields.join(', ')})` };
+            }
+        }
+
         const persistedGenesis = (bot.accountOrders.loadGenesis?.(true) ?? null) as GridGenesis | null;
-        await grid.loadGrid(bot.manager, persistedGrid as ManagedOrder[], boundaryIdx, persistedGenesis, { tolerateTransientStranding });
+        await grid.loadGrid(bot.manager, persistedGrid as ManagedOrder[], boundaryIdx, persistedGenesis, { tolerateTransientStranding, pricingSignature: persistedPricingSignature });
         // Restart resilience: same pruning rules as the startup path — streaks
         // only survive for slots that still exist in the reloaded grid.
         const restoredStreaks = restoreGapEvacStreaks(bot.manager, bot.accountOrders.loadGapEvacStreaks?.(true) ?? null);
@@ -1057,6 +1086,13 @@ async function rejectCorruptedGridSnapshot(bot: BotLike, context: string) {
         } else {
             resetLastFillPivot(bot.manager, 'grid snapshot rejected');
         }
+    } catch {}
+    // Pricing stamp belonged to the rejected generation too (clearGrid wiped
+    // the persisted copy): drop the in-memory stamp so a flush before the
+    // rebuild cannot resurrect it; initializeGrid re-stamps the new
+    // generation from its raw inputs.
+    try {
+        (bot.manager as unknown as { _pricingSignature?: unknown })._pricingSignature = null;
     } catch {}
     return true;
 }

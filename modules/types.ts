@@ -8,6 +8,7 @@
  */
 
 import type { RecoveryBroadcastMutex } from './order/recovery_broadcast_mutex.js';
+import type { PricingSignature } from './order/genesis_policy.js';
 
 // ============================================================
 // STRING LITERAL ENUMS
@@ -1058,6 +1059,7 @@ export interface AccountOrdersLike {
   loadGrid(forceReload?: boolean): unknown[] | null;
   loadBoundaryIdx(forceReload?: boolean): number | null;
   loadGenesis(forceReload?: boolean): unknown;
+  loadPricingSignature?(forceReload?: boolean): PricingSignature | null;
   loadGapEvacStreaks(forceReload?: boolean): unknown;
   loadLastFillPivot?(forceReload?: boolean): unknown;
   loadLastMarketFill?(forceReload?: boolean): unknown;
@@ -1343,6 +1345,8 @@ export interface OrderManagerLike {
     rangeScalingFactor?: unknown;
     [key: string]: unknown;
   } | null;
+  /** Pricing-geometry generation stamp (see genesis_policy.buildPricingSignature). */
+  _pricingSignature?: PricingSignature | null;
   _boundaryShiftBudget?: unknown;
   _persistenceWarning?: unknown;
   _recoveryExhaustedAt?: number | null;

@@ -103,6 +103,7 @@ import { toFiniteNumber, isValidNumber, toKnownNumber } from '../format.js';
 import * as MathUtils from './math.js';
 import * as OrderUtils from './order.js';
 import { resolveTradedSide } from '../fill_ledger.js';
+import { normalizePricingSignature } from '../genesis_policy.js';
 import { parseSlotIndex } from './slot.js';
 import { restoreCounterDebtFromSnapshot } from './counter_debt.js';
 import Logger from '../../order/logger.js';
@@ -1179,6 +1180,11 @@ export async function persistGridSnapshot(manager: OrderManagerLike, accountOrde
         // never confirmed must survive a restart, or the opposite-rail hole
         // is refilled same-side. Empty array is an explicit clear.
         const counterDebts = snapshotCounterDebts(manager);
+        // Pricing-geometry generation stamp: persisted in the same free-form
+        // debugInputs blob (no new row/ledger — retrospective §9.17 Stage 0),
+        // rewritten lockstep with every snapshot from the manager's current
+        // stamp. Absent stamp (legacy stub / never generated) omits the key.
+        const pricingSignature = normalizePricingSignature(manager._pricingSignature);
         await accountOrders.storeMasterGrid(
             orders,
             btsFeesOwed,
@@ -1189,7 +1195,8 @@ export async function persistGridSnapshot(manager: OrderManagerLike, accountOrde
                 config: debugConfig,
                 accountTotals,
                 btsBalance,
-                ...(chainSizeAppliedFills !== undefined ? { chainSizeAppliedFills } : {})
+                ...(chainSizeAppliedFills !== undefined ? { chainSizeAppliedFills } : {}),
+                ...(pricingSignature !== null ? { pricingSignature } : {})
             },
             fillKeys,
             genesis,

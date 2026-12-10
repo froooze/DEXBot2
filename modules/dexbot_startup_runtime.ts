@@ -20,9 +20,13 @@ import { processSweepOrphanFill, handleErroredTrackedFill, processableDrainedFil
 import { restoreLastMarketFill } from './order/utils/system.js';
 import {
     ON_MISSING_GENESIS,
+    buildLivePricingSignature,
+    evaluatePricingSignature,
     recordMissingGenesisFault,
     resolvePersistedGenesis
 } from './order/genesis_policy.js';
+import type { PricingSignature } from './order/genesis_policy.js';
+import { getWhitelistFlags, isMarketAdapterWhitelistReadable } from './market_adapter_whitelist.js';
 const { OrderManager, grid: Grid } = orderModule;
 const initializeFeeCache = lazyShim('./order/utils/system', 'initializeFeeCache');
 const parseJsonWithComments = lazyShim('./order/utils/system', 'parseJsonWithComments');
@@ -159,6 +163,9 @@ async function initializeStartupState(bot: BotLike) {
     const persistedBtsBalance = bot.accountOrders.loadBtsBalance();
     const persistedRecentFillKeys = bot.accountOrders.loadRecentFillKeys();
     const persistedGenesis = bot.accountOrders.loadGenesis?.() ?? null;
+    const persistedPricingSignature = typeof bot.accountOrders.loadPricingSignature === 'function'
+        ? bot.accountOrders.loadPricingSignature()
+        : null;
     const persistedGapEvacStreaks = bot.accountOrders.loadGapEvacStreaks?.() ?? null;
 
     return {
@@ -168,6 +175,7 @@ async function initializeStartupState(bot: BotLike) {
         persistedBtsBalance,
         persistedRecentFillKeys,
         persistedGenesis,
+        persistedPricingSignature,
         persistedGapEvacStreaks,
     };
 }
@@ -216,6 +224,62 @@ function evaluateStartupGenesisGate(bot: BotLike, persistedGrid: unknown, persis
     return { needsRebuild: true };
 }
 
+function pricingSignatureSummary(sig: PricingSignature): string {
+    return `start=${sig.start} gridPrice=${sig.gridPrice} min=${sig.minPrice} max=${sig.maxPrice} ` +
+        `inc=${sig.incrementPercent} spread=${sig.targetSpreadPercent} asym=${sig.asymmetricBounds}`;
+}
+
+/**
+ * Pricing-geometry gate (retrospective §9.17 Stage 1): a persisted snapshot
+ * built under different OPERATOR pricing inputs (startPrice live<->numeric,
+ * gridPrice source/preset, bounds, increment/spread, core/edge, or the
+ * range-scaling whitelist) must not be resumed just because its order ids
+ * still match the chain — that was the restart blindness where a mode switch
+ * never transitioned the traded rail. Both signatures known + different ->
+ * regenerate from live config (update-first reconcile adopts live orders).
+ * Either side unknown (legacy snapshot, malformed stamp, unreadable
+ * whitelist) -> resume unchanged: uncertainty defers, never rebuilds (§9.1).
+ * The mismatch/match/unknown outcome is always logged (Stage 0 shadow
+ * evidence remains in the log when enforcing).
+ */
+function evaluatePricingSignatureGate(bot: BotLike, persistedPricingSignature: PricingSignature | null): { needsRebuild: boolean } {
+    try {
+        const manager = bot.manager;
+        const botKey = String(manager?.config?.botKey ?? bot.config?.botKey ?? '');
+        const whitelistReadable = isMarketAdapterWhitelistReadable();
+        const live = buildLivePricingSignature(
+            manager,
+            whitelistReadable ? getWhitelistFlags(botKey).asymmetricBounds === true : null
+        );
+        const verdict = evaluatePricingSignature(persistedPricingSignature, live);
+        if (verdict.verdict === 'mismatch' && persistedPricingSignature && live) {
+            bot._log(
+                `[PRICING-SIG] Pricing geometry changed since snapshot (fields: ${verdict.fields.join(', ')}): ` +
+                `persisted=[${pricingSignatureSummary(persistedPricingSignature)}] ` +
+                `live=[${pricingSignatureSummary(live)}] — regenerating grid from live config ` +
+                `(update-first reconcile keeps live orders managed)`,
+                'warn'
+            );
+            return { needsRebuild: true };
+        }
+        if (verdict.verdict === 'match') {
+            bot._log('[PRICING-SIG] Pricing geometry unchanged since snapshot — resuming persisted grid', 'info');
+            return { needsRebuild: false };
+        }
+        bot._log(
+            '[PRICING-SIG] No comparable pricing signature (legacy snapshot or unreadable whitelist) — ' +
+            'resuming persisted grid; a generation stamp is written on the next grid generation',
+            'info'
+        );
+        return { needsRebuild: false };
+    } catch (err) {
+        // Detection must never break startup: an unreadable signature defers
+        // to the normal resume decision exactly like the unknown case.
+        bot._log(`[PRICING-SIG] Signature check failed (${getErrorMessage(err)}) — resuming persisted grid`, 'warn');
+        return { needsRebuild: false };
+    }
+}
+
 /**
  * Wire up the post-bootstrap subsystem intervals and run the startup dust
  * health check. Shared by every startup path so the subsystem list stays in
@@ -250,6 +314,7 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
         persistedBtsBalance,
         persistedRecentFillKeys,
         persistedGenesis,
+        persistedPricingSignature,
         persistedGapEvacStreaks,
     } = startupState;
 
@@ -650,7 +715,10 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
             // take the configured action BEFORE deciding resume-vs-regenerate, so
             // a genesis-less snapshot is rebuilt instead of half-loaded.
             const genesisGate = evaluateStartupGenesisGate(bot, persistedGrid, persistedGenesis);
-            if (genesisGate.needsRebuild) {
+            const pricingGate = genesisGate.needsRebuild
+                ? { needsRebuild: false }
+                : evaluatePricingSignatureGate(bot, persistedPricingSignature);
+            if (genesisGate.needsRebuild || pricingGate.needsRebuild) {
                 shouldRegenerate = true;
             } else {
                 await bot.manager._initializeAssets();
@@ -664,6 +732,7 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
                     },
                     boundaryIdx: persistedBoundaryIdx,
                     genesis: persistedGenesis,
+                    pricingSignature: persistedPricingSignature,
                     attemptResumeFn: reconcileMod.attemptResumePersistedGridByPriceMatch,
                 });
                 shouldRegenerate = decision.shouldRegenerate;
@@ -772,7 +841,7 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
                         persistedGrid,
                         persistedBoundaryIdx,
                         persistedGenesis,
-                        { tolerateTransientStranding: true }
+                        { tolerateTransientStranding: true, pricingSignature: persistedPricingSignature }
                     );
                     // Phase 3 restart resilience: restore persisted gap-evacuation
                     // streaks (pruned to surviving slots) so an order stranded
