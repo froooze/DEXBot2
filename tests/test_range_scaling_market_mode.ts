@@ -134,7 +134,13 @@ async function run() {
 
         // Containment retry (incident geometry): bounds still rebase around
         // the live pool — the only generation containing the market — but
-        // with no tilt and no offset on top of the rebase.
+        // with no slope tilt and no offset on top of the rebase. Instead the
+        // bot's total 2x/2x log width is re-split 1:2 around the pool: the
+        // near (upper/sell, trend) side SHORTENED to 1/3 of the width, the
+        // far (lower/buy, toward the lagging AMA) side lengthened to 2/3.
+        // This split REPLACES the range-scaling tilt on the retry (the tilt
+        // shifts the band toward the trend — the opposite direction), so
+        // ctx.rangeScalingFactor stays null here.
         {
             const botKey = `${runId}-retry`;
             files.push(writeSnapshot(botKey, INCIDENT_AMA));
@@ -144,8 +150,10 @@ async function run() {
             const ctx = (manager as any)._lastGridPricingContext;
             assert.strictEqual(ctx.rangeScalingFactor, null, 'retry: no tilt factor in live-price mode');
             assert.strictEqual(ctx.gridPriceOffsetPct, 0, 'retry: no start offset in live-price mode');
-            assert(close(manager.config.minPrice, INCIDENT_POOL / 2), 'retry: min bound plain pool-relative');
-            assert(close(manager.config.maxPrice, INCIDENT_POOL * 2), 'retry: max bound plain pool-relative');
+            assert(close(manager.config.minPrice, INCIDENT_POOL * Math.pow(4, -2 / 3)), 'retry: min bound is the 2/3 far side toward the lagging AMA');
+            assert(close(manager.config.maxPrice, INCIDENT_POOL * Math.pow(4, 1 / 3)), 'retry: max bound is the shortened 1/3 near side');
+            assert(Math.abs(Number(ctx.liveRecenterNearSideShare) - 1 / 3) < 1e-9, 'retry: near-side share recorded');
+            assert.strictEqual(ctx.liveRecenterDirection, 'up', 'retry: up-move direction recorded');
             assert(close((manager as any)._genesis.startPrice, INCIDENT_POOL), 'retry: ladder centered exactly on the live pool');
         }
     } finally {

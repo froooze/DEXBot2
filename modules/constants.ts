@@ -768,6 +768,27 @@ let GRID_LIMITS = {
     // not match. Treated as a missing genesis instead -- refused, never adopted.
     MISSING_GENESIS_MISMATCH_RATIO: 0.5,
 
+    // LIVE_RECENTER_NEAR_SIDE_SHARE: fixed share (fraction) of the bot's own
+    // total relative range assigned to the NEAR side when an AMA-relative
+    // generation is retried around the live market (the
+    // `_recenteredOnLiveMarket` retry in initializeGrid). The share is fixed
+    // here and applied to the bot's configured range: total log width
+    // W = ln(minMult) + ln(maxMult) from its `Nx` bounds, split in log space
+    // around the live price — NEAR_SIDE_SHARE (default 1/3) toward the trend
+    // direction the market moved, the remainder (2/3) on the far side back
+    // toward the lagging AMA center. So a market above the AMA gets a 1:2
+    // (sell:buy) window instead of the 1:1 symmetric rebase: the bounds move
+    // less than the full AMA→market jump and the grid keeps more room on the
+    // side price would travel back to. This is the opposite tilt to AMA
+    // range scaling (which shifts the band toward the trend); on the retry
+    // it replaces any slope tilt rather than stacking on it. Both-relative
+    // bounds only (a numeric hard bound is never moved); a side is widened
+    // past its share only when the orders that actually need slots (open
+    // orders capped by the configured window) would not fit. 0.5 restores
+    // the symmetric 1:1 rebase; values outside (0, 1)
+    // fall back to 1/3. Read via `config.gridLimits` when present, else here.
+    LIVE_RECENTER_NEAR_SIDE_SHARE: 1 / 3,
+
     // MIN_SPREAD_FACTOR: Ensures spread is at least (incrementPercent × MIN_SPREAD_FACTOR) slots wide.
     // Rationale: Spread must be sufficiently wide to:
     //   1. Avoid order collision (orders too close get rejected by blockchain)

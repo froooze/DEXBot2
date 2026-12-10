@@ -77,6 +77,78 @@ async function run() {
     const runId = `recenter-live-market-${process.pid}`;
     const files: string[] = [];
     try {
+        // Pure split math (resolveLiveRecenterBounds): the bot's total log
+        // width is preserved and re-split 1:2 in log space around the MARKET
+        // price — the SHORT side must be the near/trend side (the bound the
+        // market breached toward), the LONG side back toward the lagging AMA.
+        {
+            const up = Grid.resolveLiveRecenterBounds({
+                marketPrice: LIVE_POOL_PRICE, amaCenterPrice: STALE_AMA_CENTER,
+                minMultiplier: 1.5, maxMultiplier: 1.5, nearSideShare: 1 / 3,
+                incrementPercent: 0.3, requiredBuyLevels: 22, requiredSellLevels: 22,
+            });
+            assert(up && up.direction === 'up', 'split helper: up direction');
+            assert(Math.abs(up.upLogWidth / up.totalLogWidth - 1 / 3) < 1e-12, 'split helper: up-move SHORTENS the upper (sell/near) side to 1/3');
+            assert(Math.abs(up.downLogWidth / up.totalLogWidth - 2 / 3) < 1e-12, 'split helper: up-move lengthens the lower (buy/toward-AMA) side to 2/3');
+            assert(!up.widenedUp && !up.widenedDown, 'split helper: no slot-fit widening at incident geometry');
+
+            const down = Grid.resolveLiveRecenterBounds({
+                marketPrice: 500, amaCenterPrice: STALE_AMA_CENTER,
+                minMultiplier: 1.5, maxMultiplier: 1.5, nearSideShare: 1 / 3,
+                incrementPercent: 0.3, requiredBuyLevels: 22, requiredSellLevels: 22,
+            });
+            assert(down && down.direction === 'down', 'split helper: down direction');
+            assert(Math.abs(down.downLogWidth / down.totalLogWidth - 1 / 3) < 1e-12, 'split helper: down-move SHORTENS the lower (buy/near) side to 1/3');
+            assert(Math.abs(down.upLogWidth / down.totalLogWidth - 2 / 3) < 1e-12, 'split helper: down-move lengthens the upper (sell/toward-AMA) side to 2/3');
+
+            // Asymmetric operator multipliers: total width still preserved,
+            // direction still decides which side is short.
+            const asym = Grid.resolveLiveRecenterBounds({
+                marketPrice: LIVE_POOL_PRICE, amaCenterPrice: STALE_AMA_CENTER,
+                minMultiplier: 3, maxMultiplier: 1.2, nearSideShare: 1 / 3,
+                incrementPercent: 0.3, requiredBuyLevels: 22, requiredSellLevels: 22,
+            });
+            assert(asym && Math.abs(asym.totalLogWidth - (Math.log(3) + Math.log(1.2))) < 1e-12, 'split helper: asymmetric bot range width preserved');
+            assert(asym && asym.upLogWidth < asym.downLogWidth, 'split helper: asymmetric bot range still shortens the trend side');
+
+            // Fixed share 0.5 restores the symmetric 1:1 rebase exactly.
+            const sym = Grid.resolveLiveRecenterBounds({
+                marketPrice: LIVE_POOL_PRICE, amaCenterPrice: STALE_AMA_CENTER,
+                minMultiplier: 1.5, maxMultiplier: 1.5, nearSideShare: 0.5,
+                incrementPercent: 0.3, requiredBuyLevels: 22, requiredSellLevels: 22,
+            });
+            assert(sym && Math.abs(sym.minPrice - LIVE_POOL_PRICE / 1.5) < 1e-6 && Math.abs(sym.maxPrice - LIVE_POOL_PRICE * 1.5) < 1e-6, 'split helper: share 0.5 is the old 1:1 symmetric rebase');
+
+            // Invalid share falls back to the constant's 1/3.
+            const def = Grid.resolveLiveRecenterBounds({
+                marketPrice: LIVE_POOL_PRICE, amaCenterPrice: STALE_AMA_CENTER,
+                minMultiplier: 1.5, maxMultiplier: 1.5, nearSideShare: 7,
+                incrementPercent: 0.3, requiredBuyLevels: 22, requiredSellLevels: 22,
+            });
+            assert(def && Math.abs(def.nearSideShare - 1 / 3) < 1e-12, 'split helper: invalid share falls back to 1/3');
+
+            // Slot-fit guard: a near side too narrow for the configured
+            // window is widened past its share (and flagged), never left
+            // short — containment beats the exact ratio.
+            const narrow = Grid.resolveLiveRecenterBounds({
+                marketPrice: LIVE_POOL_PRICE, amaCenterPrice: STALE_AMA_CENTER,
+                minMultiplier: 1.1, maxMultiplier: 1.1, nearSideShare: 1 / 3,
+                incrementPercent: 0.5, requiredBuyLevels: 22, requiredSellLevels: 100,
+            });
+            assert(narrow && narrow.widenedUp && !narrow.widenedDown, 'split helper: slot-fit widens only the short near side');
+            assert(narrow && narrow.upLogWidth >= 100 * Math.log(1.005) - 1e-12, 'split helper: widened near side holds the required levels');
+
+            // No split without a definite lag direction or relative range.
+            assert.strictEqual(Grid.resolveLiveRecenterBounds({
+                marketPrice: STALE_AMA_CENTER, amaCenterPrice: STALE_AMA_CENTER,
+                minMultiplier: 1.5, maxMultiplier: 1.5, nearSideShare: 1 / 3,
+            }), null, 'split helper: market == AMA keeps the symmetric rebase');
+            assert.strictEqual(Grid.resolveLiveRecenterBounds({
+                marketPrice: LIVE_POOL_PRICE, amaCenterPrice: STALE_AMA_CENTER,
+                minMultiplier: 1, maxMultiplier: 1.5, nearSideShare: 1 / 3,
+            }), null, 'split helper: non-relative multiplier keeps the symmetric rebase');
+        }
+
         // Ordinary rebuilds with a live-derived pool OUTSIDE the stale
         // AMA-relative bounds also recenter: regeneration recomputes from
         // config + AMA snapshot (no persisted ladder to preserve), so the
@@ -160,8 +232,17 @@ async function run() {
             assert(gridMin <= market && market <= gridMax, `market ${market} inside [${gridMin},${gridMax}]`);
             assert(Math.abs(Number((manager as any)._genesis.startPrice) - market) < 1e-8, 'rebuild center is live pool');
             assert.strictEqual(manager.config.gridPrice, 'ama2', 'operator gridPrice restored');
-            assert(Math.abs(gridMin / market - 2 / 3) < 0.01, 'relative min re-based around live market');
-            assert(Math.abs(gridMax / market - 1.5) < 0.01, 'relative max re-based around live market');
+            // 1:2 live-recenter split of the bot's own 1.5x/1.5x range
+            // (total log width ln(2.25)): market above the lagging AMA gets
+            // the long side below (buy, toward the AMA) — min factor
+            // 2.25^(-2/3), max factor 2.25^(1/3) — instead of the 1:1 rebase
+            // (min 2/3, max 1.5). The ladder center stays the live pool.
+            assert(Math.abs(gridMin / market - Math.pow(2.25, -2 / 3)) < 0.01, 'relative min re-split 2/3 toward lagging AMA');
+            assert(Math.abs(gridMax / market - Math.pow(2.25, 1 / 3)) < 0.01, 'relative max re-split 1/3 near side');
+            const splitCtx = (manager as any)._lastGridPricingContext;
+            assert(Math.abs(Number(splitCtx.liveRecenterNearSideShare) - 1 / 3) < 1e-9, 'pricing context records the near-side share');
+            assert.strictEqual(splitCtx.liveRecenterDirection, 'up', 'pricing context records the up-move direction');
+            assert(Math.abs(Number(splitCtx.liveRecenterAmaCenterPrice) - STALE_AMA_CENTER) < 1e-6, 'pricing context records the lagging AMA center');
         }
 
         // Hard numeric bounds are never silently widened, even for reset.
@@ -190,6 +271,23 @@ async function run() {
             assert(levels[levels.length - 1] < market, 'numeric hard max blocks unsafe recenter');
         }
 
+        // Mixed bounds that DO recenter: the relative side rebases 1:1, the
+        // numeric side is never moved by the 1:2 split (both-relative only).
+        {
+            const key = `${runId}-mixed-recenter`;
+            files.push(writeAmaSnapshot(key));
+            const manager = await makeManager(key);
+            (manager.config as any).minPrice = 1000; // numeric hard floor
+            (manager.config as any).maxPrice = '1.5x'; // relative ceiling
+            await Grid.initializeGrid(manager, { recenterOnLiveMarket: true });
+            const levels = ((manager as any)._genesis.priceLevels as number[]).slice();
+            const market = Number(manager.config.startPrice);
+            assert(levels[0] <= market && market <= levels[levels.length - 1], 'mixed-bound market recentered inside numeric floor');
+            assert(levels[0] >= 1000 && levels[0] < 1000 * 1.01, 'numeric hard min untouched by the recenter split');
+            assert(Math.abs(levels[levels.length - 1] / market - 1.5) < 0.01, 'mixed relative max keeps the 1:1 rebase (no 1:2 split)');
+            assert.strictEqual((manager as any)._lastGridPricingContext.liveRecenterNearSideShare, null, 'mixed bounds record no split share');
+        }
+
         // Owed crawls must not shift a live-market recentered center.
         {
             const key = `${runId}-crawls`;
@@ -206,7 +304,12 @@ async function run() {
             const mid = levels[Math.floor(levels.length / 2)];
             const center = Number((manager as any)._genesis?.startPrice);
             assert(Math.abs(center - marketBefore) / marketBefore < 0.001, 'owed crawls do not shift live recentered center');
-            assert(Math.abs(mid - marketBefore) / marketBefore < 0.02, 'recentered grid remains around live market');
+            // The ladder MIDDLE is the window's geometric center, which the
+            // 1:2 split deliberately offsets from the market toward the
+            // lagging AMA by W/6 (W = ln(2.25) for the 1.5x/1.5x test range);
+            // the ladder CENTER (genesis startPrice, above) is the market.
+            const expectedGeoCenter = marketBefore * Math.exp(-Math.log(2.25) / 6);
+            assert(Math.abs(mid - expectedGeoCenter) / expectedGeoCenter < 0.02, 'recentered grid geocenter sits W/6 toward the lagging AMA');
         }
 
         // In-bounds but rail-edge: live pool just inside the stale AMA upper
@@ -348,6 +451,12 @@ async function run() {
                 const levels = ((manager as any)._genesis.priceLevels as number[]).slice();
                 const market = Number(manager.config.startPrice);
                 assert(levels[0] <= market && market <= levels[levels.length - 1], 'below-min market recentered on explicit reset');
+                // Down-move mirror: market below the lagging AMA gets the
+                // long side ABOVE (sell, toward the AMA): min factor
+                // 2.25^(-1/3), max factor 2.25^(2/3).
+                assert(Math.abs(levels[0] / market - Math.pow(2.25, -1 / 3)) < 0.01, 'below-min relative min re-split 1/3 near side');
+                assert(Math.abs(levels[levels.length - 1] / market - Math.pow(2.25, 2 / 3)) < 0.01, 'below-min relative max re-split 2/3 toward lagging AMA');
+                assert.strictEqual((manager as any)._lastGridPricingContext.liveRecenterDirection, 'down', 'below-min split direction is down');
             }
             {
                 const manager = await makeManager(key);

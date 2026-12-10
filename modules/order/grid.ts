@@ -1513,6 +1513,116 @@ function resolveMinScaleSlots(primary: unknown, secondary: unknown): number {
 }
 
 /**
+ * Live-market recenter window: re-split the bot's own relative range around
+ * the live price when the AMA-based generation is retried on the market
+ * (see GRID_LIMITS.LIVE_RECENTER_NEAR_SIDE_SHARE).
+ *
+ * The total log width W = ln(minMult) + ln(maxMult) of the configured `Nx`
+ * bounds is preserved; a fixed near-side share (default 1/3, i.e. a 1:2
+ * near:far split) goes toward the direction the market moved away from the
+ * lagging AMA, and the remainder goes to the far side back toward that AMA
+ * center. Market above AMA (up-move, AMA lagging below) therefore gets the
+ * long side BELOW the market (buy side, toward the AMA); market below AMA
+ * mirrors it above. The geometric center of the resulting window sits
+ * between the AMA and the market instead of jumping 1:1 onto the market.
+ *
+ * This tilt is deliberately the opposite direction of AMA range scaling
+ * (`applyAsymmetricBounds`, which shifts the whole band toward the trend):
+ * range scaling compensates an AMA↔market mismatch by moving the band to
+ * the market and tightening the AMA side, while the recenter split keeps
+ * extra room on the AMA side for a move back toward it. Callers must apply
+ * this INSTEAD of any slope tilt on the retry, never on top of it.
+ *
+ * A side is widened past its share only when the required levels (open
+ * orders capped by the core+edge window, plus the half spread band on that
+ * side — see the caller) would not fit at all — containment of the live
+ * price and of the orders that actually need slots beats the exact ratio.
+ * Returns null when no split applies (both-relative
+ * multipliers > 1 and a definite AMA↔market direction are required);
+ * callers then keep the symmetric 1:1 rebase.
+ */
+export function resolveLiveRecenterBounds(params: {
+    marketPrice?: unknown;
+    amaCenterPrice?: unknown;
+    minMultiplier?: unknown;
+    maxMultiplier?: unknown;
+    nearSideShare?: unknown;
+    incrementPercent?: unknown;
+    requiredBuyLevels?: unknown;
+    requiredSellLevels?: unknown;
+}): {
+    minPrice: number;
+    maxPrice: number;
+    direction: 'up' | 'down';
+    nearSideShare: number;
+    farSideShare: number;
+    totalLogWidth: number;
+    downLogWidth: number;
+    upLogWidth: number;
+    widenedDown: boolean;
+    widenedUp: boolean;
+} | null {
+    const market = Number(params?.marketPrice);
+    const ama = Number(params?.amaCenterPrice);
+    const minMult = Number(params?.minMultiplier);
+    const maxMult = Number(params?.maxMultiplier);
+    if (!Number.isFinite(market) || market <= 0
+        || !Number.isFinite(ama) || ama <= 0
+        || !Number.isFinite(minMult) || minMult <= 1
+        || !Number.isFinite(maxMult) || maxMult <= 1) {
+        return null;
+    }
+    if (market === ama) return null;
+    const direction: 'up' | 'down' = market > ama ? 'up' : 'down';
+
+    const rawShare = Number(params?.nearSideShare);
+    const nearSideShare = Number.isFinite(rawShare) && rawShare > 0 && rawShare < 1
+        ? rawShare
+        : GRID_LIMITS.LIVE_RECENTER_NEAR_SIDE_SHARE;
+    const farSideShare = 1 - nearSideShare;
+
+    const totalLogWidth = Math.log(minMult) + Math.log(maxMult);
+    if (!(totalLogWidth > 0)) return null;
+
+    // Near side = trend direction (up-move: above market); far side = back
+    // toward the lagging AMA (up-move: below market).
+    let downLogWidth = direction === 'up' ? farSideShare * totalLogWidth : nearSideShare * totalLogWidth;
+    let upLogWidth = direction === 'up' ? nearSideShare * totalLogWidth : farSideShare * totalLogWidth;
+
+    // Slot-fit floors: derivePriceLevels expands geometrically from the
+    // market price, so a side holds about logWidth / stepLog levels. Widen
+    // (only) a side whose share cannot hold its required levels.
+    const inc = Number(params?.incrementPercent);
+    const requiredLevels = (v: unknown): number => {
+        const n = Number(v);
+        return Number.isFinite(n) && n > 0 ? Math.ceil(n) : 0;
+    };
+    let widenedDown = false;
+    let widenedUp = false;
+    if (Number.isFinite(inc) && inc > 0 && inc < 100) {
+        const upStepLog = Math.log(1 + inc / 100);
+        const downStepLog = -Math.log(1 - inc / 100);
+        const requiredDown = requiredLevels(params?.requiredBuyLevels) * downStepLog;
+        const requiredUp = requiredLevels(params?.requiredSellLevels) * upStepLog;
+        if (requiredDown > downLogWidth) { downLogWidth = requiredDown; widenedDown = true; }
+        if (requiredUp > upLogWidth) { upLogWidth = requiredUp; widenedUp = true; }
+    }
+
+    return {
+        minPrice: market * Math.exp(-downLogWidth),
+        maxPrice: market * Math.exp(upLogWidth),
+        direction,
+        nearSideShare,
+        farSideShare,
+        totalLogWidth,
+        downLogWidth,
+        upLogWidth,
+        widenedDown,
+        widenedUp,
+    };
+}
+
+/**
  * Anchor a rebuilt or reloaded boundary to the last real fill.
  *
  * A fresh grid generation derives its band from the current market center, but
@@ -1647,7 +1757,7 @@ export function applyRebuildFillAnchor(
      * @return {Promise<void>}
      * @throws {Error} If initialization fails or account totals are missing.
      */
-export async function initializeGrid(manager: OrderManagerLike, options: { skipLastFillGuard?: boolean; recenterOnLiveMarket?: boolean; _recenteredOnLiveMarket?: boolean; _configuredStartPriceMode?: unknown } = {}): Promise<void> {
+export async function initializeGrid(manager: OrderManagerLike, options: { skipLastFillGuard?: boolean; recenterOnLiveMarket?: boolean; _recenteredOnLiveMarket?: boolean; _configuredStartPriceMode?: unknown; _recenterAmaCenterPrice?: unknown } = {}): Promise<void> {
         if (!manager) throw new Error('initializeGrid requires a manager instance');
         // A manual clean-slate reset (dexbot reset) deliberately drops both
         // last-fill guard references instead of re-arming/fill-anchoring the
@@ -1814,6 +1924,8 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         let resolvedMinP = minP;
         let resolvedMaxP = maxP;
         let rangeScalingFactor: number | null = null;
+        let liveRecenterSplit: ReturnType<typeof resolveLiveRecenterBounds> = null;
+        let liveRecenterAmaCenter: number | null = null;
         let appliedTrend: 'UP' | 'DOWN' | null = null;
         let minScaleSlots: number | null = null;
         if (gpSource === 'ama' && Number.isFinite(minP) && Number.isFinite(maxP)
@@ -1895,6 +2007,91 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
                 '[BOUND-ASYMMETRY] range scaling deactivated in live-price mode (pool/book start): plain bounds, no tilt/offset',
                 'info'
             );
+        }
+
+        // Live-market recenter split (retry pass only): instead of rebasing
+        // the bot's relative range 1:1 around the live price, re-split its
+        // total log width around the live price with the fixed near-side
+        // share (GRID_LIMITS.LIVE_RECENTER_NEAR_SIDE_SHARE, default 1/3) —
+        // the long side lies back toward the lagging AMA center carried
+        // through the retry. Applied AFTER the range-scaling tilt above and
+        // replacing it: the slope tilt shifts the band toward the trend
+        // (the opposite direction), so stacking the two would double-count
+        // the AMA↔market mismatch. Both-relative bounds only — a numeric
+        // hard bound is never moved by the split. `gp` stays the live price:
+        // only the window around it is asymmetric.
+        if (options._recenteredOnLiveMarket === true && gpSource === 'ama') {
+            const rawMinForSplit = manager.config.minPrice ?? DEFAULT_CONFIG.minPrice;
+            const rawMaxForSplit = manager.config.maxPrice ?? DEFAULT_CONFIG.maxPrice;
+            const effMinBound = (rawMinForSplit === null || rawMinForSplit === '') ? DEFAULT_CONFIG.minPrice : rawMinForSplit;
+            const effMaxBound = (rawMaxForSplit === null || rawMaxForSplit === '') ? DEFAULT_CONFIG.maxPrice : rawMaxForSplit;
+            const minMult = MathUtils.parseRelativeMultiplier(effMinBound);
+            const maxMult = MathUtils.parseRelativeMultiplier(effMaxBound);
+            const amaFromOptions = Number(options._recenterAmaCenterPrice);
+            const amaCenter = Number.isFinite(amaFromOptions) && amaFromOptions > 0
+                ? amaFromOptions
+                : Number(amaSnapshot?.gridCenterPrice ?? amaSnapshot?.amaCenterPrice ?? loadAmaCenterPrice(manager.config.botKey ?? ''));
+            if (minMult !== null && maxMult !== null && Number.isFinite(amaCenter) && amaCenter > 0) {
+                const gapSlotsForSplit = calculateGapSlots(
+                    Number(manager.config.incrementPercent),
+                    Number(manager.config.targetSpreadPercent),
+                    manager.config.gridLimits
+                );
+                const halfGapBuy = Math.floor(gapSlotsForSplit / 2);
+                // Slot-fit floors follow the same requirement rule as the
+                // short-sided generation check below: the configured
+                // core+edge window is a ceiling, not a demand — required
+                // levels are the OPEN orders capped by that window, with
+                // the full window only when no grid is loaded yet (open
+                // state unknown). Widening past the operator range to fit
+                // a merely configured window would contradict both.
+                const targetBuyCount = Math.max(0, manager.config.coreOrders?.buy ?? 1) + resolveEdgeCount(manager.config, 'buy');
+                const targetSellCount = Math.max(0, manager.config.coreOrders?.sell ?? 1) + resolveEdgeCount(manager.config, 'sell');
+                const { onChainBuys, onChainSells } = _getOnChainOrders(manager);
+                const openCountsKnown = manager.orders.size > 0;
+                const requiredBuyBase = openCountsKnown ? Math.min(onChainBuys.length, targetBuyCount) : targetBuyCount;
+                const requiredSellBase = openCountsKnown ? Math.min(onChainSells.length, targetSellCount) : targetSellCount;
+                const split = resolveLiveRecenterBounds({
+                    marketPrice: mp,
+                    amaCenterPrice: amaCenter,
+                    minMultiplier: minMult,
+                    maxMultiplier: maxMult,
+                    nearSideShare: manager.config.gridLimits?.LIVE_RECENTER_NEAR_SIDE_SHARE ?? GRID_LIMITS.LIVE_RECENTER_NEAR_SIDE_SHARE,
+                    incrementPercent: manager.config.incrementPercent,
+                    requiredBuyLevels: requiredBuyBase + halfGapBuy,
+                    requiredSellLevels: requiredSellBase + (gapSlotsForSplit - halfGapBuy),
+                });
+                if (split) {
+                    liveRecenterSplit = split;
+                    liveRecenterAmaCenter = amaCenter;
+                    resolvedMinP = split.minPrice;
+                    resolvedMaxP = split.maxPrice;
+                    // The split replaces the slope tilt: its recorded factor,
+                    // trend and narrowing guard describe geometry that no
+                    // longer surrounds the market price.
+                    rangeScalingFactor = null;
+                    appliedTrend = null;
+                    minScaleSlots = null;
+                    // The start offset would shift the ladder center off
+                    // the live pool (and eat into the shortened near side)
+                    // on top of the split — the split already accounts for
+                    // the AMA↔market mismatch, so drop it here exactly as
+                    // live-price mode drops it on every generation.
+                    gridPriceOffsetPct = 0;
+                    manager.logger?.log?.(
+                        `[LIVE-RECENTER] market ${mp.toFixed(8)} vs lagging AMA ${amaCenter.toFixed(8)} (${split.direction}): `
+                        + `range re-split near:far=${split.nearSideShare.toFixed(3)}:${split.farSideShare.toFixed(3)} `
+                        + `of bot log-width ${split.totalLogWidth.toFixed(4)} -> bounds [${split.minPrice.toFixed(8)}, ${split.maxPrice.toFixed(8)}]`
+                        + `${split.widenedDown || split.widenedUp ? ` (slot-fit widened down=${split.widenedDown} up=${split.widenedUp})` : ''}`,
+                        'info'
+                    );
+                }
+            } else if (minMult !== null || maxMult !== null) {
+                manager.logger?.log?.(
+                    '[LIVE-RECENTER] 1:2 range split skipped (needs both bounds relative and a valid lagging AMA center; otherwise the 1:1 rebase stands and numeric hard bounds are never moved)',
+                    'info'
+                );
+            }
         }
 
         // Guard against geometrically broken bounds (issue #15): the resolved
@@ -1997,6 +2194,10 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
                     recenterOnLiveMarket: false,
                     _recenteredOnLiveMarket: true,
                     _configuredStartPriceMode: configuredStartPriceMode,
+                    // Lagging AMA center (gp on this pass) for the retry's
+                    // 1:2 range split: the snapshot alone could move on
+                    // between passes, the carried value cannot.
+                    _recenterAmaCenterPrice: gp,
                 });
             } catch (e) {
                 // Restore operator-config values only when retry failed.
@@ -2156,7 +2357,14 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
             startPriceResolved: Number(manager.config.startPrice),
             configuredMinPrice,
             configuredMaxPrice,
-            rangeScalingFactor
+            rangeScalingFactor,
+            // Live-recenter split diagnostics (retry pass only): the fixed
+            // near/far shares of the bot's re-split range and the lagging AMA
+            // center the long side favors. Absent/null on ordinary builds.
+            liveRecenterAmaCenterPrice: liveRecenterAmaCenter,
+            liveRecenterDirection: liveRecenterSplit?.direction ?? null,
+            liveRecenterNearSideShare: liveRecenterSplit?.nearSideShare ?? null,
+            liveRecenterFarSideShare: liveRecenterSplit?.farSideShare ?? null
         };
 
         // Ensure percentage-based funds are resolved before sizing
