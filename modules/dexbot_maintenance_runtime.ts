@@ -406,6 +406,16 @@ function replaceBotConfigFromEntryPreservingRuntime(bot: BotLike, updatedBot: un
     bot.config = { ...u, botKey: oldKey, botIndex: oldIndex, ...runtimeProps } as BotLike['config'];
     if (bot.manager?.config) {
         bot.manager.config = { ...bot.manager.config, ...bot.config };
+        // A reloaded bots.json is authoritative for the pricing inputs it
+        // actually defines: drop the recovery hint a previous initializeGrid
+        // left on the manager, or a later call could restore the old raw
+        // mode/bounds over the freshly loaded config. An entry that OMITS
+        // those keys keeps the runtime-resolved numerics (the spread above
+        // retains them), so the hint stays valid and must not be cleared.
+        const pricingKeys = ['startPrice', 'minPrice', 'maxPrice'];
+        if (pricingKeys.some((key) => Object.prototype.hasOwnProperty.call(u, key))) {
+            bot.manager._lastGridPricingContext = null;
+        }
     }
     // bot.config is a new object now: re-point the credit runtime (its getter
     // reads this.config) so the resync path can't leave it on the stale copy.
@@ -4498,10 +4508,14 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                     // Pool recenter is permission, not a mandate: initializeGrid
                     // only retries when the AMA-relative generation is outside
                     // bounds or cannot produce a two-sided rail at core size.
-                    // 'boundary-at-rail-edge' qualifies because its preserved
-                    // geometry is provably one-sided; 'deferred-hold-stale'
-                    // deliberately does not — its remedy is the update-first
-                    // reconcile onto the existing rail (retrospective §2.6 #1).
+                    // 'boundary-at-rail-edge' passes it because its preserved
+                    // geometry is provably one-sided. 'deferred-hold-stale'
+                    // deliberately does not pass the flag: its remedy is the
+                    // update-first reconcile onto the existing rail
+                    // (retrospective §2.6 #1). If the AMA band cannot generate
+                    // any two-sided rail, the containment safety inside
+                    // initializeGrid still re-bases on the live pool for a
+                    // live-derived startPrice — there is no rail to preserve.
                     const recenterOnLiveMarket = reason === 'spread-stale-persistent'
                         || reason === 'boundary-at-rail-edge';
                     resetResult = await (bot.requestGridReset('rms_structural_grid_resync', {

@@ -2124,6 +2124,10 @@ async function _reconcileStartupSide({
     // create at the ghost price would mismatch immediately. Those holes are
     // owned by the gap-evacuation/adoption recovery paths instead.
     const desiredSlotIds = new Set<string>(desiredSlots.map((s) => s?.id).filter(Boolean));
+    // Slots actually covered by a planned update or replacement create. The
+    // surplus guard below reads this, not the pre-skip updateCount: a balance
+    // skip leaves its slot uncovered and must keep the conservative guard.
+    const plannedCoveredSlotIds = new Set<string>();
     const vacatedRefillPlanned = new Set<string>();
     const refillCandidates: ManagedOrder[] = [];
 
@@ -2238,6 +2242,7 @@ async function _reconcileStartupSide({
             gridOrderId: gridOrder.id,
             gridOrder: { ...gridOrder },
         });
+        plannedCoveredSlotIds.add(gridOrder.id);
 
         projectedSideBalance += (currentSize - gridSize);
     }
@@ -2258,6 +2263,7 @@ async function _reconcileStartupSide({
                     source: 'phase3CreationFailure',
                 },
             });
+            plannedCoveredSlotIds.add(targetGridOrder.id);
         }
     }
 
@@ -2395,7 +2401,7 @@ async function _reconcileStartupSide({
     // hourly reset). The shortfall case (fewer desired slots than target)
     // still keeps the conservative guard.
     const allDesiredSlotsCovered = desiredSlots.length >= targetCount
-        && updateCount >= desiredSlots.length;
+        && desiredSlots.every((slot) => slot?.id && plannedCoveredSlotIds.has(slot.id));
     let cancelCount = 0;
     if (matchedOnGrid > 0 || neededSlots === 0 || allDesiredSlotsCovered) {
         cancelCount = Math.max(0, chainCount - targetCount);

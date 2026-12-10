@@ -2042,7 +2042,9 @@ async function _correctAllPriceMismatchesLocked(manager: OrderManagerLike, accou
  *
  * Cancel-class and specially flagged entries (`cancelOnly` / `isSurplus` /
  * `gapEvacuation` / `typeMismatch`) are fund-safety decisions with their own
- * drain bookkeeping, not generation geometry, so they are always kept.
+ * drain bookkeeping, not generation geometry, so they are always kept. They
+ * may still block `isPipelineEmpty` until their own drain resolves them; this
+ * prune only removes the plain price-update share of the backlog.
  *
  * @param manager - OrderManager holding the correction queue
  * @returns Number of dropped entries

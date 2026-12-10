@@ -186,7 +186,7 @@ When a brand-new grid is generated, every slot is VIRTUAL — `matchedOnGrid = 0
 
 ```typescript
 const allDesiredSlotsCovered = desiredSlots.length >= targetCount
-    && updateCount >= desiredSlots.length;
+    && desiredSlots.every((slot) => slot?.id && plannedCoveredSlotIds.has(slot.id));
 if (matchedOnGrid > 0 || neededSlots === 0 || allDesiredSlotsCovered) {
     cancelCount = Math.max(0, chainCount - targetCount);
 }
@@ -194,7 +194,7 @@ if (matchedOnGrid > 0 || neededSlots === 0 || allDesiredSlotsCovered) {
 
 When `matchedOnGrid === 0` AND scaling up (`neededSlots > 0`), excess cancellation is skipped — the guard covers both the fresh-grid scenario and the scale-down case (`neededSlots === 0`). Stale duplicates are still caught by the SUSPECTED DUPLICATE detection in Phase 1 of `reconcileGridOrders`.
 
-The `allDesiredSlotsCovered` exception closes the leftover-orphan case: once every desired slot is covered by a planned update, any remaining chain order cannot fill a slot this pass and `chainCount > targetCount` is genuine surplus. Without it, one extra chain order was neither adopted nor cancelled and stayed unowned across resets. A desired-slot shortfall keeps the conservative guard.
+The `allDesiredSlotsCovered` exception closes the leftover-orphan case: once every desired slot is covered by a planned update or replacement create (a balance-skipped update is not covered), any remaining chain order cannot fill a slot this pass and `chainCount > targetCount` is genuine surplus. Without it, one extra chain order was neither adopted nor cancelled and stayed unowned across resets. A desired-slot shortfall keeps the conservative guard.
 
 ### Grid-Edge Lock
 
@@ -304,7 +304,7 @@ Commit `e64db685` replaced 6 single-value boolean state fields with refcounts/st
 | Test File | Coverage |
 |-----------|----------|
 | `tests/test_grid_reconcile.ts` | 8: grid detection, largest-order cancel, ordering |
-| `tests/test_grid_reconcile_regressions.ts` | 17 startup scenarios: fund/fund-lock behavior, verified-after-failure, slot/skip cases, `matchedOnGrid`, Phase-3 surplus, fresh-generation surplus, phantom deferral, duplicate ownership and settlement, persistent-duplicate escalation, changed-plan rejection, per-plan independence, and truncated/failed pre-cancel reads |
+| `tests/test_grid_reconcile_regressions.ts` | 18 startup scenarios: fund/fund-lock behavior, verified-after-failure, slot/skip cases, `matchedOnGrid`, Phase-3 surplus, fresh-generation surplus, fresh-generation balance-skip surplus retention, phantom deferral, duplicate ownership and settlement, persistent-duplicate escalation, changed-plan rejection, per-plan independence, and truncated/failed pre-cancel reads |
 | `tests/test_resync_duplicate_race.ts` | Phase 3 duplicate race |
 | `tests/test_resync_balance_fix.ts` | Fund reuse during Phase 3 |
 | `tests/test_resync_invariants.ts` | Fund invariant suppression during transient resync |

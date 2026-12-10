@@ -13,13 +13,13 @@ function snapshotFile(botKey: string): string {
     return path.join(PATHS.ORDERS_DIR, `${botKey}.dynamicgrid.json`);
 }
 
-function writeAmaSnapshot(botKey: string): string {
+function writeAmaSnapshot(botKey: string, center: number = STALE_AMA_CENTER): string {
     const file = snapshotFile(botKey);
     storage.ensureDir(PATHS.ORDERS_DIR);
     storage.writeJSON(file, {
-        gridCenterPrice: STALE_AMA_CENTER,
-        centerPrice: STALE_AMA_CENTER,
-        amaCenterPrice: STALE_AMA_CENTER,
+        gridCenterPrice: center,
+        centerPrice: center,
+        amaCenterPrice: center,
         gridPriceOffsetPct: 0,
     });
     return file;
@@ -91,6 +91,32 @@ async function run() {
                 const market = Number(manager.config.startPrice);
                 assert(levels[levels.length - 1] < market, 'fixed numeric startPrice keeps AMA fallback on ordinary rebuild');
             }
+        }
+
+        // A second initializeGrid on the same manager without a bots.json
+        // reload must still recognize the live-derived mode: the first call
+        // leaves config.startPrice/min/max at resolved numerics, and the
+        // pricing-context hint restores the raw operator values.
+        {
+            const key = `${runId}-no-reload`;
+            files.push(writeAmaSnapshot(key));
+            const manager = await makeManager(key);
+            (manager.config as any).startPrice = 'pool';
+            setDerivePriceTestHook(async () => LIVE_POOL_PRICE);
+            try {
+                await Grid.initializeGrid(manager);
+                const firstCenter = Number((manager as any)._lastGridPricingContext?.gridPrice);
+                assert(Math.abs(firstCenter - LIVE_POOL_PRICE) < 1e-6, 'first call recenters on live pool');
+                // Tighten the AMA band: it still contains the pool but leaves
+                // too few sell slots, so only a recovered live mode retries.
+                files.push(writeAmaSnapshot(key, (LIVE_POOL_PRICE / 1.5) * 1.01));
+                await Grid.initializeGrid(manager);
+            } finally {
+                setDerivePriceTestHook(null);
+            }
+            const context = (manager as any)._lastGridPricingContext;
+            assert(Math.abs(Number(context.gridPrice) - LIVE_POOL_PRICE) < 1e-6,
+                'second call without reload recovers the live-derived mode and recenters');
         }
 
         // Reproduce live pool above stale AMA-centered 1.5x range. An explicit

@@ -5,6 +5,7 @@ const {
     attemptResumePersistedGridByPriceMatch,
     collectUnmappedStartupOrderIds,
 } = require('../modules/order/grid_reconcile');
+const { _reconcileStartupSide } = require('../modules/order/grid_reconcile_internal');
 const { clearDuplicateOrphanDetection } = require('../modules/order/utils/order');
 const { ORDER_TYPES, ORDER_STATES } = require('../modules/constants');
 const AsyncLock = require('../modules/order/async_lock').default;
@@ -562,6 +563,82 @@ async function testFreshGenerationSurplusIsCancelled() {
     console.log('✅ Regression 5b passed: fresh-generation surplus cancelled once all slots are planned');
 }
 
+async function testFreshGenerationSurplusKeptWhenUpdateBalanceSkipped() {
+    // Companion to Regression 5b, at the _reconcileStartupSide (Phase 1)
+    // level so the Phase-3 surplus sweep cannot mask the result: same fresh
+    // generation (matchedOnGrid=0, 5 desired slots, 6 chain sells), but the
+    // free balance only funds the FIRST size-increasing update. The other
+    // four updates are balance-skipped, so those slots are NOT covered —
+    // coverage must follow slots actually planned (plannedCoveredSlotIds),
+    // not the pre-skip updateCount (which is 5 here). With the pre-skip
+    // guard the 6th chain sell was planned as excess and cancelled even
+    // though its would-be slot never got an update this pass.
+    const logs: string[] = [];
+    const orders = new Map();
+    for (let i = 0; i < 5; i++) {
+        const price = 1000 + i * 10;
+        orders.set(`slot-${i}`, { id: `slot-${i}`, price, type: ORDER_TYPES.SELL, state: ORDER_STATES.VIRTUAL, orderId: '', size: 100 });
+    }
+
+    // Chain sells of size 50 (above the dust threshold, below the slot
+    // size of 100, so every update needs a +50 increase the balance must
+    // fund). sellFree=75 funds exactly one: 75 -> planned (+50), leaving
+    // 25 projected, so updates 2..5 are balance-skipped.
+    const chainSideOrders: any[] = [];
+    for (let i = 0; i < 6; i++) {
+        const price = 1010 + i * 10;
+        chainSideOrders.push({
+            id: `1.7.${i + 1}`,
+            sell_price: { base: { amount: 5000000, asset_id: '1.3.1' }, quote: { amount: price * 5000000, asset_id: '1.3.0' } },
+            for_sale: 5000000,
+        });
+    }
+
+    const manager = {
+        orders,
+        logger: { log: (msg: string) => { logs.push(String(msg)); } },
+        assets: { assetA: { id: '1.3.1', precision: 5, symbol: 'XRP' }, assetB: { id: '1.3.0', precision: 5, symbol: 'BTS' } },
+        accountTotals: { sellFree: 75, buyFree: 0 },
+        getOrdersByTypeAndState: (type: any, state: any) => Array.from(orders.values()).filter((o: any) => o && o.type === type && o.state === state),
+        _gridLock: { acquire: async (fn: any) => await fn() },
+        _fundLock: { acquire: async (fn: any) => await fn() },
+    };
+
+    const plannedCreates: any[] = [];
+    const plannedUpdates: any[] = [];
+    const plannedCancels: any[] = [];
+    await _reconcileStartupSide({
+        orderType: ORDER_TYPES.SELL,
+        targetCount: 5,
+        chainSideOrders,
+        unmatchedSideOrders: chainSideOrders,
+        manager,
+        chainOrders: {},
+        account: 'acct',
+        privateKey: 'pk',
+        dryRun: false,
+        plannedCreates,
+        plannedUpdates,
+        plannedCancels,
+        planOnly: true,
+    });
+
+    // Anti-vacuity preconditions: the side really had 5 desired slots and a
+    // pre-skip updateCount of 5, and balance skips really fired.
+    assert.ok(logs.some((l) => l.includes('needSlots=5') && l.includes('updates=5')),
+        `precondition: needSlots=5 / pre-skip updates=5 (logs: ${logs.join(' | ')})`);
+    assert.ok(logs.some((l) => l.includes('Skipping SELL update')),
+        'precondition: at least one update taken by the insufficient-balance skip');
+    assert.strictEqual(plannedUpdates.length, 1,
+        `exactly one update funded (got ${plannedUpdates.length})`);
+    assert.strictEqual(plannedUpdates[0].gridOrderId, 'slot-0',
+        'the funded update covers slot-0 only');
+
+    assert.deepStrictEqual(plannedCancels.map((c: any) => c.chainOrderId), [],
+        'balance-skipped slots are not covered, so the surplus chain sell must NOT be planned for cancellation');
+    console.log('✅ Regression 5c passed: fresh-generation surplus kept when updates are balance-skipped');
+}
+
 // Regression 8: phantom cleanup must defer freshly assigned orderIds.
 // An orderId stamped in _orderIdAssignedAt within SYNC_LOCK_TIMEOUT_MS may be
 // an in-flight create/adopt broadcast not yet visible to a lagging/truncated
@@ -1084,6 +1161,7 @@ async function testPlanDiscardedWhenPlacementLeaseWasTornDown() {
     await testAttemptResumeAwaitsStoreGrid();
     await testNoExcessCancelWhenMatchedOnGridIsZero();
     await testFreshGenerationSurplusIsCancelled();
+    await testFreshGenerationSurplusKeptWhenUpdateBalanceSkipped();
     await testPhase3CancelsStaleSurplusUntrackedByGrid();
     await testPhantomCleanupDefersFreshlyAssignedOrderIds();
     await testRecalculateGridFundLockSerialization();

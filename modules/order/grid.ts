@@ -1638,7 +1638,7 @@ export function applyRebuildFillAnchor(
      * @return {Promise<void>}
      * @throws {Error} If initialization fails or account totals are missing.
      */
-export async function initializeGrid(manager: OrderManagerLike, options: { skipLastFillGuard?: boolean; recenterOnLiveMarket?: boolean; _recenteredOnLiveMarket?: boolean } = {}): Promise<void> {
+export async function initializeGrid(manager: OrderManagerLike, options: { skipLastFillGuard?: boolean; recenterOnLiveMarket?: boolean; _recenteredOnLiveMarket?: boolean; _configuredStartPriceMode?: unknown } = {}): Promise<void> {
         if (!manager) throw new Error('initializeGrid requires a manager instance');
         // A manual clean-slate reset (dexbot reset) deliberately drops both
         // last-fill guard references instead of re-arming/fill-anchoring the
@@ -1663,7 +1663,30 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
             throw new Error('Manager config not initialized before grid initialization');
         }
 
+        // initializeGrid REPLACES config.startPrice with the derived number and
+        // config.min/maxPrice with the resolved numerics. A second call on the
+        // same manager without a bots.json reload would therefore look
+        // fixed-numeric and lose the live-derived containment path. Recover the
+        // operator values the previous successful call consumed; a reload
+        // that redefines those keys clears the hint.
+        const priorPricing = manager._lastGridPricingContext;
+        if (priorPricing
+            && 'startPriceRaw' in priorPricing
+            && typeof manager.config.startPrice === 'number'
+            && Number(manager.config.startPrice) === Number(priorPricing.startPriceResolved)) {
+            manager.config.startPrice = priorPricing.startPriceRaw as any;
+            manager.config.minPrice = priorPricing.configuredMinPrice as any;
+            manager.config.maxPrice = priorPricing.configuredMaxPrice as any;
+        }
         const mpRaw = manager.config.startPrice;
+        // Raw operator mode for THIS call, propagated through the recenter
+        // recursion: the recursive call starts from the derived numeric value,
+        // and the pricing context it records must keep the original mode or a
+        // later call without a config reload would mistake the bot for a
+        // fixed-numeric one.
+        const configuredStartPriceMode = '_configuredStartPriceMode' in options
+            ? options._configuredStartPriceMode
+            : mpRaw;
         // Live-derived start ("pool"/"book"/auto-derived) vs fixed numeric
         // pin: only the former is a live market reading the AMA-relative
         // bounds must contain (see outsideBoundsRecenterEligible below).
@@ -1905,13 +1928,14 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         //   leaving the buys down at the AMA slots. Retrying around the
         //   pool is the only generation that contains the market.
         //
-        // - `containmentRecenterEligible` (no flag required, same
-        //   live-derived precondition): the band CONTAINS the pool but
-        //   cannot hold the configured core window on both sides (pool
-        //   pinned at a bound). Generation then throws `imbalanced rail`
-        //   (buy=288, sell=0 in the 2026-12-09 log) or comes out
-        //   short-sided. Those retries used to be flag-gated, so
-        //   unflagged funds-ladder/structural resyncs failed in a 60s
+        // - `containmentBaseEligible` (shared base, no flag required, only
+        //   for a live-derived startPrice): used by the outside-bounds
+        //   predicate above and by the generation-failure checks below.
+        //   When the band CONTAINS the pool but cannot hold the configured
+        //   core window on both sides (pool pinned at a bound), generation
+        //   throws `imbalanced rail` (buy=288, sell=0 in the 2026-12-09 log)
+        //   or comes out short-sided. Those retries used to be flag-gated,
+        //   so unflagged funds-ladder/structural resyncs failed in a 60s
         //   loop while the pool sat just inside the upper bound.
         //
         // - `liveRecenterEligible` (explicit `recenterOnLiveMarket`
@@ -1922,14 +1946,14 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         // strings) before recursing — by generation time this attempt
         // has already overwritten config.min/maxPrice with the resolved
         // AMA numerics — and restores them again on failure.
-        const containmentRecenterEligible = startPriceLiveDerived
+        const containmentBaseEligible = startPriceLiveDerived
             && options._recenteredOnLiveMarket !== true
             && gpSource === 'ama'
             && hasRelativeBound
             && Number.isFinite(mp) && mp > 0
             && numericMinOk && numericMaxOk;
         const outsideBoundsRecenterEligible = outsideResolvedBounds
-            && containmentRecenterEligible;
+            && containmentBaseEligible;
         const liveRecenterEligible = options.recenterOnLiveMarket === true
             && options._recenteredOnLiveMarket !== true
             && gpSource === 'ama'
@@ -1944,6 +1968,7 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
                     ...options,
                     recenterOnLiveMarket: false,
                     _recenteredOnLiveMarket: true,
+                    _configuredStartPriceMode: configuredStartPriceMode,
                 });
             } catch (e) {
                 // Restore operator-config values only when retry failed.
@@ -1963,10 +1988,16 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
             // fixed numeric starts on explicit resets, as before).
             if (outsideBoundsRecenterEligible || liveRecenterEligible) {
                 if (outsideBoundsRecenterEligible && Number.isFinite(gp) && gp > 0) {
+                    // The predicate tests the offset-adjusted gridStartPrice,
+                    // so the logged gap must use it too (the pool alone would
+                    // misattribute an offset-driven breach).
+                    const poolSuffix = Math.abs(gridStartPrice - mp) > 1e-8
+                        ? ` (pool ${mp.toFixed(8)})`
+                        : '';
                     manager.logger?.log?.(
-                        `initializeGrid: live pool ${mp.toFixed(8)} is outside AMA-relative bounds ` +
+                        `initializeGrid: live start ${gridStartPrice.toFixed(8)}${poolSuffix} is outside AMA-relative bounds ` +
                         `[${rMinP.toFixed(8)}, ${rMaxP.toFixed(8)}] (AMA center ${gp.toFixed(8)}, ` +
-                        `gap ${(((mp - gp) / gp) * 100).toFixed(2)}%); recentering on the live pool`,
+                        `gap ${(((gridStartPrice - gp) / gp) * 100).toFixed(2)}%); recentering on the live pool`,
                         'warn'
                     );
                 }
@@ -2090,6 +2121,11 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
             gridPriceOffsetPct,
             offsetAdjustedStartPrice,
             startPrice: gridStartPrice,
+            // Raw operator inputs, so a second call without a config reload
+            // can recover them instead of mistaking the resolved numerics
+            // for a fixed configuration (see the entry recovery above).
+            startPriceRaw: configuredStartPriceMode,
+            startPriceResolved: Number(manager.config.startPrice),
             configuredMinPrice,
             configuredMaxPrice,
             rangeScalingFactor
@@ -2124,7 +2160,7 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
             // retries once around the live pool instead of failing every
             // reset cycle.
             if (
-                (liveRecenterEligible || containmentRecenterEligible)
+                (liveRecenterEligible || containmentBaseEligible)
                 && e instanceof Error
                 && e.message.includes('imbalanced rail')
             ) {
@@ -2144,7 +2180,7 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         // otherwise the short-sided generation stands as before. Runs
         // before genesis is published on the manager, so retrying here
         // replaces no live generation state.
-        if (liveRecenterEligible || containmentRecenterEligible) {
+        if (liveRecenterEligible || containmentBaseEligible) {
             const generatedBuyCount = derivedOrders.filter((o) => o.type === ORDER_TYPES.BUY).length;
             const generatedSellCount = derivedOrders.filter((o) => o.type === ORDER_TYPES.SELL).length;
             const targetBuyCount = Math.max(0, manager.config.coreOrders?.buy ?? 1) + resolveEdgeCount(manager.config, 'buy');
