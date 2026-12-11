@@ -1343,6 +1343,7 @@ export interface OrderManagerLike {
     configuredMinPrice?: unknown;
     configuredMaxPrice?: unknown;
     rangeScalingFactor?: unknown;
+    recenteredOnLiveMarket?: unknown;
     [key: string]: unknown;
   } | null;
   /** Pricing-geometry generation stamp (see genesis_policy.buildPricingSignature). */

@@ -2553,6 +2553,10 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
             configuredMinPrice,
             configuredMaxPrice,
             rangeScalingFactor,
+            // Generation basis for display (order displays bracket the
+            // Bounds line for market-based grids): true only on the
+            // live-market retry pass, false on the normal AMA-based pass.
+            recenteredOnLiveMarket: isLiveRecenterRetry,
             // Live-recenter split diagnostics (retry pass only): the fixed
             // near/far shares of the bot's re-split range and the lagging AMA
             // center the long side favors. Absent/null on ordinary builds.

@@ -17,6 +17,8 @@
  *   - `grid.loadGrid`            (E1, source choke point)
  *   - `dexbot_startup_runtime`   (E3, startup gate before the first sync)
  *   - `order/sync_engine`        (E2, defence-in-depth at the sync entry)
+ * plus the persisted pricing-row readers (`scripts/analyze-orders` reads
+ * the generation basis via `resolvePersistedGridMarketBased`).
  *
  * See docs/GRID_PRICE_INVARIANT.md for the trigger taxonomy (T1-T4) and the
  * option analysis that produced the fail-closed policy implemented here.
@@ -484,6 +486,34 @@ export function normalizePricingSignature(raw: unknown): PricingSignature | null
         edgeOrders: rec.edgeOrders as string,
         asymmetricBounds: rec.asymmetricBounds as boolean
     };
+}
+
+/**
+ * Was a persisted grid generation market-based (the live-market retry
+ * pass) rather than the normal AMA-based first pass? Reads the persisted
+ * debug-config view written by persistGridSnapshot (system.ts), the
+ * writer-side counterpart of this reader.
+ *
+ * The explicit `recenteredOnLiveMarket` basis flag (recorded in the
+ * pricing context at generation time) is authoritative when present.
+ * Legacy snapshots predate the flag: for a range-scaling-whitelisted bot
+ * they are recognized by the pricing-context fields being present while
+ * `rangeScalingFactor` is null — the AMA first pass always records its
+ * applied tilt factor, and only the retry (tilt removed) records null.
+ * The whitelist scope keeps plain AMA grids of non-whitelisted bots
+ * (factor null by design) from being mislabeled market-based. Callers
+ * pass the flag (same pattern as buildLivePricingSignature) so this
+ * stays a pure, IO-free predicate over the persisted row.
+ */
+export function resolvePersistedGridMarketBased(persistedConfig: unknown, asymmetricBoundsWhitelisted: boolean): boolean {
+    if (!isUnknownRecord(persistedConfig)) return false;
+    if (persistedConfig.recenteredOnLiveMarket !== undefined) {
+        return persistedConfig.recenteredOnLiveMarket === true;
+    }
+    return asymmetricBoundsWhitelisted === true
+        && persistedConfig.rangeScalingFactor === null
+        && persistedConfig.configuredMinPrice !== undefined
+        && persistedConfig.configuredMaxPrice !== undefined;
 }
 
 /** Field names whose canonical values differ between two signatures (for logs). */

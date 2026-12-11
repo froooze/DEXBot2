@@ -26,6 +26,7 @@ import { calculateGapSlots } from '../modules/order/utils/math.js';
 import { parseSlotIndex } from '../modules/order/utils/slot.js';
 import { ORDER_TYPES, ORDER_STATES, MARKET_ADAPTER } from '../modules/constants.js';
 import { applyAsymmetricBounds } from '../market_adapter/core/asymmetric_bounds.js';
+import { resolvePersistedGridMarketBased } from '../modules/order/genesis_policy.js';
 import { PATHS } from '../modules/paths.js';
 import { getWhitelistFlags } from '../modules/market_adapter_whitelist.js';
 import { getStorage } from '../modules/storage/index.js';
@@ -55,6 +56,7 @@ interface GridSlot {
 
 interface GridSnapshot {
   meta?: JsonObj;
+  debugInputs?: JsonObj;
   grid?: GridSlot[];
   assets?: { assetA?: { symbol?: unknown }; assetB?: { symbol?: unknown } };
   boundaryIdx?: number | null;
@@ -154,6 +156,9 @@ interface AnalysisResult {
   weightDistribution: JsonObj | null;
   dynamicWeight: DynamicWeightInfo | null;
   asymmetricBounds: AsymmetricBoundsDisplay | null;
+  /** True when the persisted generation went through the live-market retry
+   * (market-based) instead of the normal AMA-based first pass. */
+  gridMarketBased: boolean;
   slotData: { buy: GridSlot[]; sell: GridSlot[] };
   distribution: DistributionAnalysis;
   boundaryLess: boolean;
@@ -788,6 +793,12 @@ function analyzeOrder(botData: GridSnapshot, config: BotConfig, botKey: string):
     dynamicWeight: _dynamicWeight,
     // Grid range scaling (asymmetric bounds) display data, null if not applicable.
     asymmetricBounds: _ab,
+    // Persisted generation basis: market-based retry vs AMA-based first pass
+    // (centralized predicate in genesis_policy; whitelist flag passed in).
+    gridMarketBased: resolvePersistedGridMarketBased(
+      botData.debugInputs?.config,
+      getWhitelistFlags(botKey).asymmetricBounds === true
+    ),
   };
 }
 
@@ -1496,7 +1507,10 @@ function formatAnalysis(analysisInput: JsonObj): string {
       const pctStr = ab.appliedAsymmetryFactor !== 0
         ? ` (${asymSign}${(ab.appliedAsymmetryFactor * 100).toFixed(1)}%)`
         : '';
-      lines.push(`   Bounds: ${colors.buy}${minStr}${colors.reset} - ${colors.sell}${maxStr}${colors.reset}${pctStr}`);
+      const boundsCore = `${colors.buy}${minStr}${colors.reset} - ${colors.sell}${maxStr}${colors.reset}${pctStr}`;
+      // Market-based generations (live-pool retry) get bracketed bounds so
+      // they cannot be mistaken for the AMA-based tilted bounds shown here.
+      lines.push(analysis.gridMarketBased ? `   Bounds: [${boundsCore}]` : `   Bounds: ${boundsCore}`);
     }
     lines.push(``);
   }

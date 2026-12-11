@@ -1118,6 +1118,7 @@ export async function persistGridSnapshot(manager: OrderManagerLike, accountOrde
                 configuredMinPrice: _configuredMinPrice,
                 configuredMaxPrice: _configuredMaxPrice,
                 rangeScalingFactor: _rangeScalingFactor,
+                recenteredOnLiveMarket: _recenteredOnLiveMarket,
                 ...restConfig
             } = debugConfig;
             debugConfig = {
@@ -1125,6 +1126,10 @@ export async function persistGridSnapshot(manager: OrderManagerLike, accountOrde
                 configuredMinPrice: pricing.configuredMinPrice,
                 configuredMaxPrice: pricing.configuredMaxPrice,
                 rangeScalingFactor: pricing.rangeScalingFactor,
+                // Explicit generation basis (market-based retry vs AMA-based
+                // first pass) so order displays can bracket market-based
+                // bounds without inferring from the tilt factor alone.
+                recenteredOnLiveMarket: pricing.recenteredOnLiveMarket === true,
                 ...restConfig
             };
         }

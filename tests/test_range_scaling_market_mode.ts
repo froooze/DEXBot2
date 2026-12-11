@@ -117,6 +117,7 @@ async function run() {
             assert(close(manager.config.minPrice, 535), `${label}: min bound is fully tilted`);
             assert(close(manager.config.maxPrice, 2140), `${label}: max bound is fully tilted`);
             assert(close((manager as any)._genesis.startPrice, poolPrice * 1.008), `${label}: ladder centered on the offset-adjusted live price`);
+            assert.strictEqual(ctx.recenteredOnLiveMarket, false, `${label}: AMA pass records AMA-based generation basis`);
         }
 
         // Fixed numeric start: range scaling stays fully active (tilt factor
@@ -157,6 +158,7 @@ async function run() {
             assert(close(manager.config.maxPrice, INCIDENT_POOL * Math.pow(4, 1 / 3)), 'retry: max bound is the shortened 1/3 near side');
             assert(Math.abs(Number(ctx.liveRecenterNearSideShare) - 1 / 3) < 1e-9, 'retry: near-side share recorded');
             assert.strictEqual(ctx.liveRecenterDirection, 'up', 'retry: up-move direction recorded');
+            assert.strictEqual(ctx.recenteredOnLiveMarket, true, 'retry: market-based generation basis recorded');
             assert(close((manager as any)._genesis.startPrice, INCIDENT_POOL), 'retry: ladder centered exactly on the live pool');
         }
     } finally {

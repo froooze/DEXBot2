@@ -901,6 +901,86 @@ function testAnalyzeOrderNumericBoundaryReportsStrandedOrders() {
   );
 }
 
+function testResolvePersistedGridMarketBased() {
+  const { resolvePersistedGridMarketBased } = require('../modules/order/genesis_policy');
+
+  // Explicit persisted basis flag is authoritative in both directions.
+  assert.strictEqual(resolvePersistedGridMarketBased({ recenteredOnLiveMarket: true }, false), true);
+  assert.strictEqual(resolvePersistedGridMarketBased({ recenteredOnLiveMarket: false, rangeScalingFactor: null }, true), false);
+  // A present-but-junk flag is not market-based (never guess from truthiness).
+  assert.strictEqual(resolvePersistedGridMarketBased({ recenteredOnLiveMarket: 'yes' }, true), false);
+
+  // Missing/malformed shapes stay AMA-based rather than guess.
+  assert.strictEqual(resolvePersistedGridMarketBased(undefined, true), false);
+  assert.strictEqual(resolvePersistedGridMarketBased(null, true), false);
+  assert.strictEqual(resolvePersistedGridMarketBased('cfg', true), false);
+  assert.strictEqual(resolvePersistedGridMarketBased({}, true), false);
+  assert.strictEqual(resolvePersistedGridMarketBased({ rangeScalingFactor: 0.1, configuredMinPrice: '1.5x', configuredMaxPrice: '1.5x' }, true), false);
+
+  // Legacy fallback (no flag): whitelisted + pricing fields + null tilt
+  // factor = the live-market retry removed the tilt.
+  const legacyMarketCfg = { rangeScalingFactor: null, configuredMinPrice: '1.5x', configuredMaxPrice: '1.5x' };
+  assert.strictEqual(resolvePersistedGridMarketBased(legacyMarketCfg, true), true);
+  // An undefined-valued flag key counts as absent (JS-side only) and the
+  // legacy fallback still applies.
+  assert.strictEqual(resolvePersistedGridMarketBased({ recenteredOnLiveMarket: undefined, ...legacyMarketCfg }, true), true);
+
+  // Same legacy shape for a non-whitelisted bot is a plain AMA grid
+  // (factor null by design) and must NOT be labeled market-based.
+  assert.strictEqual(resolvePersistedGridMarketBased(legacyMarketCfg, false), false);
+  // Partial pricing fields are not a pricing-context snapshot.
+  assert.strictEqual(resolvePersistedGridMarketBased({ rangeScalingFactor: null, configuredMinPrice: '1.5x' }, true), false);
+
+  // Integration: analyzeOrder surfaces the basis from the persisted
+  // debug config, explicit flag winning over the legacy shape.
+  const { analyzeOrder } = loadAnalyzer();
+  const botKey = `basis-${Date.now()}`;
+  const botData = {
+    meta: { assetA: 'XRP', assetB: 'BTS', updatedAt: new Date().toISOString() },
+    boundaryIdx: 0,
+    debugInputs: { config: { recenteredOnLiveMarket: true } },
+    grid: [
+      { type: 'buy', state: 'active', orderId: 'a', price: 100, size: 1 },
+      { type: 'sell', state: 'active', orderId: 'b', price: 110, size: 1 },
+    ],
+  };
+  const config = {
+    gridPrice: 'fixed',
+    targetSpreadPercent: 1.5,
+    incrementPercent: 0.5,
+    coreOrders: { buy: 1, sell: 1 },
+    botFunds: { buy: 1, sell: 1 },
+    weightDistribution: { buy: 0.5, sell: 0.5 },
+  };
+  assert.strictEqual(analyzeOrder(botData, config, botKey).gridMarketBased, true);
+}
+
+function testFormatAnalysisBoundsBracketedForMarketBased() {
+  const { formatAnalysis } = loadAnalyzer();
+  const asymmetricBounds = {
+    resolvedMinPrice: 90,
+    resolvedMaxPrice: 110,
+    trend: 'DOWN',
+    appliedAsymmetryFactor: 0.246,
+  };
+
+  const marketLine = stripColorCodes(formatAnalysis(makeMockAnalysis({
+    asymmetricBounds,
+    gridMarketBased: true,
+  }))).split('\n').find((l) => l.includes('Bounds:'));
+  assert.ok(marketLine, 'market-based report should render a Bounds line');
+  assert.ok(marketLine.includes('Bounds: ['), 'market-based bounds are bracketed');
+  assert.ok(marketLine.includes('(-24.6%)]'), 'bracket closes after the asymmetry pct');
+
+  const amaLine = stripColorCodes(formatAnalysis(makeMockAnalysis({
+    asymmetricBounds,
+    gridMarketBased: false,
+  }))).split('\n').find((l) => l.includes('Bounds:'));
+  assert.ok(amaLine, 'AMA-based report should render a Bounds line');
+  assert.ok(!amaLine.includes('['), 'AMA-based bounds stay unbracketed');
+  assert.ok(amaLine.includes('Bounds:') && amaLine.includes('(-24.6%)'), 'AMA-based line keeps the pct');
+}
+
 async function main() {
   testResolveAmaKey();
   testFormatAnalysisGridPriceLine();
@@ -931,6 +1011,8 @@ async function main() {
   testAnalyzeOrderFormatsNumericBotFunds();
   testAnalyzeOrderBoundaryLessClassifiesByType();
   testAnalyzeOrderNumericBoundaryReportsStrandedOrders();
+  testResolvePersistedGridMarketBased();
+  testFormatAnalysisBoundsBracketedForMarketBased();
   console.log('analyze-orders dynamic weight tests passed');
   fs.rmSync(TEST_PROFILE_ROOT, { recursive: true, force: true });
 }

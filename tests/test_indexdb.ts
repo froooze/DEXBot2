@@ -78,6 +78,7 @@ async function main() {
     assert.strictEqual(debugEntry.debugInputs.config.configuredMinPrice, '2x');
     assert.strictEqual(debugEntry.debugInputs.config.configuredMaxPrice, '2x');
     assert.strictEqual(debugEntry.debugInputs.config.rangeScalingFactor, 0.1);
+    assert.strictEqual(debugEntry.debugInputs.config.recenteredOnLiveMarket, false, 'generation basis flag persists (absent pricing flag = AMA-based)');
     assert.strictEqual(debugEntry.debugInputs.accountTotals.buyFree, 8);
     assert.strictEqual(debugEntry.debugInputs.pricing, undefined);
     assert.strictEqual(debugEntry.debugInputs.assets, undefined);

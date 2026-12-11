@@ -327,7 +327,12 @@ its tilted geometry in live modes too, the adapter's AMA-slope delta trigger
 change the tilted bounds. (A short-lived variant deactivated range scaling
 on *both* passes for live-derived starts; that pinned live-mode bots whose
 market sat near a plain AMA bound to market-based generations until the AMA
-caught up, and was reverted to retry-only removal.)
+caught up, and was reverted to retry-only removal.) The generation basis
+is persisted with the snapshot (`recenteredOnLiveMarket` in the debug
+config, resolved by `resolvePersistedGridMarketBased` in
+`modules/order/genesis_policy.ts`), and `dexbot order` brackets the
+Bounds line for market-based grids so they cannot be mistaken for the
+AMA-based tilted bounds.
 
 **Mode transitions across restarts (pricing signature).** Every grid
 generation stamps a pricing-geometry signature — the canonical raw operator
