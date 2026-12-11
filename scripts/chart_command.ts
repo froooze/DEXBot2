@@ -144,6 +144,11 @@ function printUsage(cmd: ChartCmd = 'tv'): void {
     console.log('  --feed           Price-feed candles (MPA pairs; BTS/MPA or MPA/MPA cross)');
     console.log('  --pool           Force LP pool candles (errors when the pair has no pool)');
     console.log('  --book           Force order-book fill candles (--orderbook is an alias)');
+    if (cmd === 'tv') {
+        console.log('  --serve [port]   (tv only) Local live-refresh server on 127.0.0.1: the in-chart Refresh button');
+        console.log('                   re-runs this command to regenerate the HTML, then reloads the tab (default port 4173).');
+        console.log('  --port N         (tv only, with --serve) Port override.');
+    }
 }
 async function resolveMpaBacking(mpaSymbol: string, bitsharesClient: ChainClientLike): Promise<MpaBackingCtx | null> {
     const db = bitsharesClient.BitShares?.db;
@@ -335,10 +340,10 @@ async function resolvePoolAssets(poolRef: string, bitsharesClient: ChainClientLi
     };
 }
 
-async function run(cmd: ChartCmd): Promise<void> {
+async function run(cmd: ChartCmd, argv: string[] = process.argv.slice(2)): Promise<void> {
     // Mute chain connection chatter first — shared helper, console.error untouched.
     muteChainLogs();
-    const { target, months, chart, source, help } = parseArgs(process.argv.slice(2), cmd);
+    const { target, months, chart, source, help } = parseArgs(argv, cmd);
     if (help || !target) {
         printUsage(cmd);
         if (!target && !help) process.exit(1);
