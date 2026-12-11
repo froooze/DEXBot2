@@ -46,6 +46,7 @@ import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { sendControlCommand } from '../modules/launcher/supervisor_control.js';
 import { findMissingDistEntries, inspectDistBundle } from './update_dist_freshness.js';
+import { redactRemoteUrl, shouldSwitchRemoteToHttps } from './update_remote.js';
 import {
     classifyInstallLayout,
     globalInstallArgs,
@@ -130,6 +131,20 @@ function runIn(cwd: string, cmd: string) {
  */
 function run(cmd: string) {
     runIn(PATHS.PROJECT_ROOT, cmd);
+}
+
+/**
+ * runGitRemoteCommand: run a `git remote …` mutation via argv (no shell, so
+ * a configured URL containing spaces or shell metacharacters cannot break
+ * out), logging only the redacted display form. Throws on failure.
+ */
+function runGitRemoteCommand(args: string[], display: string) {
+    log(`Executing: git ${display}`);
+    const res = spawnCli(resolveGitBinary(), args, { stdio: 'inherit', cwd: PATHS.PROJECT_ROOT });
+    if (res.error || res.status !== 0) {
+        console.error(updateError(`[ERROR] Command failed: git ${display}`));
+        throw res.error ?? new Error(`Command failed: git ${display}`);
+    }
 }
 
 // ── npm-install helpers ──────────────────────────────────────────────
@@ -240,6 +255,36 @@ function resolveManagerBinary(manager: PackageManager): string {
         if (fs.existsSync(full)) return full;
     }
     return manager;
+}
+
+/**
+ * resolveGitBinary: Find the git CLI for argv spawning.
+ *
+ * Bare `git` works for spawnSync on POSIX and for git.exe installs, but on
+ * Windows git may exist only as a `.cmd`/`.bat` shim, which spawnCli can
+ * only route through cmd.exe when the shim filename is explicit. Walk PATH
+ * on Windows (an empty component means the current directory, as in
+ * Windows search semantics), restricting to extensions spawnCli can launch
+ * and preferring a real `git.exe` so the cmd.exe shim path — where %VAR%
+ * in arguments would expand — is taken only when no git.exe is on PATH.
+ * Falls back to the bare name when nothing matches.
+ */
+function resolveGitBinary(): string {
+    if (process.platform !== 'win32') return 'git';
+    const exts = ['.exe', '.cmd', '.bat', '.com'];
+    const dirs = (process.env.PATH || '').split(';');
+    // Extension-outer: a git.exe anywhere on PATH wins over an earlier
+    // directory's .cmd shim, so the cmd.exe route is a last resort.
+    for (const ext of exts) {
+        for (const dir of dirs) {
+            const candidate = path.join(dir, `git${ext}`);
+            try {
+                fs.accessSync(candidate, fs.constants.X_OK);
+                return candidate;
+            } catch (_) {}
+        }
+    }
+    return 'git';
 }
 
 /** Last non-empty line of a CLI query, or '' when the command fails. */
@@ -975,16 +1020,48 @@ try {
 
     /**
      * STEP 4: Verify/Fix Remote Configuration
-     * Ensures origin points to the correct repository URL
-     * Updates URL if it differs, or adds origin remote if missing
+     * Adds origin remote if missing; switches an origin naming the configured
+     * repository over a non-HTTPS transport to the configured HTTPS URL.
+     *
+     * HTTPS is the updater's default transport: update only reads (fetch +
+     * pull --rebase) and never pushes, so it never needs SSH. The switch
+     * happens up front (also on a check-only run that turns out to be up to
+     * date), so an SSH-cloned checkout updates with no key and — for a public
+     * repository — no token. A remote naming a different repository (a fork
+     * or mirror) is kept verbatim. URLs are logged redacted: a configured
+     * URL may carry userinfo credentials.
      */
-    try {
-        const currentRemote = execSync('git remote get-url origin', { stdio: 'pipe' }).toString().trim();
-        log(`Remote origin already configured (${currentRemote}). Keeping existing remote.`);
-    } catch (e) {
+    const displayRepoUrl = redactRemoteUrl(repoUrl);
+    const remoteNames = execSync('git remote', { stdio: 'pipe', cwd: PATHS.PROJECT_ROOT })
+        .toString().split(/\r?\n/).map((name) => name.trim()).filter(Boolean);
+    if (!remoteNames.includes('origin')) {
         // Remote doesn't exist, add it from config
-        log(`Adding origin remote: ${repoUrl}`);
-        run(`git remote add origin ${repoUrl}`);
+        log(`Adding origin remote: ${displayRepoUrl}`);
+        runGitRemoteCommand(['remote', 'add', 'origin', repoUrl], `remote add origin ${displayRepoUrl}`);
+    } else {
+        const currentRemote = execSync('git remote get-url origin', { stdio: 'pipe', cwd: PATHS.PROJECT_ROOT }).toString().trim();
+        const displayCurrentRemote = redactRemoteUrl(currentRemote);
+        if (shouldSwitchRemoteToHttps(currentRemote, repoUrl)) {
+            // Switch to the configured URL verbatim (a canonicalized form could
+            // drop a custom port or userinfo the configured URL carries). If
+            // the write itself fails (config lock, read-only .git/config),
+            // keep the existing remote and let the fetch below surface any
+            // real transport problem instead of aborting on the switch.
+            log(`Executing: git remote set-url origin ${displayRepoUrl}`);
+            const res = spawnCli(resolveGitBinary(), ['remote', 'set-url', 'origin', repoUrl], { stdio: 'inherit', cwd: PATHS.PROJECT_ROOT });
+            if (res.error || res.status !== 0) {
+                log(`Warning: Could not switch origin to ${displayRepoUrl}; continuing with existing remote (${displayCurrentRemote}).`);
+            } else {
+                log(
+                    `Switched origin from ${displayCurrentRemote} to ${displayRepoUrl} (HTTPS is the update default; ` +
+                    `this read-only update needs no SSH key). Pushing from this checkout may need ` +
+                    `credentials again — restore the previous remote with: ` +
+                    `git remote set-url origin ${displayCurrentRemote}`
+                );
+            }
+        } else {
+            log(`Remote origin already configured (${displayCurrentRemote}). Keeping existing remote.`);
+        }
     }
 
     /**
@@ -1102,7 +1179,7 @@ try {
         log(`Switching to branch: ${branch}...`);
         run(`git checkout ${branch}`);
     }
-    log(`Pulling latest changes from ${repoUrl} (branch: ${branch})...`);
+    log(`Pulling latest changes from ${displayRepoUrl} (branch: ${branch})...`);
     // Use --rebase to avoid merge commits and keep clean linear history
     run(`git pull --rebase origin ${branch}`);
 
