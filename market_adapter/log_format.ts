@@ -55,7 +55,6 @@ function buildDynamicWeightTuningLog(meta: unknown) {
         `dw=${formatLogNumber(m?.dw, 2)}`,
         `gain=${formatLogNumber(m?.gain, 2)}`,
         `vol(thr/exp/x)=${formatLogNumber(m?.volatilityThreshold, 2)}/${formatLogNumber(m?.volatilityExponent, 2)}/${formatLogNumber(m?.volatilityScaleX, 2)}`,
-        `clip=${formatLogPercent(m?.clipPercentile, 0)}`,
         `nz=${formatAdaptiveLogNumber(m?.neutralZonePct, 2, 4)}`,
         `minOut=${formatLogNumber(m?.minOutputThreshold, 2)}`,
         `reg(sens/abs)=${formatLogNumber(m?.regimeSensitivity, 2)}/${formatLogNumber(m?.absoluteThreshold, 2)}`,

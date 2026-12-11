@@ -5,7 +5,7 @@ const { getErrorMessage } = require('../modules/utils/errors');
 
 console.log('Running ama_slope_model tests');
 
-const { computeAmaSlopeWeights, computeAmaSlopeClipThreshold, createAmaSlopeClipTracker, computeAverageAmaSlopePct, computeHuberWindowSlopePct } = require('../market_adapter/core/strategies/ama_slope_model');
+const { computeAmaSlopeWeights, computeAverageAmaSlopePct, computeHuberWindowSlopePct } = require('../market_adapter/core/strategies/ama_slope_model');
 const { calculateAMA } = require('../market_adapter/core/strategies/ama');
 
 // Generate a series of N values with a given pattern
@@ -390,10 +390,7 @@ function testUptrendSlopeOffsetTable() {
     assert.deepStrictEqual(derivedWeights(r), { sellW: -0.33, buyW: 0.33 });
 }
 
-// ─── AMA slope clip threshold (computeAmaSlopeClipThreshold / createAmaSlopeClipTracker) ──
-// Regression coverage for the canonical clip logic consolidated into
-// dynamic_weight_series.ts: batch/prefix parity, disabled + short-history edges,
-// and the exact percentile semantics that bound rawSlopeOffset.
+// ─── Rolling-window parity ──────────────────────────────────────────────────
 
 function seededSeries(n, seed = 12345) {
     // Deterministic LCG walk of positive prices (never 0, so the past===0 path
@@ -407,69 +404,19 @@ function seededSeries(n, seed = 12345) {
     return out;
 }
 
-function testClipThresholdDisabledOrShortHistoryReturnsInfinity() {
-    const valid = [100, 110, 99, 121, 110, 132];
-    assert.strictEqual(computeAmaSlopeClipThreshold(valid, 1, 1, 0), Infinity, 'clip=0 disables');
-    assert.strictEqual(computeAmaSlopeClipThreshold(valid, 1, 1, -5), Infinity, 'negative clip disables');
-    assert.strictEqual(computeAmaSlopeClipThreshold(valid, 1, 1, NaN), Infinity, 'NaN clip disables');
-    assert.strictEqual(computeAmaSlopeClipThreshold(null, 1, 1, 10), Infinity, 'non-array input → Infinity');
-    assert.strictEqual(computeAmaSlopeClipThreshold([100, 100, 100], 5, 5, 10), Infinity, 'below ER+lookback warmup → Infinity');
-    assert.strictEqual(computeAmaSlopeClipThreshold([0, 0, 0, 0, 0, 0], 1, 1, 10), Infinity, 'empty slope pool (all zeros) → Infinity');
-}
 
-function testClipThresholdExactPercentile() {
-    // erPeriod=1, lookbackBars=1 → a 2-point window, so the canonical Huber
-    // slope is the geometric (log) per-bar change ln(cur/prev)*100.
-    //   i=2: |ln(99/110)|*100  = 10.5360...
-    //   i=3:  ln(121/99)*100   = 20.0671...
-    //   i=4: |ln(110/121)|*100 = 9.5310...
-    //   i=5:  ln(132/110)*100  = 18.2322...
-    // sorted |slopes| = [9.5310..., 10.5360..., 18.2322..., 20.0671...]
-    const values = [100, 110, 99, 121, 110, 132];
 
-    const t90 = computeAmaSlopeClipThreshold(values, 1, 1, 90); // idx floor(0.1*4)=0
-    assert.ok(Math.abs(t90 - Math.abs(Math.log(110 / 121) * 100)) < 1e-9, `90th pct expected ${Math.abs(Math.log(110 / 121) * 100)}%, got ${t90}`);
 
-    const t40 = computeAmaSlopeClipThreshold(values, 1, 1, 40); // idx floor(0.6*4)=2
-    assert.ok(Math.abs(t40 - Math.log(132 / 110) * 100) < 1e-9, `40th pct expected ${Math.log(132 / 110) * 100}%, got ${t40}`);
 
-    const t20 = computeAmaSlopeClipThreshold(values, 1, 1, 20); // idx floor(0.8*4)=3
-    assert.ok(Math.abs(t20 - Math.log(121 / 99) * 100) < 1e-9, `20th pct expected ${Math.log(121 / 99) * 100}%, got ${t20}`);
-}
 
-function testTrackerMatchesBatchAcrossPrefixes() {
-    // Core parity: every incremental tracker threshold must equal the batch
-    // function computed on the same prefix — including a NaN hole that
-    // invalidates only its own pairs.
-    const erPeriod = 10;
-    const lb = 9;
-    // Prefix parity is O(n^2) Huber fits (the batch recomputes the whole prefix
-    // each bar), so keep the sweep long enough to cross the warmup and the NaN
-    // hole at 137 without paying for 200 prefixes.
-    const series = seededSeries(160);
-    series[137] = NaN;
 
-    for (const pct of [0, 10, 25]) {
-        const tracker = createAmaSlopeClipTracker(erPeriod, lb, pct);
-        for (let k = 1; k <= series.length; k++) {
-            const batch = computeAmaSlopeClipThreshold(series.slice(0, k), erPeriod, lb, pct);
-            const track = tracker.push(series[k - 1]);
-            assert.strictEqual(track, batch, `pct=${pct} bar=${k}: tracker ${track} != batch ${batch}`);
-        }
-    }
-}
 
-function testTrackerDisabledReturnsInfinity() {
-    const tracker = createAmaSlopeClipTracker(5, 5, 0);
-    assert.strictEqual(tracker.push(100), Infinity, 'disabled tracker always returns Infinity');
-    assert.strictEqual(tracker.push(200), Infinity, 'disabled tracker always returns Infinity');
-}
 
 function testRollingWindowWeightsMatchFullPrefix() {
     // The research runners feed computeAmaSlopeWeights a rolling
-    // ceil(erPeriod)+lookbackBars+1 window plus the prefix-only clip threshold.
-    // Since the model reads only the last two bars and the clip is injected,
-    // the rolling-window result must be identical to the full-prefix result.
+    // ceil(erPeriod)+lookbackBars+1 window. Since the model reads only the
+    // last two bars, the rolling-window result must be identical to the
+    // full-prefix result.
     const erPeriod = 10;
     const lb = 9;
     const series = seededSeries(160);
@@ -616,10 +563,6 @@ async function run() {
     testZeroMaxSlopeOffsetKeepsConfidenceFinite();
     testNeutralSlopeVolatilityTable();
     testUptrendSlopeOffsetTable();
-    testClipThresholdDisabledOrShortHistoryReturnsInfinity();
-    testClipThresholdExactPercentile();
-    testTrackerMatchesBatchAcrossPrefixes();
-    testTrackerDisabledReturnsInfinity();
     testRollingWindowWeightsMatchFullPrefix();
     testSlopeOffsetIsNotPercentileClipped();
     testHuberRampRecoversLogPerBarRate();

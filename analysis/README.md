@@ -513,13 +513,13 @@ dexbot dw 133 --month 6           # pool by id
 dexbot dw <pool-token-symbol> --month 6
 dexbot dw TOKENA/TOKENB --month 1
 
-# Direct analyzer (own candle files, research knobs --alpha/--gain/--dw/--lb/--clip)
+# Direct analyzer (own candle files, research knobs --alpha/--gain/--dw/--lb)
 node dist/analysis/analyze_dynamic_weight.js --bot-key <bot-key>
 
 # From LP candle file with custom parameters
 node dist/analysis/analyze_dynamic_weight.js \
   --file market_adapter/data/lp/<pair>/lp_pool_<id>_<interval>.json \
-  --alpha 0.6 --gain 0.25 --clip 20
+  --alpha 0.6 --gain 0.25
 ```
 
 Full research docs: [DYNAMIC_WEIGHT_RESEARCH.md](trend_detection/DYNAMIC_WEIGHT_RESEARCH.md)

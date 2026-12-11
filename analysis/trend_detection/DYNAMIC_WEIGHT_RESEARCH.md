@@ -76,8 +76,7 @@ node dist/analysis/analyze_dynamic_weight.js \
 node dist/analysis/analyze_dynamic_weight.js \
   --file market_adapter/data/lp/<pair>/lp_pool_<id>_<interval>.json \
   --alpha 0.6 \
-  --gain 0.25 \
-  --clip 20
+  --gain 0.25
 ```
 
 Output: `analysis/charts/dynamic_weight_chart.html` (open in browser)
@@ -98,7 +97,6 @@ Output: `analysis/charts/dynamic_weight_chart.html` (open in browser)
 | `--dw` | `0.50` | Initial displacement weight (0 = pure velocity, 1 = full displacement) |
 | `--lb` | `16` | Initial lookback bars (1-24; `1` = raw per-bar log slope, no robustness) for AMA slope calculation |
 | `--gain` | `1.0` | Initial gain multiplier |
-| `--clip` | `10` | Initial clip percentile |
 | `--quiet` | `false` | Suppress console output |
 
 ## Chart Layout
@@ -115,7 +113,7 @@ All panels share aligned vertical time grid lines, and the bottom output panel s
 ### Panel 2 — AMA Slope Input (14%)
 - **Orange line**: AMA3 slope percentage
 - Shows the directional strength of the slow KAMA's trend movement
-- Values outside the clip threshold are flattened before entering the offset formula
+- Values enter the offset formula unclipped; `amaS%` saturation is the only magnitude bound
 - Background shading mirrors the output signal direction
 
 ### Panel 3 — Kalman Composite Input (21%)
@@ -169,7 +167,6 @@ All panels share aligned vertical time grid lines, and the bottom output panel s
 | **ema** | 0.0206–1 | 0.077 | Logarithmic. EMA alpha on the slope series: left = 1 (off), right = 96-bar equivalent (`2/(N+1)`). Same helper/default as the live adapter |
 | **amaS%** | 0.05–0.2 | 0.1 | Logarithmic. Gear ratio for per-bar AMA slope saturation |
 | **kalS%** | 0.75–1.5 | 1.2 | Logarithmic. Gear ratio for Kalman composite saturation |
-| **clip%** | 0–20 | 10 | Percentile clip: filters extreme inputs (0 = off) |
 
 ### Output Controls
 | Knob | Range | Default | Purpose |
@@ -180,7 +177,7 @@ All panels share aligned vertical time grid lines, and the bottom output panel s
 
 ## Copy / Paste Parameters
 
-The **copy** button serializes all knob values (α, dw, kf, kfd, dsp, kdt, kfs, cf, lb, ema, amaS%, kalS%, th%, gain, clip%, nz%, regi) to JSON and writes them to both the clipboard and `localStorage`.
+The **copy** button serializes all knob values (α, dw, kf, kfd, dsp, kdt, kfs, cf, lb, ema, amaS%, kalS%, th%, gain, nz%, regi) to JSON and writes them to both the clipboard and `localStorage`.
 
 The **paste** button first checks `localStorage` for parameters from a previous copy in the same browser session. If none found, it prompts for Ctrl+V input. A confirmation popup shows the parsed values before applying them. Click **Apply** to set the knobs, **Cancel** or press **Escape** to dismiss.
 
@@ -288,21 +285,23 @@ The lookup table can be customized per-market or per-bot (see [Custom Configurat
 ### AMA Offset
 ```
 amaSlope% = ((AMA_now − AMA_lb_bars_ago) / AMA_lb_bars_ago × 100) / lb
-amaClip = clamp(amaSlope%, ±clipThreshold)    // percentile-based clip (series channel)
-amaOff  = clamp(amaClip / amaS% × asymCap, ±asymCap)
+amaOff  = clamp(amaSlope% / amaS% × asymCap, ±asymCap)
 ```
 This is the dynamic-weight *series* AMA channel. The live slope offset
 (`computeAmaSlopeWeights`, which drives range scaling and the grid price
-offset) uses the same saturation on the **unclipped** slope:
-`clamp(amaSlope% / amaS%, ±1) × asymCap` — there is no percentile clip on
-that path, so a slope at/above `amaS%` always reaches full strength.
+offset) uses the identical saturation on the same slope:
+`clamp(amaSlope% / amaS%, ±1) × asymCap`. There is no percentile clip on
+either path — a percentile clip in series with the saturation clamp could
+never bound an outlier the clamp doesn't already bound; its only effect
+was capping the fraction at `clipThreshold/amaS%` whenever the historical
+90th-percentile slope sat below `amaS%`, so a slope at/above `amaS%` now
+always reaches full strength.
 
 ### Kalman Composite Offset
 ```
-kalClip   = clamp(velocity%, ±clipThreshold)   // percentile-based clip
 dispConf  = min(|displacement%| / dsp, 1)       // displacement confidence, 0–1
-momAlign  = sign(kalClip) == sign(displacement%) ? 1 : 0
-kalComp   = kalClip × (1 − dw + dw × dispConf × momAlign)
+momAlign  = sign(velocity%) == sign(displacement%) ? 1 : 0
+kalComp   = velocity% × (1 − dw + dw × dispConf × momAlign)
 kalOff    = clamp(kalComp / kalS% × asymCap, ±asymCap)
 ```
 
@@ -363,7 +362,7 @@ Controls how much the Kalman displacement (distance from equilibrium) influences
 - `dw = 1`: Full displacement weighting — adds confidence when velocity and displacement agree on direction
 - Only active when `momAlign = 1` (velocity and displacement have same sign)
 
-Formula: `kalComp = clippedV × (1 − dw + dw × dispConf × momAlign)`
+Formula: `kalComp = velocity% × (1 − dw + dw × dispConf × momAlign)`
 
 ### lb (lookback bars)
 Number of bars to look back when computing AMA slope:
@@ -403,11 +402,11 @@ Candle Data
 ├── AMA3 (slow KAMA, erPeriod=781)
 │   ├── calculateAMA() → AMA3 values per bar  [price panel overlay]
 │   ├── computeAmaSlopeWeights() → Huber slope% (ln-return per bar) → unclipped slope offset (range scaling)
-│   └── Percentile clip → amaClip → amaOff (weight series channel only)
+│   └── amaSlope% → amaOff (weight series channel, same saturation)
 │
 ├── Kalman Filter (tactical + modal)
 │   ├── KalmanTrendAnalyzer.update() → velocity%, displacement%, signal, isReady
-│   └── Percentile clip → kalClip → composite → kalOff
+│   └── velocity% → composite → kalOff
 │
 ├── Hurst Exponent  (window=256, scales=[8,16,32,64])
 │   └── HurstAnalyzer.update() → hurst, regime            [regime multiplier axis]

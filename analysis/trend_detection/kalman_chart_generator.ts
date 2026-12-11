@@ -2,7 +2,6 @@
 
 import { MARKET_ADAPTER } from '../../modules/constants.js';
 import { computeDynamicWeightSeries } from '../../market_adapter/core/strategies/dynamic_weight_series.js';
-import { computeAbsolutePercentileThreshold } from '../../market_adapter/core/signals/kalman_velocity_smoothing.js';
 import { escapeHtml, serializeJsonForScript, toEpochSeconds, UPLOT_SHARED_SCRIPT, uplotInlineTags } from '../chart_utils.js';
 import { sharedChartCSS } from '../chart_css.js';
 import { Y_AXIS_SIZE, makeCursorConfig, bindHoverStateFn, wireChartEvents, zoomResetScript, sizeChartsFn } from '../chart_ui.js';
@@ -30,7 +29,6 @@ interface KalmanBeam { x: unknown; y: number; v: number; endX: unknown; endY: nu
 interface KalmanChartInput {
     allResults?: KalmanRow[];
     amaConfig?: { erPeriod?: number; fastPeriod?: number; slowPeriod?: number };
-    clipPct?: number;
     [key: string]: unknown;
 }
 
@@ -51,19 +49,16 @@ function generateHTML(data: KalmanChartInput, title = 'Kalman Trajectory Analysi
     );
 
     // Kalman weight channel — canonical implementation shared with the live
-    // market adapter (computeDynamicWeightSeries), including the percentile
-    // clip threshold and the displacement-confidence/momentum-alignment
-    // composite the previous hand-rolled copy omitted.
+    // market adapter (computeDynamicWeightSeries), including the
+    // displacement-confidence/momentum-alignment composite the previous
+    // hand-rolled copy omitted. No percentile clip: the saturation clamp at
+    // kalmanMaxSlopePct is the magnitude bound.
     const amaLb           = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS;
     const defaultAmaKey   = MARKET_ADAPTER.DEFAULT_AMA_KEY as keyof typeof MARKET_ADAPTER.AMAS;
     const amaErPeriod     = data.amaConfig?.erPeriod ?? MARKET_ADAPTER.AMAS[defaultAmaKey].erPeriod;
-    const clipPct         = data.clipPct ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_CLIP_PERCENTILE;
     const velocityPct     = results.map((r: KalmanRow) => r.velocityFilteredPct ?? r.velocityPct ?? null);
     const displacementPct = results.map((r: KalmanRow) => r.displacementRawPct ?? r.displacementPct ?? null);
     const isReady         = results.map((r: KalmanRow) => !!r.isReady);
-    const kalClipThreshold = clipPct > 0
-        ? computeAbsolutePercentileThreshold(velocityPct, clipPct, Infinity)
-        : Infinity;
     const dwSeries = computeDynamicWeightSeries({
         amaValues: prices, // AMA channel unused here; length driver only
         kalmanVelocityPct: velocityPct,
@@ -72,8 +67,6 @@ function generateHTML(data: KalmanChartInput, title = 'Kalman Trajectory Analysi
         regimeMultipliers: undefined,
         lookbackBars: amaLb,
         amaErPeriod,
-        amaClipThreshold: Infinity,
-        kalClipThreshold,
         neutralZonePct: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_NEUTRAL_ZONE_PCT,
         amaMaxSlopePct: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT,
         kalmanMaxSlopePct: MARKET_ADAPTER.DYNAMIC_WEIGHT_KALMAN_MAX_SLOPE_PCT,

@@ -15,8 +15,6 @@ import {
     computeAverageAmaSlopePct,
     computeAmaSlopeEmaSeries,
     computeHuberWindowSlopePct,
-    computeAmaSlopeClipThreshold,
-    createAmaSlopeClipTracker,
 } from './dynamic_weight_series.js';
 
 
@@ -146,14 +144,14 @@ function computeAmaSlopeWeights(amaValues: unknown, weightVariance: number, opts
         return notReady;
     }
 
-    // 3. Slope offset (asymmetric) — based on the unclipped slope. There is
-    //    deliberately no percentile clip on this path: the saturation clamp
-    //    at maxSlopePct is the magnitude bound, and a percentile clip in
-    //    series with it could only prevent saturation (cap the fraction at
-    //    clip/maxSlopePct) whenever the historical 90th-percentile slope sat
-    //    below maxSlopePct, making full-strength tilt unreachable. The
-    //    dynamic-weight *series* (computeDynamicWeightSeries) still applies
-    //    its own percentile clip to the AMA channel for weight blending.
+    // 3. Slope offset (asymmetric) — based on the raw slope. There is
+    //    deliberately no percentile clip anywhere in the slope pipeline: the
+    //    saturation clamp at maxSlopePct is the magnitude bound, and a
+    //    percentile clip in series with it could only prevent saturation
+    //    (cap the fraction at clip/maxSlopePct) whenever the historical
+    //    90th-percentile slope sat below maxSlopePct, making full-strength
+    //    tilt unreachable. The dynamic-weight series channels saturate the
+    //    same unclipped way.
     //    Inclusive boundary (<=) matches the canonical per-bar series in
     //    dynamic_weight_series.ts, and with the default neutralZonePct of 0
     //    it keeps exact-zero slopes NEUTRAL instead of flipping to DOWN.
@@ -191,8 +189,8 @@ function computeAmaSlopeWeights(amaValues: unknown, weightVariance: number, opts
         rawSlopeOffset: slopeOffset,
         symmetricDelta: roundedSymmetricDelta,
         slopePct,
-        // Kept for shape compatibility: with no percentile clip on this path
-        // the clipped slope is the slope itself.
+        // Kept for shape compatibility: there is no percentile clip anywhere
+        // in the pipeline, so the clipped slope is the slope itself.
         clippedSlopePct: slopePct,
         confidence,
         trend,
@@ -200,15 +198,10 @@ function computeAmaSlopeWeights(amaValues: unknown, weightVariance: number, opts
     };
 }
 
-// computeAmaSlopeClipThreshold and createAmaSlopeClipTracker live in
-// dynamic_weight_series.ts (self-contained so the chart generators can embed
-// their exact source); re-exported here so Node callers keep this import path.
 export {
     computeAmaSlopeWeights,
     computeAverageAmaSlopePct,
     computeAmaSlopeEmaSeries,
     computeHuberWindowSlopePct,
-    computeAmaSlopeClipThreshold,
-    createAmaSlopeClipTracker,
 }
 

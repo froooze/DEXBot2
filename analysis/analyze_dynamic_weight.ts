@@ -66,7 +66,6 @@ function parseArgs() {
         alpha?: number;
         gain?: number;
         dispWeight?: number;
-        clipPct?: number;
         quiet: boolean;
         listBots: boolean;
         lookbackBars?: number;
@@ -78,7 +77,6 @@ function parseArgs() {
         alpha: MARKET_ADAPTER.DYNAMIC_WEIGHT_ALPHA,
         gain: MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN,
         dispWeight: MARKET_ADAPTER.DYNAMIC_WEIGHT_DW,
-        clipPct: MARKET_ADAPTER.DYNAMIC_WEIGHT_CLIP_PERCENTILE,
     };
 
     for (let i = 0; i < args.length; i++) {
@@ -90,7 +88,6 @@ function parseArgs() {
         else if (arg === '--gain') config.gain = parseFloat(args[++i]);
         else if (arg === '--dw') config.dispWeight = parseFloat(args[++i]);
         else if (arg === '--lb') config.lookbackBars = parseInt(args[++i], 10);
-        else if (arg === '--clip') config.clipPct = parseFloat(args[++i]);
     }
 
     return config;
@@ -165,7 +162,7 @@ async function main() {
         const amaValues = calculateAMA(closes, AMA_CONFIG);
         // Precompute with the same window the chart will display: --lb outside
         // the slider range is clamped there, so it must be clamped here too or
-        // the shipped percentile payload describes a different window.
+        // the shipped slope payload describes a different window.
         const requestedLb = Number(config.lookbackBars ?? AMA_WEIGHT_CONFIG.lookbackBars);
         const safeLb = Number.isFinite(requestedLb) ? requestedLb : CHART_LOOKBACK_BARS_BOUNDS.MIN;
         const lbBars = Math.ceil(Math.max(CHART_LOOKBACK_BARS_BOUNDS.MIN, Math.min(CHART_LOOKBACK_BARS_BOUNDS.MAX, safeLb)));
@@ -175,10 +172,9 @@ async function main() {
         // Same canonical Huber -> EMA replay the live adapter and DW chart use.
         const emaSlopeSeries = computeAmaSlopeEmaSeries(amaValues, AMA_CONFIG.erPeriod, lbBars, emaAlpha);
 
-        // No percentile clip on the slope-offset path (matching live
-        // computeAmaSlopeWeights): the saturation clamp at maxSlopePct is
-        // the magnitude bound. The chart's interactive weight series still
-        // applies its own clip slider to the AMA channel.
+        // No percentile clip anywhere (matching live
+        // computeAmaSlopeWeights and the weight series): the saturation
+        // clamps at maxSlopePct are the magnitude bounds.
         // Minimal history window computeAmaSlopeWeights can act on (guard is
         // erPeriod + lookbackBars + 1 and it only reads the last two sampled
         // bars), so a rolling slice avoids O(n²) prefix copies.
@@ -229,7 +225,6 @@ async function main() {
             alpha: config.alpha,
             gain: config.gain,
             dispWeight: config.dispWeight,
-            clipPct: config.clipPct,
             amaSlopeEmaAlpha: emaAlpha,
             regimeSensitivity: MARKET_ADAPTER.DYNAMIC_WEIGHT_REGIME_SENSITIVITY,
             dispScaleMinPct:  config.dispScaleMinPct  ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_DISP_SCALE_MIN_PCT,
@@ -239,7 +234,6 @@ async function main() {
                 alpha:                   MARKET_ADAPTER.DYNAMIC_WEIGHT_ALPHA,
                 gain:                    MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN,
                 dispWeight:              MARKET_ADAPTER.DYNAMIC_WEIGHT_DW,
-                clipPercentile:         MARKET_ADAPTER.DYNAMIC_WEIGHT_CLIP_PERCENTILE,
                 regimeSensitivity:       MARKET_ADAPTER.DYNAMIC_WEIGHT_REGIME_SENSITIVITY,
                 minOutputThreshold:      MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_TREND_THRESHOLD,
                 outputClamp:             MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP,

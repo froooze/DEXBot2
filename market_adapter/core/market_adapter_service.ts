@@ -18,7 +18,6 @@ import { roundTo } from '../../modules/order/utils/math.js';
 
 import {
     computeAmaSlopeWeights,
-    computeAmaSlopeClipThreshold,
 } from './strategies/ama_slope_model.js';
 import {
     normalizeAtrPeriod,
@@ -31,7 +30,6 @@ import {
 } from './config_normalizers.js';
 import {
     buildKalmanVelocitySeries,
-    computeAbsolutePercentileThreshold,
 } from './signals/kalman_velocity_smoothing.js';
 import {
     resolveMaxAsymmetryFactor,
@@ -62,7 +60,6 @@ interface DynamicWeightsCfg extends JsonObj {
     alpha?: number;
     dw?: number;
     gain?: number;
-    clipPercentile?: number;
     dispScaleMinPct?: number;
     kalmanDispScaleMult?: number;
     kalmanDispThresholdMult?: number;
@@ -926,13 +923,6 @@ class MarketAdapterService {
             botAma, weightVariance, nowIso, cfg, bot, atrPeriod
         } = params;
 
-        // clipPercentile must stay inside (0, 100] — values above 100 would
-        // otherwise produce negative percentile indices (NaN thresholds)
-        // downstream, and <= 0 disables clipping.
-        const rawClipPercentile = cfg.clipPercentile ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_CLIP_PERCENTILE;
-        const clipPercentile = Number.isFinite(rawClipPercentile)
-            ? Math.max(0, Math.min(100, Number(rawClipPercentile)))
-            : MARKET_ADAPTER.DYNAMIC_WEIGHT_CLIP_PERCENTILE;
         const nz = cfg.amaSlope?.neutralZonePct ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_NEUTRAL_ZONE_PCT;
         const amaMaxS = cfg.amaSlope?.maxSlopePct ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT;
         // EMA on the Huber slope: one normalized read point shared by the slope
@@ -979,18 +969,15 @@ class MarketAdapterService {
             )
             : MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_DEFAULT;
 
-        // Percentile clip thresholds for the dynamic-weight *series* channels
-        // (AMA slopes below, Kalman velocities further down). The slope-offset
-        // path (computeAmaSlopeWeights -> range scaling / grid price offset)
-        // deliberately does not clip: its saturation clamp at maxSlopePct is
-        // the magnitude bound.
-        let amaClipThreshold = computeAmaSlopeClipThreshold(amaValues, botAma.erPeriod, lookbackBars, clipPercentile);
-        let kalClipThreshold = Infinity;
-
+        // No percentile clip anywhere in the slope pipeline: the saturation
+        // clamps at amaMaxSlopePct / kalMaxSlopePct are the magnitude bounds
+        // for both the slope-offset path (computeAmaSlopeWeights -> range
+        // scaling / grid price offset) and the dynamic-weight series channels.
+        // A historical-percentile clip in series with those clamps could only
+        // prevent saturation, never bound an outlier the clamps don't already
+        // bound — so it only sabotaged full-strength tilt in breakouts.
         // Stateless replay of the canonical Huber -> EMA slope series (the same
         // helper the DW research chart embeds). alpha=1 keeps raw Huber behavior.
-        // The series clip threshold intentionally stays based on the raw slope
-        // history, matching the research chart and avoiding a feedback loop.
         const amaSlopePctSeries = computeAmaSlopeEmaSeries(amaValues, botAma.erPeriod, lookbackBars, emaAlpha);
 
         const slopeCfg = {
@@ -1069,7 +1056,6 @@ class MarketAdapterService {
         const hasDirectionalOffset = mo > 0;
         const useAmaBlend = hasDirectionalOffset && alpha !== 0;
         const useKalmanBlend = hasDirectionalOffset && alpha !== 1;
-        const useClipThreshold = clipPercentile > 0;
 
         let kalmanSmoothedVelocityPct: (number | null)[] = new Array(kalmanHistory.length).fill(null);
         if (useKalmanBlend) {
@@ -1085,10 +1071,6 @@ class MarketAdapterService {
                 kalmanDispThresholdMult,
                 kalmanSmoothSpanPct,
             });
-
-            kalClipThreshold = useClipThreshold
-                ? computeAbsolutePercentileThreshold(kalmanSmoothedVelocityPct, clipPercentile, Infinity)
-                : Infinity;
         }
 
         const offsetClamp = mo;
@@ -1097,7 +1079,7 @@ class MarketAdapterService {
         // Per-bar directional offset series — canonical implementation shared
         // with the research chart and test harness (see dynamic_weight_series.ts).
         // The base inputs are identical for the real series and the AMA-only
-        // diagnostic; only the Kalman inputs and clip threshold differ.
+        // diagnostic; only the Kalman inputs differ.
         const seriesBaseInputs = {
             amaValues,
             // Shaped slope series: offsets use the same EMA-smoothed signal that
@@ -1106,7 +1088,6 @@ class MarketAdapterService {
             regimeMultipliers,
             lookbackBars,
             amaErPeriod: botAma.erPeriod,
-            amaClipThreshold,
             neutralZonePct: nz,
             amaMaxSlopePct: amaMaxS,
             kalmanMaxSlopePct: kalMaxS,
@@ -1124,7 +1105,6 @@ class MarketAdapterService {
             kalmanVelocityPct: kalmanSmoothedVelocityPct,
             kalmanDisplacementPct: kalmanHistory.map((kr) => kr.displacementRawPct),
             kalmanIsReady: kalmanHistory.map((kr) => kr.isReady),
-            kalClipThreshold,
         });
         const {
             combinedOffSeries,
@@ -1149,7 +1129,6 @@ class MarketAdapterService {
             kalmanVelocityPct: kalmanSmoothedVelocityPct.map(() => null),
             kalmanDisplacementPct: kalmanHistory.map(() => null),
             kalmanIsReady: kalmanHistory.map(() => false),
-            kalClipThreshold: Infinity,
         });
         const amaSlopeGated = slopeResult.isReady
             ? (useAmaBlend
@@ -1178,7 +1157,6 @@ class MarketAdapterService {
             },
         };
         const volatilityReport = {
-            clipPercentile,
             neutralZonePct: nz,
             volatilityThreshold,
             volatilityExponent,

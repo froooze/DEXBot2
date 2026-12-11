@@ -230,7 +230,7 @@ check('one-sided absolute bounds clamp only their side (mixed config)', () => {
 });
 
 // ── Accepted slope signal (range tilt input) ─────────────────
-check('accepted trend/offset come from the clipped slope, frozen between resets', () => {
+check('accepted trend/offset come from the saturated slope, frozen between resets', () => {
     // Warmup gate at bar 2 so the bootstrap already has a ready slope
     // (slope needs erPeriod + lookbackBars = 2 bars of history).
     const cfg = { ...SLOPE_CFG, priceDeltaThresholdPercent: 1000, maxSlopePct: 0.09, maxSlopeOffset: 0.5, neutralZonePct: 0, lookbackBars: 1, erPeriod: 1, warmupBars: 2 };
@@ -250,9 +250,9 @@ check('accepted trend/offset come from the clipped slope, frozen between resets'
 
 check('explicit zero maxSlopeOffset disables directional tilt instead of falling back', () => {
     const base = { maxSlopePct: 0.09, neutralZonePct: 0, maxSlopeOffset: 0 };
-    assert.strictEqual(gridSimSlopeSignal(0.09, Infinity, base).slopeOffset, 0);
+    assert.strictEqual(gridSimSlopeSignal(0.09, base).slopeOffset, 0);
     assert.strictEqual(
-        gridSimSlopeSignal(0.09, Infinity, { ...base, maxSlopeOffset: 0.5 }).slopeOffset,
+        gridSimSlopeSignal(0.09, { ...base, maxSlopeOffset: 0.5 }).slopeOffset,
         0.5,
     );
 });
@@ -300,17 +300,16 @@ check('EMA alpha below the live minimum is clamped before replay and reporting',
 
 check('gridSimSlopeSignal clamps to the configured max slope offset', () => {
     const cfg = { maxSlopePct: 0.09, neutralZonePct: 0, maxSlopeOffset: 0.5 };
-    const up = gridSimSlopeSignal(0.5, Infinity, cfg);
+    const up = gridSimSlopeSignal(0.5, cfg);
     assert.strictEqual(up.trend, 'UP');
     assert.ok(Math.abs(up.slopeOffset - 0.5) < 1e-12);
-    const legacyBound = gridSimSlopeSignal(0.5, 0.2, cfg);
-    assert.ok(Math.abs(legacyBound.slopePct - 0.5) < 1e-12, 'the delta trigger compares the UNCLIPPED slope');
-    assert.ok(Math.abs(legacyBound.clippedSlopePct - 0.5) < 1e-12, 'no percentile clip on the slope-offset path');
-    assert.ok(Math.abs(legacyBound.slopeOffset - 0.5) < 1e-12, 'unclipped slope saturates the offset');
-    const down = gridSimSlopeSignal(-0.5, Infinity, cfg);
+    assert.ok(Math.abs(up.slopePct - 0.5) < 1e-12, 'the delta trigger compares the UNCLIPPED slope');
+    assert.ok(Math.abs(up.clippedSlopePct - 0.5) < 1e-12, 'no percentile clip on the slope-offset path');
+    assert.ok(Math.abs(up.slopeOffset - 0.5) < 1e-12, 'unclipped slope saturates the offset');
+    const down = gridSimSlopeSignal(-0.5, cfg);
     assert.strictEqual(down.trend, 'DOWN');
     assert.ok(Math.abs(down.slopeOffset + 0.5) < 1e-12);
-    const none = gridSimSlopeSignal(null, Infinity, cfg);
+    const none = gridSimSlopeSignal(null, cfg);
     assert.strictEqual(none.slopePct, null);
     assert.strictEqual(none.slopeOffset, 0);
 });

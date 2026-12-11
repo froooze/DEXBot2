@@ -154,8 +154,6 @@ function testDynamicWeightSeriesConsumesShapedSeries() {
         amaValues: series,
         lookbackBars: LB,
         amaErPeriod: ER,
-        amaClipThreshold: Infinity,
-        kalClipThreshold: Infinity,
         neutralZonePct: 0,
         amaMaxSlopePct: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT,
         kalmanMaxSlopePct: MARKET_ADAPTER.DYNAMIC_WEIGHT_KALMAN_MAX_SLOPE_PCT,

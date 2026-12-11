@@ -112,7 +112,7 @@ const RENDERERS: Record<ChartCmd, ChartRenderer> = {
         usageBlurb: [
             'One-step dynamic-weight research chart (AMA slope + Kalman, Hurst/PE regime gate).',
             'A bot target feeds its resolved AMA config; research knobs (--alpha, --gain, --dw,',
-            '--lb, --clip) stay on analysis/analyze_dynamic_weight.js.',
+            '--lb) stay on analysis/analyze_dynamic_weight.js.',
         ],
     },
     vol: {

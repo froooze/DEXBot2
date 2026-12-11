@@ -17,7 +17,7 @@ const { computeRegimeMultiplier } = require('../market_adapter/core/strategies/r
 const { MARKET_ADAPTER } = require('../modules/constants');
 const { calculateAMA, getAmaWarmupBars } = require('../market_adapter/core/strategies/ama');
 const { KalmanTrendAnalyzer } = require('../analysis/trend_detection/kalman_trend_analyzer');
-const { buildKalmanVelocitySeries, computeAbsolutePercentileThreshold } = require('../analysis/trend_detection/kalman_velocity_smoothing');
+const { buildKalmanVelocitySeries } = require('../analysis/trend_detection/kalman_velocity_smoothing');
 const { computeDynamicWeightSeries } = require('../market_adapter/core/strategies/dynamic_weight_series');
 const { sleepUntilAlignedBoundary, computeStartupDelayMs, evaluateStartupSleep } = require('../market_adapter/test_helpers');
 const { roundToDecimals } = require('../modules/order/utils/math');
@@ -119,7 +119,6 @@ function buildDynamicWeightParityInputs(candles, cfg, botAma) {
     const atr = calculateATR(candles, atrPeriod);
     const weightVariance = Number.isFinite(atr) && amaPrice > 0 ? (atr / amaPrice) : 0;
 
-    const clipPercentile = cfg.clipPercentile ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_CLIP_PERCENTILE;
     const nz = cfg.amaSlope?.neutralZonePct ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_NEUTRAL_ZONE_PCT;
     const amaSlopeMaxPct = cfg.amaSlope?.maxSlopePct
         ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT;
@@ -134,23 +133,8 @@ function buildDynamicWeightParityInputs(candles, cfg, botAma) {
         lookbackBars,
         amaFastPeriod
     );
-    const amaSlopeReadyBars = Math.ceil(amaErPeriod) + lookbackBars;
     const emaAlpha = normalizeAmaSlopeEmaAlpha(cfg.amaSlope?.emaAlpha ?? cfg.amaSlopeEmaAlpha);
     const amaSlopePctSeries = computeAmaSlopeEmaSeries(amaValues, amaErPeriod, lookbackBars, emaAlpha);
-
-    let amaClipThreshold = Infinity;
-    if (clipPercentile > 0 && amaValues.length > amaSlopeReadyBars) {
-        const amaSlopes = [];
-        for (let i = amaSlopeReadyBars; i < amaValues.length; i++) {
-            const slopePct = computeHuberWindowSlopePct(amaValues, i, lookbackBars);
-            if (Number.isFinite(slopePct)) amaSlopes.push(Math.abs(slopePct));
-        }
-        if (amaSlopes.length > 0) {
-            amaSlopes.sort((a, b) => a - b);
-            const idx = Math.min(Math.floor((100 - clipPercentile) / 100 * amaSlopes.length), amaSlopes.length - 1);
-            amaClipThreshold = amaSlopes[idx];
-        }
-    }
 
     const slopeCfg = {
         ...(cfg.amaSlope || {}),
@@ -187,12 +171,6 @@ function buildDynamicWeightParityInputs(candles, cfg, botAma) {
         kalmanDispThresholdMult: cfg.kalmanDispThresholdMult ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_KALMAN_DISP_THRESHOLD_MULT_DEFAULT,
         kalmanSmoothSpanPct: cfg.kalmanSmoothSpanPct ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_KALMAN_SMOOTH_SPAN_PCT_DEFAULT,
     });
-    const kalClipThreshold = computeAbsolutePercentileThreshold(
-        kalmanSmoothedVelocityPct,
-        clipPercentile,
-        Infinity
-    );
-
     const regimeSensitivity = cfg.regimeSensitivity ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_REGIME_SENSITIVITY;
     const absoluteThreshold = cfg.absoluteThreshold ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_ABSOLUTE_THRESHOLD_DEFAULT;
     const regimeMultipliers = new Array(closes.length).fill(1.0);
@@ -232,8 +210,6 @@ function buildDynamicWeightParityInputs(candles, cfg, botAma) {
         regimeMultipliers,
         lookbackBars,
         amaErPeriod,
-        amaClipThreshold,
-        kalClipThreshold,
         neutralZonePct: nz,
         amaMaxSlopePct: amaSlopeMaxPct,
         kalmanMaxSlopePct: kalmanSlopeMaxPct,
@@ -262,8 +238,6 @@ function buildDynamicWeightParityInputs(candles, cfg, botAma) {
         regimeMultipliers,
         lookbackBars,
         amaErPeriod,
-        amaClipThreshold,
-        kalClipThreshold,
         neutralZonePct: nz,
         amaMaxSlopePct: amaSlopeMaxPct,
         kalmanMaxSlopePct: kalmanSlopeMaxPct,
@@ -5445,7 +5419,6 @@ async function testDynamicWeightChartParityMatchesLiveService() {
         minOutputThreshold: 0.08,
         regimeSensitivity: 1.0,
         maxSlopeOffset: 0.5,
-        clipPercentile: 10,
         kalmanSmoothPct: 60,
         kalmanDispScaleMult: 1.7,
         kalmanDispThresholdMult: 1.15,

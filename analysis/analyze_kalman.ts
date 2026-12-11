@@ -144,7 +144,7 @@ async function main() {
         }
 
         // ── Generate chart ───────────────────────────────────────────────────
-        const html = generateHTML({ allResults, amaConfig, clipPct: MARKET_ADAPTER.DYNAMIC_WEIGHT_CLIP_PERCENTILE }, 'Kalman Trend Analysis');
+        const html = generateHTML({ allResults, amaConfig }, 'Kalman Trend Analysis');
         writeChartFile(config.chartFile, html);
 
         if (!config.quiet) console.log(savedLine(CLI_TAGS.kalman, 'Chart', toFileUrl(config.chartFile)));

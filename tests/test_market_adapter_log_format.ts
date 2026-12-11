@@ -55,7 +55,6 @@ function testBuildDynamicWeightTuningLogFormatsKnobs() {
         volatilityThreshold: 0.1,
         volatilityExponent: 0.5,
         volatilityScaleX: 10,
-        clipPercentile: 10,
         neutralZonePct: 0.02,
         minOutputThreshold: 0.08,
         regimeSensitivity: 1,

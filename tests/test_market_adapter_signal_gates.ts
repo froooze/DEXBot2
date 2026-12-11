@@ -374,7 +374,6 @@ function testDynamicWeightChartUsesErPlusLookbackWarmup() {
         'chart payload should expose the full AMA warmup window'
     );
     assert.strictEqual(payload.amaSlopeReadyBars, 1 + payload.lookbackBars, 'chart payload should expose the ER-plus-lookback readiness gate');
-    assert.strictEqual(payload.amaPercentiles[100], 3, 'AMA clip percentiles should start once ER-plus-lookback bars are available');
     assert.match(html, /data\.amaErPeriod/, 'interactive chart should use the AMA ER period in its readiness gate');
     assert.match(
         html,
@@ -383,7 +382,7 @@ function testDynamicWeightChartUsesErPlusLookbackWarmup() {
     );
 }
 
-function testDynamicWeightChartDisablesAmaClipWithoutStaleCap() {
+function testDynamicWeightChartHasNoPercentileClip() {
     const html = generateHTML({
         allResults: [
             { timestamp: '2026-01-01T00:00:00Z', price: 100, ama3Price: 100, amaSlopePct: 999, velocityPct: null, displacementPct: null, isReady: false, signal: 'NEUTRAL' },
@@ -391,19 +390,14 @@ function testDynamicWeightChartDisablesAmaClipWithoutStaleCap() {
         ],
         amaConfig: { erPeriod: 1, slowPeriod: 1 },
         amaWeightConfig: { lookbackBars: 1 },
-        clipPct: 0,
     }, 'Dynamic Weight Clip Test');
 
-    // The AMA clip threshold must always come from the canonical
-    // computeAmaSlopeClipThreshold (Infinity when clipping is off), never from a
-    // stale generation-time percentile cap that no longer matches the current
-    // lookback. Regression guard for the clipPct===0 / lookback-knob bug.
-    assert.doesNotMatch(html, /currentAmaClipThreshold/, 'chart must not keep a stale AMA clip cap');
-    assert.match(
-        html,
-        /amaClipThreshold: dynamicClipThreshold,/,
-        'AMA clip threshold should always come from the canonical recompute'
-    );
+    // The percentile clip was removed everywhere: no clip% knob, no clip
+    // thresholds in the series inputs, no percentile payload tables. The
+    // saturation clamps at amaS%/kalS% are the only magnitude bounds.
+    assert.doesNotMatch(html, /clip-slider|clip%|currentClipPct/, 'chart must not expose a clip knob or clip state');
+    assert.doesNotMatch(html, /amaClipThreshold|kalClipThreshold|ClipThreshold|PercentileThreshold/, 'chart must not thread percentile clip thresholds into the series');
+    assert.doesNotMatch(html, /amaPercentiles|kalPercentiles/, 'chart payload must not carry percentile tables');
     // The old two-point estimator is no longer called by this page.
     assert.doesNotMatch(
         html,
@@ -480,8 +474,6 @@ function testDynamicWeightChartKeepsGainLinearAtEnd() {
         regimeMultipliers: [1.0, 1.0, 1.0, 1.0, 1.0],
         lookbackBars: 1,
         amaErPeriod: 1,
-        amaClipThreshold: Infinity,
-        kalClipThreshold: Infinity,
         neutralZonePct: 0,
         amaMaxSlopePct: 0.085,
         kalmanMaxSlopePct: 0.8,
@@ -804,7 +796,7 @@ function main() {
     testKalmanWarmupIsConfigurable();
     testRegimeMultiplierReturnsSeries();
     testDynamicWeightChartUsesErPlusLookbackWarmup();
-    testDynamicWeightChartDisablesAmaClipWithoutStaleCap();
+    testDynamicWeightChartHasNoPercentileClip();
     testDynamicWeightChartRegimeParityWithLiveGate();
     testDynamicWeightChartKeepsGainLinearAtEnd();
     testDynamicWeightChartWiresEmaThroughCopyPasteReset();

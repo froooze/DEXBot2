@@ -10,7 +10,7 @@
  * (AMA slope + Kalman blend, Hurst/PE regime gate) instead of a TradingView
  * chart. Output: analysis/charts/dw_<bot|pool_<id>|<a>_<b>>_1h_<N>m.html
  *
- * Research knobs (--alpha, --gain, --dw, --lb, --clip) intentionally stay on
+ * Research knobs (--alpha, --gain, --dw, --lb) intentionally stay on
  * the analyzer itself — call it directly for parameter sweeps:
  *   node dist/analysis/analyze_dynamic_weight.js --file <candles.json> --alpha 0.6
  *

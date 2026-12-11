@@ -3,10 +3,9 @@
 import { DEFAULT_CONFIG, MARKET_ADAPTER } from '../../modules/constants.js';
 import { getAmaWarmupBars } from '../../market_adapter/core/strategies/ama.js';
 import { bilinearInterpolate } from '../../market_adapter/core/strategies/regime_interp.js';
-import { computeDynamicWeightSeries, computeHuberWindowSlopePct, computeAmaSlopeEmaSeries, computeAmaSlopeClipThreshold, echoLatchSeries, roundToN } from '../../market_adapter/core/strategies/dynamic_weight_series.js';
+import { computeDynamicWeightSeries, computeHuberWindowSlopePct, computeAmaSlopeEmaSeries, echoLatchSeries, roundToN } from '../../market_adapter/core/strategies/dynamic_weight_series.js';
 import {
     buildKalmanVelocitySeries,
-    computeAbsolutePercentileThreshold,
     resolveKalmanVelocitySmoothingConfig,
     smoothKalmanVelocityPoint,
 } from '../../market_adapter/core/signals/kalman_velocity_smoothing.js';
@@ -15,7 +14,7 @@ import { sharedChartCSS } from '../chart_css.js';
 import { Y_AXIS_SIZE, makeCursorConfig, bindHoverStateFn, wireChartEvents, zoomResetScript, sizeChartsFn, formatTimeLabelFn, refreshChartsPreservingZoomFn } from '../chart_ui.js';
 
 // Lookback slider bounds, shared with the research runner so its precomputed
-// slope/percentile arrays are built with the same window the chart displays.
+// slope arrays are built with the same window the chart displays.
 // Same bounds the bot editor uses (single source of truth in constants).
 const CHART_LOOKBACK_BARS_BOUNDS = {
     MIN: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN,
@@ -27,13 +26,11 @@ const CHART_LOOKBACK_BARS_BOUNDS = {
 const EMBEDDED_SHARED_FUNCS = embedFunctionSources([
     computeHuberWindowSlopePct,
     computeAmaSlopeEmaSeries,
-    computeAmaSlopeClipThreshold,
     bilinearInterpolate,
     echoLatchSeries,
     buildKalmanVelocitySeries,
     resolveKalmanVelocitySmoothingConfig,
     smoothKalmanVelocityPoint,
-    computeAbsolutePercentileThreshold,
     computeDynamicWeightSeries,
     roundToN,
 ]);
@@ -65,7 +62,6 @@ interface DynWeightCfg {
     amaLookbackBars?: number;
     amaMaxSlopePct?: number;
     kalmanMaxSlopePct?: number;
-    clipPercentile?: number;
     minOutputThreshold?: number;
     outputClamp?: number;
     outputClampMax?: number;
@@ -83,7 +79,6 @@ interface DynamicWeightChartInput {
     alpha?: number;
     gain?: number;
     dispWeight?: number;
-    clipPct?: number;
     minOutputThreshold?: number;
     outputClamp?: number;
     outputClampMax?: number;
@@ -128,7 +123,6 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         ? Math.max(AMA_MS_MAX_FLOOR, configuredAmaMs)
         : AMA_MS_MAX_FLOOR;
     const KAL_MS_MIN = 0.75,  KAL_MS_MAX = 1.5;
-    const CLIP_PCT_MAX = 20;
     const TH_MIN = 0,         TH_MAX = 0.5;
     const KF_MIN = 0,         KF_MAX = 200;
     const KFD_MIN = 1.0,      KFD_MAX = 3.0;
@@ -150,7 +144,6 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         lookbackBars:           [LB_MIN, LB_MAX],
         amaMaxSlopePct:         [AMA_MS_MIN, AMA_MS_MAX],
         kalmanMaxSlopePct:      [KAL_MS_MIN, KAL_MS_MAX],
-        clipPct:                [0, CLIP_PCT_MAX],
         minOutputThreshold:     [TH_MIN, TH_MAX],
         kalmanSmoothPct:        [KF_MIN, KF_MAX],
         kalmanDispScaleMult:    [KFD_MIN, KFD_MAX],
@@ -174,7 +167,6 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         ?? ma.kalmanMaxSlopePct
         ?? defaultAmaMaxSlopePct
         ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_KALMAN_MAX_SLOPE_PCT;
-    const defaultClipPct      = data.clipPct          ?? ma.clipPercentile ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_CLIP_PERCENTILE;
     const defaultMinOutputThresholdRaw = data.minOutputThreshold ?? ma.minOutputThreshold ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_TREND_THRESHOLD;
     const defaultMinOutputThreshold = Math.min(Math.max(defaultMinOutputThresholdRaw, TH_MIN), TH_MAX);
     const defaultOutputClamp = data.outputClamp ?? ma.outputClamp ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP;
@@ -291,24 +283,6 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
 
     const realBarCount = results.length;
 
-    function buildPercentiles(arr: Array<number | null>, startIndex = 0) {
-        const safeStartIndex = Math.max(0, Math.min(realBarCount, Math.ceil(startIndex)));
-        const sorted: number[] = [];
-        for (let i = safeStartIndex; i < realBarCount; i++) { const v = arr[i]; if (v != null) sorted.push(Math.abs(v)); }
-        sorted.sort((a, b) => a - b);
-        // Empty pool → Infinity: the live percentile lookup treats an empty
-        // history as "no clipping" (percentileFromSorted returns Infinity);
-        // collapsing to 0 here would clip every slope to ±0 instead.
-        if (sorted.length === 0) return new Array(101).fill(Infinity);
-        const pcts: number[] = [];
-        for (let p = 0; p <= 100; p++) {
-            const idx = Math.min(Math.floor(sorted.length * p / 100), sorted.length - 1);
-            pcts.push(sorted[idx]);
-        }
-        return pcts;
-    }
-    const amaPercentiles = buildPercentiles(amaSlopePct, amaSlopeReadyBars);
-    const kalPercentiles = buildPercentiles(kalmanVelocityPct);
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -337,7 +311,6 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         .ctrl label { color: #8b949e; font-size: 10px; min-width: 24px; text-align: right; margin-right: 2px; }
         .ctrl.alpha label { min-width: 8px; }
         .ctrl.ms label { min-width: 32px; }
-        .ctrl.clip label { min-width: 30px; }
         .ctrl.off label { min-width: 24px; }
         .ctrl.regime label { min-width: 24px; }
         .ctrl input[type="range"] { width: 80px; height: 3px; }
@@ -395,8 +368,6 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         #paste-confirm-apply { background: #1f4e23 !important; color: #3fb950 !important; border-color: #3fb950 !important; }
         #paste-confirm-apply:hover { background: #2ea043 !important; color: #fff !important; }
 
-        .ctrl.clip input[type="range"] { accent-color: #da3633; }
-        .ctrl.clip .val { color: #da3633; }
         .ctrl.regime input[type="range"] { accent-color: #d2a8ff; }
         .ctrl.regime .val { color: #d2a8ff; }
         .row-break { flex-basis: 100%; height: 0; }
@@ -454,7 +425,6 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
                 <div class="ctrl lb"><label for="lb-slider">lb</label><input type="range" id="lb-slider" min="0" max="1000" value="${lbInitSlider}" title="Lookback Bars (${LB_MIN}-${LB_MAX})"><span class="val" id="lb-value">${lookbackBars}</span></div>
                 <div class="ctrl sema"><label for="ema-slider">ema</label><input type="range" id="ema-slider" min="0" max="1000" value="${emaInitSlider}" title="Stateful AMA slope EMA alpha (log scale): left = 1.00 off, right = ${EMA_MIN.toFixed(3)} = ${EMA_EQ_BARS}-bar equivalent (alpha = 2/(N+1)). Applied to both the plotted slope and the AMA offset channel."><span class="val" id="ema-value">${clampedEma >= EMA_MAX - 1e-9 ? 'off' : clampedEma.toFixed(3)}</span></div>
                 <div class="ctrl ms-ama"><label for="ama-ms-slider">amaS%</label><input type="range" id="ama-ms-slider" min="0" max="1000" value="${amaMsInitSlider}" title="AMA Max Slope % per bar (${AMA_MS_MIN}-${AMA_MS_MAX})"><span class="val" id="ama-ms-value">${defaultAmaMaxSlopePct.toFixed(4)}</span></div>
-                <div class="ctrl clip"><label for="clip-slider">clip%</label><input type="range" id="clip-slider" min="0" max="${CLIP_PCT_MAX}" value="${Math.min(defaultClipPct, CLIP_PCT_MAX)}" title="Outlier clip for the dynamic-weight series channels (AMA + Kalman). Does not affect the slope offset / range scaling, which saturates at amaS% unclipped."><span class="val" id="clip-value">${Math.min(defaultClipPct, CLIP_PCT_MAX)}%</span></div>
 
                 <div class="group-sep"></div>
                 <div class="ctrl th"><label for="th-slider">th%</label><input type="range" id="th-slider" min="0" max="${TH_MAX * 100}" value="${Math.round(defaultMinOutputThreshold * 100)}" title="Minimum pre-gain blended output required before the signal is allowed through (${TH_MIN.toFixed(2)}-${TH_MAX.toFixed(2)})"><span class="val" id="th-value">${defaultMinOutputThreshold.toFixed(2)}</span></div>
@@ -487,7 +457,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         </div>
     </div>
 
-    <script id="payload" type="application/json">${serializeJsonForScript({ dates, prices, hurstArr, peArr, hurstSegments, peSegments, ama3Prices, amaSeedSmaLine, kalmanVelocityPctRaw, kalmanVelocityPct, kalmanDisplacementPct, kalmanIsReady, signals, alpha: defaultAlpha, gain: defaultGain, kalmanSmoothPct: defaultKalmanSmoothPct, kalmanDispScaleMult: defaultKalmanDispScaleMult, kalmanDispThresholdMult: defaultKalmanDispThresholdMult, kalmanSmoothSpanPct: defaultKalmanSmoothSpanPct, signalConfirmBars: defaultSignalConfirmBars, neutralZonePct: defaultNeutralZone, dispWeight: defaultDispWeight, amaMaxSlopePct: defaultAmaMaxSlopePct, kalmanMaxSlopePct: defaultKalmanMaxSlopePct, clipPct: defaultClipPct, minOutputThreshold: defaultMinOutputThreshold, outputClamp: defaultOutputClamp, outputClampBase: defaultOutputClamp, outputClampMax: data.outputClampMax ?? ma.outputClampMax ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX, regimeSensitivity: defaultRegimeSensitivity, absoluteThreshold: defaultAbsoluteThreshold, lookbackBars, amaErPeriod, amaSlowPeriod, amaWarmupBars, amaSlopeReadyBars, realBarCount, amaPercentiles, kalPercentiles, amaSlopeLogMin: AMA_MS_LOG_MIN_N, amaSlopeLogMax: AMA_MS_LOG_MAX_N, kalSlopeLogMin: KAL_MS_LOG_MIN_N, kalSlopeLogMax: KAL_MS_LOG_MAX_N, lbLogMin: LB_LOG_MIN_N, lbLogMax: LB_LOG_MAX_N, sliderRanges: SLIDER_RANGES, amaSlopeEmaAlpha: clampedEma, dispScaleMinPct: defaultDispScaleMinPct, weightMin: MARKET_ADAPTER.DYNAMIC_WEIGHT_MIN_WEIGHT, weightMax: MARKET_ADAPTER.DYNAMIC_WEIGHT_MAX_WEIGHT, marketAdapter: ma, amaWeightConfig, hNodes: [0.5 + MARKET_ADAPTER.HURST_ZONE_BAND, 0.5, 0.5 - MARKET_ADAPTER.HURST_ZONE_BAND], pNodes: MARKET_ADAPTER.PE_NODES, regimeTable: MARKET_ADAPTER.REGIME_TABLE })}</script>
+    <script id="payload" type="application/json">${serializeJsonForScript({ dates, prices, hurstArr, peArr, hurstSegments, peSegments, ama3Prices, amaSeedSmaLine, kalmanVelocityPctRaw, kalmanVelocityPct, kalmanDisplacementPct, kalmanIsReady, signals, alpha: defaultAlpha, gain: defaultGain, kalmanSmoothPct: defaultKalmanSmoothPct, kalmanDispScaleMult: defaultKalmanDispScaleMult, kalmanDispThresholdMult: defaultKalmanDispThresholdMult, kalmanSmoothSpanPct: defaultKalmanSmoothSpanPct, signalConfirmBars: defaultSignalConfirmBars, neutralZonePct: defaultNeutralZone, dispWeight: defaultDispWeight, amaMaxSlopePct: defaultAmaMaxSlopePct, kalmanMaxSlopePct: defaultKalmanMaxSlopePct, minOutputThreshold: defaultMinOutputThreshold, outputClamp: defaultOutputClamp, outputClampBase: defaultOutputClamp, outputClampMax: data.outputClampMax ?? ma.outputClampMax ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX, regimeSensitivity: defaultRegimeSensitivity, absoluteThreshold: defaultAbsoluteThreshold, lookbackBars, amaErPeriod, amaSlowPeriod, amaWarmupBars, amaSlopeReadyBars, realBarCount, amaSlopeLogMin: AMA_MS_LOG_MIN_N, amaSlopeLogMax: AMA_MS_LOG_MAX_N, kalSlopeLogMin: KAL_MS_LOG_MIN_N, kalSlopeLogMax: KAL_MS_LOG_MAX_N, lbLogMin: LB_LOG_MIN_N, lbLogMax: LB_LOG_MAX_N, sliderRanges: SLIDER_RANGES, amaSlopeEmaAlpha: clampedEma, dispScaleMinPct: defaultDispScaleMinPct, weightMin: MARKET_ADAPTER.DYNAMIC_WEIGHT_MIN_WEIGHT, weightMax: MARKET_ADAPTER.DYNAMIC_WEIGHT_MAX_WEIGHT, marketAdapter: ma, amaWeightConfig, hNodes: [0.5 + MARKET_ADAPTER.HURST_ZONE_BAND, 0.5, 0.5 - MARKET_ADAPTER.HURST_ZONE_BAND], pNodes: MARKET_ADAPTER.PE_NODES, regimeTable: MARKET_ADAPTER.REGIME_TABLE })}</script>
 
     <script>
         const data = JSON.parse(document.getElementById('payload').textContent);
@@ -548,16 +518,6 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
             return Math.round(((clamped - SR.gain[0]) / (SR.gain[1] - SR.gain[0])) * 1000);
         };
 
-        let currentClipPct = data.clipPct ?? ${JSON.stringify(defaultClipPct)};
-        // The AMA clip threshold always comes from dynamicClipThreshold, which
-        // recalcInputs() recomputes via the canonical
-        // computeAmaSlopeClipThreshold (Infinity when clipping is disabled,
-        // matching the live adapter). This clip feeds only the dynamic-weight
-        // series channels; the live slope-offset/range-scaling path
-        // (computeAmaSlopeWeights) is unclipped. No separate clipPct==0
-        // branch is needed.
-        let currentKalClipThreshold = currentClipPct === 0 ? Infinity : data.kalPercentiles[100 - currentClipPct];
-
         // AMA slope EMA control. Default comes from MARKET_ADAPTER (0.2);
         // alpha 1 = raw Huber (off). Applied in recalcInputs() and fed to
         // computeDynamicWeightSeries via amaSlopePctSeries so the plotted
@@ -601,11 +561,10 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         const echoCombinedBuy  = new Array(data.dates.length).fill(null);
         const currentMults    = new Array(data.dates.length).fill(null);
         let currentOutputAxisMax = 0.5;
-        let dynamicClipThreshold = Infinity;
 
         // Shared Kalman velocity smoothing (smoothKalmanVelocityPoint /
-        // buildKalmanVelocitySeries / resolveKalmanVelocitySmoothingConfig /
-        // computeAbsolutePercentileThreshold injected above).
+        // buildKalmanVelocitySeries / resolveKalmanVelocitySmoothingConfig
+        // injected above).
         function recalcKalmanVelocity() {
             const rawSeries = data.kalmanVelocityPctRaw || data.kalmanVelocityPct;
             const dispSeries = data.kalmanDisplacementPct;
@@ -622,14 +581,6 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
             for (let i = 0; i < data.dates.length; i++) {
                 currentKalmanVelocityPct[i] = smoothed[i] ?? null;
             }
-        }
-
-        function recalcKalmanClipThreshold() {
-            currentKalClipThreshold = computeAbsolutePercentileThreshold(
-                currentKalmanVelocityPct,
-                currentClipPct,
-                Infinity
-            );
         }
 
         function signalDirectionForIndex(i) {
@@ -708,17 +659,9 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
 
         function recalcInputs() {
             recalcKalmanVelocity();
-            recalcKalmanClipThreshold();
             recalcLatchedSignals();
             const lb = currentLookbackBars;
             const amaErWarmup = Math.max(0, Number.isFinite(data.amaErPeriod) ? Math.ceil(data.amaErPeriod) : ${JSON.stringify(MARKET_ADAPTER.AMAS[MARKET_ADAPTER.DEFAULT_AMA_KEY as keyof typeof MARKET_ADAPTER.AMAS].erPeriod)});
-
-            // Recompute the series clip threshold based on current lookback —
-            // canonical implementation (computeAmaSlopeClipThreshold injected
-            // above), shared with the live market adapter service's weight
-            // series. Trailing padded nulls beyond realBarCount are skipped
-            // by its finiteness guards.
-            dynamicClipThreshold = computeAmaSlopeClipThreshold(currentAmaSource, amaErWarmup, lb, currentClipPct);
 
             // Canonical Huber -> EMA slope series, embedded from the same
             // helper the live market adapter calls. alpha 1 = raw Huber.
@@ -760,8 +703,6 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
                 amaSlopePctSeries: dynamicAmaSlopePct,
                 lookbackBars: currentLookbackBars,
                 amaErPeriod: data.amaErPeriod,
-                amaClipThreshold: dynamicClipThreshold,
-                kalClipThreshold: currentKalClipThreshold,
                 neutralZonePct: currentNz,
                 amaMaxSlopePct: currentAmaMaxSlopePct,
                 kalmanMaxSlopePct: currentKalmanMaxSlopePct,
@@ -1088,7 +1029,6 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
             document.getElementById('kdt-slider').value = Math.round(currentKalmanDispThresholdMult * 100);
             document.getElementById('kfs-slider').value = currentKalmanSmoothSpanPct;
             document.getElementById('cf-slider').value = currentSignalConfirmBars;
-            document.getElementById('clip-slider').value = currentClipPct;
             document.getElementById('ema-slider').value = emaValToSlider(currentAmaSlopeEmaAlpha);
             document.getElementById('ema-value').textContent = formatEmaLabel(currentAmaSlopeEmaAlpha);
             document.getElementById('nz-slider').value = Math.round(currentNz * 100);
@@ -1272,20 +1212,6 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
                 onSliderChange();
             });
 
-            document.getElementById('clip-slider').addEventListener('input', (e) => {
-                currentClipPct = parseInt(e.target.value, 10);
-                if (currentClipPct === 0) {
-                    currentKalClipThreshold = Infinity;
-                } else {
-                    // AMA clip threshold for clipPct>0 comes from the canonical
-                    // computeAmaSlopeClipThreshold inside recalcInputs() —
-                    // no percentile-table store needed here.
-                    recalcKalmanClipThreshold();
-                }
-                document.getElementById('clip-value').textContent = currentClipPct + '%';
-                onSliderChange();
-            });
-
             document.getElementById('ema-slider').addEventListener('input', (e) => {
                 currentAmaSlopeEmaAlpha = emaSliderToVal(parseInt(e.target.value, 10));
                 document.getElementById('ema-value').textContent = formatEmaLabel(currentAmaSlopeEmaAlpha);
@@ -1373,16 +1299,6 @@ function applyParams(p, btn) {
                     document.getElementById('cf-slider').value = currentSignalConfirmBars;
                     document.getElementById('cf-value').textContent = currentSignalConfirmBars;
                 }
-                if (p.clipPct != null) {
-                    currentClipPct = Math.max(SR.clipPct[0], Math.min(SR.clipPct[1], Math.round(p.clipPct)));
-                    document.getElementById('clip-slider').value = currentClipPct;
-                    document.getElementById('clip-value').textContent = currentClipPct + '%';
-                    if (currentClipPct === 0) {
-                        currentKalClipThreshold = Infinity;
-                    } else {
-                        recalcKalmanClipThreshold();
-                    }
-                }
                 if (p.amaSlopeEmaAlpha != null) {
                     currentAmaSlopeEmaAlpha = Math.max(SR.amaSlopeEmaAlpha[0], Math.min(SR.amaSlopeEmaAlpha[1], p.amaSlopeEmaAlpha));
                     document.getElementById('ema-slider').value = emaValToSlider(currentAmaSlopeEmaAlpha);
@@ -1424,7 +1340,6 @@ function applyParams(p, btn) {
                     kalmanDispThresholdMult: 'kdt',
                     kalmanSmoothSpanPct: 'kfs',
                     signalConfirmBars: 'cf',
-                    clipPct: 'clip%',
                     amaSlopeEmaAlpha: 'ema',
                     neutralZonePct: 'nz%',
                     regimeSensitivity: 'regime',
@@ -1478,7 +1393,6 @@ function applyParams(p, btn) {
                 kalmanDispThresholdMult: defaultKalmanDispThresholdMult,
                 kalmanSmoothSpanPct: defaultKalmanSmoothSpanPct,
                 signalConfirmBars: defaultSignalConfirmBars,
-                clipPct: defaultClipPct,
                 amaSlopeEmaAlpha: clampedEma,
                 neutralZonePct: defaultNeutralZone,
                 regimeSensitivity: defaultRegimeSensitivity,
@@ -1500,7 +1414,6 @@ function applyParams(p, btn) {
                     kalmanDispThresholdMult: +currentKalmanDispThresholdMult.toFixed(2),
                     kalmanSmoothSpanPct: currentKalmanSmoothSpanPct,
                     signalConfirmBars: currentSignalConfirmBars,
-                    clipPct:           currentClipPct,
                     // Keep full precision: the log-scale minimum rounds at 3 decimals.
                     amaSlopeEmaAlpha:  currentAmaSlopeEmaAlpha,
                     neutralZonePct:    +currentNz.toFixed(3),

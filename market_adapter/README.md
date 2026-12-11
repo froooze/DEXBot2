@@ -223,7 +223,7 @@ Override any `MARKET_ADAPTER` constant by adding a matching key under `MARKET_AD
 {
   "MARKET_ADAPTER": {
     "AMA_DELTA_THRESHOLD_PERCENT": 2.0,
-    "DYNAMIC_WEIGHT_CLIP_PERCENTILE": 5
+    "DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT": 0.15
   }
 }
 ```
@@ -835,7 +835,6 @@ Main override knobs live in `profiles/market_adapter_settings.json`:
 | `amaSlope.maxSlopePct` | Average AMA slope saturation |
 | `amaSlopeDeltaThresholdPercent` | Average AMA slope delta threshold for slope-based resets |
 | `minOutputThreshold` | Minimum trend output before directional shift applies |
-| `clipPercentile` | Outlier filter for the dynamic-weight series AMA/Kalman channels (clips top N% of values); does not affect the slope offset / range scaling, which saturates at `amaSlope.maxSlopePct` unclipped |
 | `absoluteThreshold` | Dead band before regime filtering |
 | `atrPeriod` | ATR lookback |
 | `volatilityExponent` | ATR penalty exponent |
@@ -940,7 +939,7 @@ amaWarmupBars = erPeriod + convergenceBars + lookbackBars
 | `convergenceBars` | Bars to decay 99 % of the cold-start initialisation bias |
 | `lookbackBars` | Extra lookback for slope/trend analysis (AMA slope, ATR) |
 
-For **AMA slope readiness and series percentile clipping**, the earlier gate is:
+For **AMA slope readiness**, the earlier gate is:
 
 ```
 amaSlopeReadyBars = erPeriod + lookbackBars

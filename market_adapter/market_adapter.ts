@@ -326,7 +326,6 @@ function applyMarketAdapterOverrides(target: AdapterTargetCfg, overrides: Adapte
         'minOutputThreshold',
         'volatilityExponent',
         'volatilityScaleX',
-        'clipPercentile',
         'regimeSensitivity',
         'hurstZoneBand',
         'alpha',

@@ -125,25 +125,4 @@ function buildKalmanVelocitySeries(kalmanHistory: KalmanHistoryPoint[] | null | 
     return series;
 }
 
-function computeAbsolutePercentileThreshold(series: (number | null | undefined)[], clipPercentile: number, fallback = Infinity) {
-    if (!(clipPercentile > 0)) return fallback;
-
-    const magnitudes: number[] = [];
-    for (const value of series || []) {
-        if (value != null && Number.isFinite(value)) magnitudes.push(Math.abs(value));
-    }
-    if (magnitudes.length === 0) return fallback;
-
-    magnitudes.sort((a, b) => a - b);
-    // Clamp both the percentile and the resulting index: a misconfigured
-    // clipPercentile above 100 would otherwise produce a negative index
-    // (undefined threshold -> NaN propagation into offsets).
-    const pct = Math.min(clipPercentile, 100);
-    const idx = Math.max(0, Math.min(
-        Math.floor((100 - pct) / 100 * magnitudes.length),
-        magnitudes.length - 1
-    ));
-    return magnitudes[idx];
-}
-
-export { buildKalmanVelocitySeries, computeAbsolutePercentileThreshold, resolveKalmanVelocitySmoothingConfig, smoothKalmanVelocityPoint, KALMAN_VELOCITY_DEFAULTS }
+export { buildKalmanVelocitySeries, resolveKalmanVelocitySmoothingConfig, smoothKalmanVelocityPoint, KALMAN_VELOCITY_DEFAULTS }

@@ -119,10 +119,10 @@ function gridSimNonNegativeInt(value: unknown, fallback: number): number {
  * Average AMA slope in %/bar plus the trend/offset the grid build would use
  * for that bar, mirroring `computeAmaSlopeWeights` (neutral zone → trend →
  * slopeOffset on the unclipped slope; the saturation clamp at maxSlopePct
- * is the magnitude bound). The legacy second parameter is accepted for
- * call-site compatibility but ignored.
+ * is the magnitude bound). There is no percentile clip anywhere in the
+ * slope pipeline.
  */
-function gridSimSlopeSignal(slopePct: unknown, _clipThreshold: unknown, cfg: GridSimCfg) {
+function gridSimSlopeSignal(slopePct: unknown, cfg: GridSimCfg) {
     const maxSlopePct = gridSimPositiveNumber(cfg?.maxSlopePct, 0.1);
     const neutralZonePct = Number.isFinite(Number(cfg?.neutralZonePct)) ? Number(cfg.neutralZonePct) : 0;
     const maxSlopeOffset = gridSimNonNegativeNumber(cfg?.maxSlopeOffset, 0.5);
@@ -294,7 +294,7 @@ function simulateGridResetSeries(amaSeries: unknown, cfg: GridSimCfg) {
             continue;
         }
 
-        const signal = gridSimSlopeSignal(slopePct, null, cfg);
+        const signal = gridSimSlopeSignal(slopePct, cfg);
         // The runtime measures drift against the CLAMPED current center
         // (`clampGridPriceToBounds`), not the raw AMA. With absolute bot bounds
         // this pins the center at the bound, so drift collapses to zero instead
