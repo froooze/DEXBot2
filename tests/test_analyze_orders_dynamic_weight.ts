@@ -981,6 +981,85 @@ function testFormatAnalysisBoundsBracketedForMarketBased() {
   assert.ok(amaLine.includes('Bounds:') && amaLine.includes('(-24.6%)'), 'AMA-based line keeps the pct');
 }
 
+function testPersistedGridBasisTriState() {
+  const { resolvePersistedGridBasis } = require('../modules/order/genesis_policy');
+
+  // Explicit flag is authoritative in both directions; a junk flag value
+  // is unknown evidence, never an AMA guess.
+  assert.strictEqual(resolvePersistedGridBasis({ recenteredOnLiveMarket: true }, false), 'market');
+  assert.strictEqual(resolvePersistedGridBasis({ recenteredOnLiveMarket: false }, true), 'ama');
+  assert.strictEqual(resolvePersistedGridBasis({ recenteredOnLiveMarket: 'yes' }, true), 'unknown');
+
+  // No basis evidence at all (legacy rows a restore-persist already
+  // clobbered) resolves to unknown on both whitelist scopes.
+  assert.strictEqual(resolvePersistedGridBasis({}, true), 'unknown');
+  assert.strictEqual(resolvePersistedGridBasis({}, false), 'unknown');
+  assert.strictEqual(resolvePersistedGridBasis(undefined, true), 'unknown');
+  assert.strictEqual(resolvePersistedGridBasis({ gridPrice: 'ama2' }, true), 'unknown');
+
+  // Legacy fallback shapes (no flag): whitelisted + null tilt + configured
+  // bounds = retry; non-whitelisted null tilt = plain AMA; an applied
+  // numeric tilt can only be the AMA first pass.
+  const legacy = { rangeScalingFactor: null, configuredMinPrice: '1.5x', configuredMaxPrice: '1.5x' };
+  assert.strictEqual(resolvePersistedGridBasis(legacy, true), 'market');
+  assert.strictEqual(resolvePersistedGridBasis(legacy, false), 'ama');
+  assert.strictEqual(resolvePersistedGridBasis({ ...legacy, rangeScalingFactor: 0.1 }, true), 'ama');
+  // Null tilt without the configured bounds is a partial row: unknown.
+  assert.strictEqual(resolvePersistedGridBasis({ rangeScalingFactor: null }, true), 'unknown');
+
+  // Integration: analyzeOrder surfaces unknown for a persisted config
+  // without basis fields, and never calls such a grid market-based.
+  const { analyzeOrder } = loadAnalyzer();
+  const botKey = `basis-unknown-${Date.now()}`;
+  const botData = {
+    meta: { assetA: 'ASSET.A', assetB: 'ASSET.B', updatedAt: new Date().toISOString() },
+    boundaryIdx: 0,
+    debugInputs: { config: { gridPrice: 'ama1' } },
+    grid: [
+      { type: 'buy', state: 'active', orderId: 'a', price: 100, size: 1 },
+      { type: 'sell', state: 'active', orderId: 'b', price: 110, size: 1 },
+    ],
+  };
+  const config = {
+    gridPrice: 'fixed',
+    targetSpreadPercent: 1.5,
+    incrementPercent: 0.5,
+    coreOrders: { buy: 1, sell: 1 },
+    botFunds: { buy: 1, sell: 1 },
+    weightDistribution: { buy: 0.5, sell: 0.5 },
+  };
+  const analysis = analyzeOrder(botData, config, botKey);
+  assert.strictEqual(analysis.gridBasis, 'unknown', 'basis-less persisted row is unknown, not AMA');
+  assert.strictEqual(analysis.gridMarketBased, false, 'unknown basis is never market-based');
+}
+
+function testFormatAnalysisBoundsBasisStates() {
+  const { formatAnalysis } = loadAnalyzer();
+  const asymmetricBounds = {
+    resolvedMinPrice: 90,
+    resolvedMaxPrice: 110,
+    trend: 'DOWN',
+    appliedAsymmetryFactor: 0.246,
+  };
+  const boundsLine = (overrides) => stripColorCodes(formatAnalysis(makeMockAnalysis({
+    asymmetricBounds,
+    ...overrides,
+  }))).split('\n').find((l) => l.includes('Bounds:'));
+
+  // Unknown basis is visibly marked and unbracketed.
+  const unknownLine = boundsLine({ gridBasis: 'unknown', gridMarketBased: false });
+  assert.ok(unknownLine, 'unknown-basis report should render a Bounds line');
+  assert.ok(unknownLine.includes('(basis unknown)'), 'unknown basis is marked on the Bounds line');
+  assert.ok(!unknownLine.includes('['), 'unknown basis is not bracketed like market-based');
+
+  // The tri-state field wins over the legacy boolean when both are present.
+  const marketLine = boundsLine({ gridBasis: 'market', gridMarketBased: false });
+  assert.ok(marketLine.includes('Bounds: ['), 'market tri-state brackets even with boolean false');
+  const amaLine = boundsLine({ gridBasis: 'ama', gridMarketBased: true });
+  assert.ok(!amaLine.includes('['), 'ama tri-state stays unbracketed even with boolean true');
+  assert.ok(!amaLine.includes('basis unknown'), 'ama tri-state carries no unknown marker');
+}
+
 async function main() {
   testResolveAmaKey();
   testFormatAnalysisGridPriceLine();
@@ -1013,6 +1092,8 @@ async function main() {
   testAnalyzeOrderNumericBoundaryReportsStrandedOrders();
   testResolvePersistedGridMarketBased();
   testFormatAnalysisBoundsBracketedForMarketBased();
+  testPersistedGridBasisTriState();
+  testFormatAnalysisBoundsBasisStates();
   console.log('analyze-orders dynamic weight tests passed');
   fs.rmSync(TEST_PROFILE_ROOT, { recursive: true, force: true });
 }

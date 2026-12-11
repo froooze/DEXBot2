@@ -504,16 +504,42 @@ export function normalizePricingSignature(raw: unknown): PricingSignature | null
  * (factor null by design) from being mislabeled market-based. Callers
  * pass the flag (same pattern as buildLivePricingSignature) so this
  * stays a pure, IO-free predicate over the persisted row.
+ * `resolvePersistedGridBasis` is the tri-state form: rows with no usable
+ * basis evidence (junk flag, or the pricing fields absent entirely — a
+ * restore-persist that never recorded them) are `unknown`, never guessed
+ * into the AMA bucket; `resolvePersistedGridMarketBased` is its
+ * market-only projection for boolean callers/tests.
  */
-export function resolvePersistedGridMarketBased(persistedConfig: unknown, asymmetricBoundsWhitelisted: boolean): boolean {
-    if (!isUnknownRecord(persistedConfig)) return false;
-    if (persistedConfig.recenteredOnLiveMarket !== undefined) {
-        return persistedConfig.recenteredOnLiveMarket === true;
+/** Generation basis of a persisted grid snapshot. `unknown` means the row
+ * carries no usable basis evidence (e.g. persisted by a restore path that
+ * never recorded it) — displays must not present it as AMA-based. */
+export type PersistedGridBasis = 'ama' | 'market' | 'unknown';
+
+export function resolvePersistedGridBasis(persistedConfig: unknown, asymmetricBoundsWhitelisted: boolean): PersistedGridBasis {
+    if (!isUnknownRecord(persistedConfig)) return 'unknown';
+    const flag = persistedConfig.recenteredOnLiveMarket;
+    if (flag !== undefined) {
+        if (flag === true) return 'market';
+        if (flag === false) return 'ama';
+        return 'unknown';
     }
-    return asymmetricBoundsWhitelisted === true
-        && persistedConfig.rangeScalingFactor === null
-        && persistedConfig.configuredMinPrice !== undefined
-        && persistedConfig.configuredMaxPrice !== undefined;
+    const factor = persistedConfig.rangeScalingFactor;
+    if (factor === undefined) return 'unknown';
+    if (typeof factor === 'number' && Number.isFinite(factor)) return 'ama';
+    if (factor !== null) return 'unknown';
+    // Null tilt factor: the retry records null, but so does every plain AMA
+    // generation of a non-whitelisted bot. The configured bounds are only
+    // persisted together with the factor by a generation-time pricing
+    // context, so their absence means this row never recorded a basis.
+    if (persistedConfig.configuredMinPrice === undefined
+        || persistedConfig.configuredMaxPrice === undefined) {
+        return 'unknown';
+    }
+    return asymmetricBoundsWhitelisted === true ? 'market' : 'ama';
+}
+
+export function resolvePersistedGridMarketBased(persistedConfig: unknown, asymmetricBoundsWhitelisted: boolean): boolean {
+    return resolvePersistedGridBasis(persistedConfig, asymmetricBoundsWhitelisted) === 'market';
 }
 
 /** Field names whose canonical values differ between two signatures (for logs). */

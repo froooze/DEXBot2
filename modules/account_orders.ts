@@ -18,7 +18,7 @@
  *    Methods:
  *      syncMeta(botConfig), storeMasterGrid(orders, btsFeesOwed, boundaryIdx, assets, debugInputs, recentFillKeys, genesis, gapEvacStreaks, pendingFillCrawls, lastFillPivot, lastMarketFill, counterDebts)
  *      loadGrid(forceReload), loadRecentFillKeys(forceReload), loadPersistedAssets(forceReload), loadPendingFillCrawls(forceReload), loadCounterDebts(forceReload)
- *      loadBoundaryIdx(forceReload), loadBtsBalance(forceReload), loadBtsFeesOwed(forceReload), loadGapEvacStreaks(forceReload), loadGenesis(forceReload), loadLastFillPivot(forceReload), loadLastMarketFill(forceReload)
+ *      loadBoundaryIdx(forceReload), loadBtsBalance(forceReload), loadBtsFeesOwed(forceReload), loadGapEvacStreaks(forceReload), loadGenesis(forceReload), loadPricingSignature(forceReload), loadPersistedGridBasis(forceReload), loadLastFillPivot(forceReload), loadLastMarketFill(forceReload)
  *      clearGrid(), clearPersistedBoundary(), clearPersistedLastFillPivot(), clearPersistedLastMarketFill(), clearLastFillGuardRows(), restoreLastFillGuardRows(pivot, marketFill), backupSnapshot(reason)
  *      loadProcessedFills(options), updateProcessedFillsBatch(fills), cleanOldProcessedFills(olderThanMs)
  *      getAssetBalances(forceReload)
@@ -143,6 +143,24 @@ function cloneForDebug(value: unknown, seen: WeakSet<object> = new WeakSet()): u
   }
   return result;
 }
+
+/**
+ * Debug-config keys that describe the persisted generation's pricing
+ * geometry (written by persistGridSnapshot from the pricing context):
+ * the resolved + operator bounds, the applied tilt factor, and the
+ * generation basis flag. A restore-persist (no pricing context in the
+ * running process) must carry these forward from the stored snapshot
+ * instead of replacing them with the live operator config — see
+ * loadPersistedGridBasis. Null values are meaningful (tilt removed on
+ * the market-based retry) and are preserved as-is.
+ */
+export const GRID_BASIS_CONFIG_KEYS = [
+    'gridPrice',
+    'configuredMinPrice',
+    'configuredMaxPrice',
+    'rangeScalingFactor',
+    'recenteredOnLiveMarket',
+] as const;
 
 /**
  * Builds an empty per-bot data object. The file is single-object, so this is
@@ -804,6 +822,36 @@ class AccountOrders {
   }
 
   /**
+   * Load the persisted generation-basis fields from the stored debug
+   * config (see GRID_BASIS_CONFIG_KEYS). persistGridSnapshot carries
+   * these forward on a restore-persist — a process that loaded the grid
+   * without regenerating it has no pricing context, and writing the
+   * live operator config verbatim would erase the basis the generation
+   * recorded (the 37b1f58d follow-up blind spot: every restored bot
+   * read back as plain AMA). Returns null when the stored snapshot
+   * carries none of the keys (legacy/clobbered rows stay basis-unknown
+   * rather than being guessed). Present keys are copied faithfully,
+   * including a null rangeScalingFactor.
+   * @param {boolean} forceReload - If true, reload from disk
+   * @returns {Object|null} Basis fields present in the stored config
+   */
+  loadPersistedGridBasis(forceReload: boolean = false) {
+    this._ensureLoaded(forceReload);
+    const config = this.data && this.data.debugInputs
+      && typeof this.data.debugInputs === 'object'
+      ? (this.data.debugInputs as Record<string, unknown>).config
+      : null;
+    if (!config || typeof config !== 'object' || Array.isArray(config)) return null;
+    const basis: Record<string, unknown> = {};
+    for (const key of GRID_BASIS_CONFIG_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(config, key)) {
+        basis[key] = (config as Record<string, unknown>)[key];
+      }
+    }
+    return Object.keys(basis).length > 0 ? basis : null;
+  }
+
+  /**
    * Erase a persisted last-market-fill row that restoreLastMarketFill
    * rejected (TTL expiry / malformed). Mirrors clearPersistedLastFillPivot:
    * without an explicit erase a dead row would re-arm the same rejection on
@@ -991,8 +1039,19 @@ class AccountOrders {
       delete this.data.lastFillPivot;
       // Pricing-geometry stamp likewise binds to the deleted generation: a
       // rebuilt grid re-stamps from its own raw inputs in initializeGrid.
+      // The generation-basis config fields bind the same way — deleting
+      // them here keeps a later restore-persist from resurrecting the
+      // wiped generation's basis onto the rebuilt grid (they are rewritten
+      // from the pricing context at the next generation-persist).
       if (this.data.debugInputs && typeof this.data.debugInputs === 'object') {
-        delete (this.data.debugInputs as Record<string, unknown>).pricingSignature;
+        const debugInputs = this.data.debugInputs as Record<string, unknown>;
+        delete debugInputs.pricingSignature;
+        const storedConfig = debugInputs.config;
+        if (storedConfig && typeof storedConfig === 'object' && !Array.isArray(storedConfig)) {
+          for (const key of GRID_BASIS_CONFIG_KEYS) {
+            delete (storedConfig as Record<string, unknown>)[key];
+          }
+        }
       }
       // The bot-scoped last-market-fill reference is DELIBERATELY preserved:
       // it records the last price the ACCOUNT traded at, not grid geometry, so

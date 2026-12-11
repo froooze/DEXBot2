@@ -1060,6 +1060,7 @@ export interface AccountOrdersLike {
   loadBoundaryIdx(forceReload?: boolean): number | null;
   loadGenesis(forceReload?: boolean): unknown;
   loadPricingSignature?(forceReload?: boolean): PricingSignature | null;
+  loadPersistedGridBasis?(forceReload?: boolean): Record<string, unknown> | null;
   loadGapEvacStreaks(forceReload?: boolean): unknown;
   loadLastFillPivot?(forceReload?: boolean): unknown;
   loadLastMarketFill?(forceReload?: boolean): unknown;

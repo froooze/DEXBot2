@@ -26,7 +26,7 @@ import { calculateGapSlots } from '../modules/order/utils/math.js';
 import { parseSlotIndex } from '../modules/order/utils/slot.js';
 import { ORDER_TYPES, ORDER_STATES, MARKET_ADAPTER } from '../modules/constants.js';
 import { applyAsymmetricBounds } from '../market_adapter/core/asymmetric_bounds.js';
-import { resolvePersistedGridMarketBased } from '../modules/order/genesis_policy.js';
+import { resolvePersistedGridBasis, resolvePersistedGridMarketBased } from '../modules/order/genesis_policy.js';
 import { PATHS } from '../modules/paths.js';
 import { getWhitelistFlags } from '../modules/market_adapter_whitelist.js';
 import { getStorage } from '../modules/storage/index.js';
@@ -159,6 +159,10 @@ interface AnalysisResult {
   /** True when the persisted generation went through the live-market retry
    * (market-based) instead of the normal AMA-based first pass. */
   gridMarketBased: boolean;
+  /** Tri-state generation basis: `ama` = normal AMA-based first pass,
+   * `market` = live-pool retry, `unknown` = the persisted row carries no
+   * usable basis evidence (never presented as AMA-based). */
+  gridBasis: string;
   slotData: { buy: GridSlot[]; sell: GridSlot[] };
   distribution: DistributionAnalysis;
   boundaryLess: boolean;
@@ -795,6 +799,12 @@ function analyzeOrder(botData: GridSnapshot, config: BotConfig, botKey: string):
     asymmetricBounds: _ab,
     // Persisted generation basis: market-based retry vs AMA-based first pass
     // (centralized predicate in genesis_policy; whitelist flag passed in).
+    // Tri-state: rows without basis evidence are `unknown`, and
+    // gridMarketBased stays their market-only projection for compat.
+    gridBasis: resolvePersistedGridBasis(
+      botData.debugInputs?.config,
+      getWhitelistFlags(botKey).asymmetricBounds === true
+    ),
     gridMarketBased: resolvePersistedGridMarketBased(
       botData.debugInputs?.config,
       getWhitelistFlags(botKey).asymmetricBounds === true
@@ -1508,9 +1518,20 @@ function formatAnalysis(analysisInput: JsonObj): string {
         ? ` (${asymSign}${(ab.appliedAsymmetryFactor * 100).toFixed(1)}%)`
         : '';
       const boundsCore = `${colors.buy}${minStr}${colors.reset} - ${colors.sell}${maxStr}${colors.reset}${pctStr}`;
-      // Market-based generations (live-pool retry) get bracketed bounds so
-      // they cannot be mistaken for the AMA-based tilted bounds shown here.
-      lines.push(analysis.gridMarketBased ? `   Bounds: [${boundsCore}]` : `   Bounds: ${boundsCore}`);
+      // Generation basis is kept visually separate: market-based
+      // generations (live-pool retry) get bracketed bounds so they cannot
+      // be mistaken for the AMA-based tilted bounds shown here, and rows
+      // whose persisted snapshot carries no basis evidence are marked
+      // unknown instead of silently reading as AMA-based. Analyses built
+      // without gridBasis (older callers/tests) fall back to the boolean.
+      const gridBasis = analysis.gridBasis ?? (analysis.gridMarketBased ? 'market' : 'ama');
+      if (gridBasis === 'market') {
+        lines.push(`   Bounds: [${boundsCore}]`);
+      } else if (gridBasis === 'unknown') {
+        lines.push(`   Bounds: ${boundsCore} (basis unknown)`);
+      } else {
+        lines.push(`   Bounds: ${boundsCore}`);
+      }
     }
     lines.push(``);
   }

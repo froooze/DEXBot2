@@ -1112,6 +1112,17 @@ export async function persistGridSnapshot(manager: OrderManagerLike, accountOrde
             : Array.from(manager.orders.values());
         const pricing = manager._lastGridPricingContext || null;
         let debugConfig = manager.config || null;
+        // Generation-basis fields already stored for the loaded grid.
+        // Read BEFORE storeMasterGrid reloads/replaces the snapshot: a
+        // restore-persist (pricing context absent in this process — grid
+        // loaded, not regenerated) must carry the stored basis forward
+        // instead of erasing it with the live operator config, and a
+        // generation-persist fills any pricing field the context left
+        // undefined from the same stored generation.
+        const storedBasis = debugConfig
+            && typeof accountOrders.loadPersistedGridBasis === 'function'
+            ? accountOrders.loadPersistedGridBasis()
+            : null;
         if (debugConfig && pricing) {
             const {
                 gridPrice: _gridPrice,
@@ -1132,6 +1143,19 @@ export async function persistGridSnapshot(manager: OrderManagerLike, accountOrde
                 recenteredOnLiveMarket: pricing.recenteredOnLiveMarket === true,
                 ...restConfig
             };
+            if (storedBasis) {
+                for (const key of Object.keys(storedBasis)) {
+                    if ((debugConfig as Record<string, unknown>)[key] === undefined) {
+                        (debugConfig as Record<string, unknown>)[key] = storedBasis[key];
+                    }
+                }
+            }
+        } else if (debugConfig && storedBasis) {
+            // Restore-persist: no generation ran in this process, so the
+            // stored basis still describes the loaded grid. It wins over
+            // the live operator config (whose gridPrice/bounds are the
+            // raw inputs, not the generation's resolved geometry).
+            debugConfig = { ...debugConfig, ...storedBasis };
         }
         // Never re-emit retired pivot-mid knobs into the debug config snapshot.
         debugConfig = stripInertGridLimitKeys(debugConfig);

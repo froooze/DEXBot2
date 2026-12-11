@@ -328,11 +328,19 @@ change the tilted bounds. (A short-lived variant deactivated range scaling
 on *both* passes for live-derived starts; that pinned live-mode bots whose
 market sat near a plain AMA bound to market-based generations until the AMA
 caught up, and was reverted to retry-only removal.) The generation basis
-is persisted with the snapshot (`recenteredOnLiveMarket` in the debug
-config, resolved by `resolvePersistedGridMarketBased` in
+is persisted with the snapshot (`recenteredOnLiveMarket` plus the resolved
+grid price, configured bounds, and tilt factor in the debug config,
+resolved by `resolvePersistedGridBasis` in
 `modules/order/genesis_policy.ts`), and `dexbot order` brackets the
 Bounds line for market-based grids so they cannot be mistaken for the
-AMA-based tilted bounds.
+AMA-based tilted bounds. A restore-persist (grid loaded after a restart,
+no generation in the new process, hence no pricing context) carries the
+stored basis fields forward (`loadPersistedGridBasis` in
+`modules/account_orders.ts`, applied in `persistGridSnapshot`) instead of
+overwriting them with the live operator config; a snapshot wipe deletes
+them with the generation they describe. Rows that carry no basis evidence
+at all resolve to `unknown` and are marked `(basis unknown)` in the
+display, never silently presented as AMA-based.
 
 **Mode transitions across restarts (pricing signature).** Every grid
 generation stamps a pricing-geometry signature — the canonical raw operator

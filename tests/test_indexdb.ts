@@ -118,6 +118,72 @@ async function main() {
         'loading drops the inert distance knob');
     assert.strictEqual(loaded.LAST_FILL_PIVOT_MARKET_FRESH_MS, undefined,
         'loading drops the inert market-freshness knob');
+
+    // Restart round-trip: a market-based generation persists its basis;
+    // a fresh process (new AccountOrders instance, manager without a
+    // pricing context — grid restored, not regenerated) must carry the
+    // stored basis forward instead of erasing it with the live config.
+    const basisPath = path.join(tempOrdersDir, 'basis.json');
+    const basisDb = new AccountOrders({ botKey: 'basis-bot', profilesPath: basisPath });
+    manager.accountOrders = basisDb;
+    manager._lastGridPricingContext = {
+      gridPrice: 2.2,
+      configuredMinPrice: '1.5x',
+      configuredMaxPrice: '1.5x',
+      rangeScalingFactor: null,
+      recenteredOnLiveMarket: true,
+    };
+    await utils.persistGridSnapshot(manager, basisDb);
+    let basisEntry = basisDb._loadData();
+    assert.strictEqual(basisEntry.debugInputs.config.recenteredOnLiveMarket, true, 'market-based generation persists basis flag');
+    assert.strictEqual(basisEntry.debugInputs.config.rangeScalingFactor, null, 'retry tilt factor persists as null');
+
+    const restartedDb = new AccountOrders({ botKey: 'basis-bot', profilesPath: basisPath });
+    assert.deepStrictEqual(restartedDb.loadPersistedGridBasis(), {
+      gridPrice: 2.2,
+      configuredMinPrice: '1.5x',
+      configuredMaxPrice: '1.5x',
+      rangeScalingFactor: null,
+      recenteredOnLiveMarket: true,
+    }, 'stored basis loads after restart');
+
+    manager._lastGridPricingContext = null;
+    manager.config.gridPrice = 'ama2';
+    manager.config.minPrice = '1.5x';
+    manager.config.maxPrice = '1.5x';
+    await utils.persistGridSnapshot(manager, restartedDb);
+    basisEntry = restartedDb._loadData();
+    assert.strictEqual(basisEntry.debugInputs.config.recenteredOnLiveMarket, true, 'restore-persist preserves market-based flag');
+    assert.strictEqual(basisEntry.debugInputs.config.rangeScalingFactor, null, 'restore-persist preserves null tilt factor');
+    assert.strictEqual(basisEntry.debugInputs.config.configuredMinPrice, '1.5x', 'restore-persist preserves configured bounds');
+    assert.strictEqual(basisEntry.debugInputs.config.gridPrice, 2.2, 'restore-persist keeps generation grid price, not the live operator mode');
+
+    // Snapshot wipe deletes the basis with its generation, and a later
+    // restore-persist must not resurrect it onto the rebuilt grid.
+    await restartedDb.clearGrid();
+    assert.strictEqual(restartedDb.loadPersistedGridBasis(), null, 'wipe deletes stored basis');
+    await utils.persistGridSnapshot(manager, restartedDb);
+    basisEntry = restartedDb._loadData();
+    assert.strictEqual(basisEntry.debugInputs.config.recenteredOnLiveMarket, undefined, 'wiped basis flag is not resurrected by restore-persist');
+    assert.strictEqual(basisEntry.debugInputs.config.rangeScalingFactor, undefined, 'wiped tilt factor is not resurrected');
+
+    // Generation-persist with a pricing context that leaves fields
+    // undefined fills them from the stored generation instead of
+    // dropping the keys (which would read back as basis-unknown).
+    manager._lastGridPricingContext = {
+      gridPrice: 4.4,
+      configuredMinPrice: '3x',
+      configuredMaxPrice: '3x',
+      rangeScalingFactor: 0.25,
+      recenteredOnLiveMarket: false,
+    };
+    await utils.persistGridSnapshot(manager, restartedDb);
+    manager._lastGridPricingContext = { gridPrice: 9.9 };
+    await utils.persistGridSnapshot(manager, restartedDb);
+    basisEntry = restartedDb._loadData();
+    assert.strictEqual(basisEntry.debugInputs.config.gridPrice, 9.9, 'generation grid price wins over stored');
+    assert.strictEqual(basisEntry.debugInputs.config.configuredMinPrice, '3x', 'undefined configured bounds fill from stored generation');
+    assert.strictEqual(basisEntry.debugInputs.config.rangeScalingFactor, 0.25, 'undefined tilt factor fills from stored generation');
   } finally {
     fs.rmSync(tempOrdersDir, { recursive: true, force: true });
   }
