@@ -2330,12 +2330,12 @@ async function testCenterStableButSlopeDeltaTriggersReset() {
     assert.ok(Number.isFinite((state.bots['aaa-bbb-slope'] as any).amaSlopeDeltaPercent), 'state should retain the slope delta');
 }
 
-// Range scaling is deactivated in live-price modes: with an explicit pool
-// startPrice the same slope-delta crossing must NOT emit a slope reset (the
-// grid runtime builds plain bounds there, so the rebuild would carry
-// identical geometry). The snapshot still persists slope diagnostics and the
-// accepted reset baseline must not advance.
-async function testSlopeTriggerSuppressedInLivePriceMode() {
+// Range scaling is removed only on the market-based retry pass in the grid
+// runtime; the AMA-based first pass keeps full tilt in live-price modes too,
+// so with an explicit pool startPrice the same slope-delta crossing DOES
+// emit a slope reset (its rebuild changes the tilted AMA geometry) and the
+// accepted reset baseline advances like any other slope reset.
+async function testSlopeTriggerFiresInLivePriceMode() {
     let triggerWrites = 0;
     let lastWrite = null;
 
@@ -2425,13 +2425,13 @@ async function testSlopeTriggerSuppressedInLivePriceMode() {
     const result = await service.processBot(bot, state, cfg, new Map(), {});
 
     assert.strictEqual(result.ok, true, 'processBot should succeed in live-price mode');
-    assert.strictEqual(result.triggered, false, 'slope delta must not trigger a reset in live-price mode');
-    assert.strictEqual(triggerWrites, 0, 'live-price mode writes no slope reset trigger');
+    assert.strictEqual(result.triggered, true, 'slope delta must trigger a reset in live-price mode (AMA pass keeps tilt)');
+    assert.strictEqual(triggerWrites, 1, 'live-price mode writes the slope reset trigger');
     assert.ok(lastWrite, 'snapshot diagnostics should still persist in live-price mode');
-    assert.strictEqual((state.bots['aaa-bbb-slope-live'] as any).gridRangeScalingAmaSlope.trend, 'UP',
-        'reset baseline must not advance when the slope reset is suppressed');
-    assert.strictEqual((state.bots['aaa-bbb-slope-live'] as any).gridRangeScalingAmaSlope.slopePct, 1.0,
-        'reset baseline slope must stay at the accepted value');
+    assert.strictEqual((state.bots['aaa-bbb-slope-live'] as any).gridRangeScalingAmaSlope.trend, 'DOWN',
+        'reset baseline must advance after the live-mode slope reset');
+    assert.notStrictEqual((state.bots['aaa-bbb-slope-live'] as any).gridRangeScalingAmaSlope.slopePct, 1.0,
+        'reset baseline slope must move to the accepted value');
 }
 
 // The published slope was already covered by the parity test; this closes the
@@ -7064,7 +7064,7 @@ async function run() {
     await testFractionalAmaLookbackIsNormalizedBeforeSeriesLoops();
     await testDynamicWeightSignalConfirmBarsCanLatchFlatState();
     await testCenterStableButSlopeDeltaTriggersReset();
-    await testSlopeTriggerSuppressedInLivePriceMode();
+    await testSlopeTriggerFiresInLivePriceMode();
     await testAmaSlopeEmaAlphaDrivesLiveResetDelta();
     await testAmaSlopePersistenceGate();
     await testSlopeTriggerRecoversBaselineFromDynamicGridAfterStateClear();

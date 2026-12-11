@@ -304,33 +304,30 @@ bot even while the global switch is on.
 Versus the ungated path this cuts resets ~35% and whipsaws (~52%→~17%) with lag
 and range tilt unchanged.
 
-**Deactivated in live-price modes.** At grid generation, when `startPrice` is
-live-derived (`pool`/`book`/`auto`, including the live-pool containment
-retry), range scaling is totally deactivated: no slope tilt on the bounds and
-no `gridPriceOffsetPct` shift on the placement price. The placement price
-already tracks the live market, so tilting/offsetting on top would scale the
-range 1:1 with the live price; instead the band stays plain AMA-relative
-(`gridCenterPrice / N … × M`), or pool-rebased on the containment retry, and
-the ladder centers exactly on the live price. On that retry the bot's total
-relative log width is re-split around the live price
+**Range scaling is removed only on the market-based retry.** At grid
+generation the AMA-based first pass keeps full scaling in every start mode
+(`pool`/`book`/fixed numeric alike): slope tilt on the AMA-relative bounds
+plus the `gridPriceOffsetPct` placement shift, exactly as before. Only when
+that generation is retried around the live pool (containment retry /
+explicit live-market recenter — a market-based generation) is range scaling
+removed: no slope tilt and no offset stacked on the rebase. Instead the
+retry band is plain pool-rebased, with the bot's total relative log width
+re-split around the live price
 (`GRID_LIMITS.LIVE_RECENTER_NEAR_SIDE_SHARE`, default 1/3 near side : 2/3 far
 side toward the lagging AMA) rather than rebased 1:1 — an opposite-direction
 tilt to range scaling, which shifts the band toward the trend, so the split
 replaces the slope tilt instead of stacking on it (both-relative bounds only;
 a side is widened past its share only when the orders that actually need
-slots would not fit). Fixed numeric `startPrice`
-bots keep full scaling. The adapter-persisted `appliedAsymmetryFactor`
-remains the slope-derived value (display and replay); the grid runtime simply
-does not apply it in live-price modes (`rangeScalingFactor` stays `null`
-there). Pure `gridPrice: "pool"/"book"` modes had no tilt to begin with
-(scaling is AMA-gated) — the deactivation governs the AMA-referenced band
-paired with a live placement price, containment retry included. The adapter
-mirrors this for bots with an explicit live `startPrice` (`"pool"`/`"book"`):
-the AMA-slope delta trigger (trigger B) is suppressed there, since its
-rebuilds would carry identical plain geometry; the AMA center delta trigger
-is unaffected and still recenters on center moves. Slope diagnostics and the
-accepted baseline still persist in snapshots (baseline never advances without
-a slope reset).
+slots would not fit; `rangeScalingFactor` stays `null` on the retry). Pure
+`gridPrice: "pool"/"book"` modes had no tilt to begin with (scaling is
+AMA-gated) — the removal governs only the retry pass of the AMA-referenced
+band paired with a live placement price. Because the AMA first pass keeps
+its tilted geometry in live modes too, the adapter's AMA-slope delta trigger
+(trigger B) stays active for explicit live `startPrice` bots: its rebuilds
+change the tilted bounds. (A short-lived variant deactivated range scaling
+on *both* passes for live-derived starts; that pinned live-mode bots whose
+market sat near a plain AMA bound to market-based generations until the AMA
+caught up, and was reverted to retry-only removal.)
 
 **Mode transitions across restarts (pricing signature).** Every grid
 generation stamps a pricing-geometry signature — the canonical raw operator
@@ -367,8 +364,9 @@ reactive watchdog regenerated it. The stale-geometry gate
 `evaluateStalePersistedGeometry` in `genesis_policy.ts`) closes that gap for
 live-derived AMA bots: it derives the live pool, loads the current AMA
 snapshot, resolves the bounds a generation now would produce
-(`resolveLiveMarketExpectedBounds` in `grid.ts` — plain AMA-relative bounds,
-or the 1:2 split when the pool sits outside them), and forces the existing
+(`resolveLiveMarketExpectedBounds` in `grid.ts` — tilted AMA-relative bounds
+for range-scaling-whitelisted bots, plain otherwise, or the 1:2 split when
+the pool sits outside them), and forces the existing
 regeneration branch when either expected bound differs from the persisted
 genesis bound by more than one grid step (per-side log tolerance, so a
 just-generated grid always matches). Any missing/unusable reading defers to

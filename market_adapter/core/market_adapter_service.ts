@@ -2701,13 +2701,12 @@ class MarketAdapterService {
             // Mirrors grid_reset_sim, where the slope candidate is evaluated
             // only in the price trigger's `else` branch, and stops the counter
             // accumulating for bots that never use the slope trigger.
-            // Range scaling is deactivated in live-price modes (explicit
-            // pool/book startPrice): the grid runtime builds plain bounds
-            // there, so a slope reset would rebuild identical geometry (only
-            // the center promotion rides along) — don't emit it. The AMA
-            // delta trigger still recenters on center moves.
-            const startPriceLiveMode = typeof bot?.startPrice === 'string' && bot.startPrice.trim() !== '';
-            const amaSlopeGateActive = !triggered && !triggerSuppressedReason && isGridRangeScalingWhitelisted && !startPriceLiveMode;
+            // Range scaling is removed only on the market-based retry pass
+            // in the grid runtime; the AMA-based first pass keeps full
+            // tilt+offset in every start mode (pool/book included), so a
+            // slope reset changes the tilted AMA geometry for live-price
+            // bots too — trigger B stays active there.
+            const amaSlopeGateActive = !triggered && !triggerSuppressedReason && isGridRangeScalingWhitelisted;
             const amaSlopePersistence = amaSlopeGateActive
                 ? this.advanceAmaSlopePersistence(amaSlopeResetDetails, cfg, botState)
                 : { shouldTrigger: false, persistBars: this.resolveAmaSlopePersistBars(cfg) };

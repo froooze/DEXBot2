@@ -153,6 +153,25 @@ async function run() {
         console.log('✓ EXPECT-04 passed');
     }
 
+    // EXPECT-05: whitelisted bot with snapshot tilt inputs -> expected
+    // bounds are the TILTED AMA bounds (the AMA first pass keeps full
+    // range scaling in live mode; removal is retry-only), plain fields
+    // stay pre-tilt. Same dw inputs as the grid generation tilt test.
+    {
+        const got = Grid.resolveLiveMarketExpectedBounds({
+            amaCenterPrice: 1000, marketPrice: 1100,
+            minPrice: '2x', maxPrice: '2x',
+            incrementPercent: 1, nearSideShare: 1 / 3,
+            requiredBuyLevels: 8, requiredSellLevels: 8,
+            rangeScalingWhitelisted: true,
+            dynamicWeights: { trend: 'UP', slopeOffset: 0.1, maxSlopeOffset: 0.5, maxAsymmetryFactor: 0.35 },
+        });
+        assert(got && got.outsideAmaBounds === false && got.appliedSplit === false, 'EXPECT-05: inside keeps tilted bounds');
+        assert(close(got.plainMinPrice, 500) && close(got.plainMaxPrice, 2000), 'EXPECT-05: plain fields stay pre-tilt AMA bounds');
+        assert(close(got.expectedMinPrice, 535) && close(got.expectedMaxPrice, 2140), 'EXPECT-05: expected bounds are fully tilted');
+        console.log('✓ EXPECT-05 passed');
+    }
+
     // VERDICT-01: per-side one-step tolerance (genesis bounds are read from
     // extreme LEVELS, which sit up to one step inside the resolved bound).
     {

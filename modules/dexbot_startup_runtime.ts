@@ -301,9 +301,10 @@ function evaluatePricingSignatureGate(bot: BotLike, persistedPricingSignature: P
  *     their semantics (the gate defers). A pending adapter trigger file is
  *     handled earlier in startup and never reaches this gate.
  *   expected bounds: grid.resolveLiveMarketExpectedBounds — the SAME
- *     resolver pieces `initializeGrid` generates with (plain AMA-relative
- *     bounds, or the 1:2 live-recenter split when the pool sits outside
- *     them), fed with slot-fit floors from the actual open orders (open
+ *     resolver pieces `initializeGrid` generates with (tilted AMA-relative
+ *     bounds for range-scaling-whitelisted bots, plain otherwise, or the
+ *     1:2 live-recenter split when the pool sits outside them), fed with
+ *     slot-fit floors from the actual open orders (open
  *     counts capped by the configured window; full window when the chain
  *     read was truncated/unknown — the same rule as generation).
  *   verdict: genesis_policy.evaluateStalePersistedGeometry compares the
@@ -342,7 +343,11 @@ async function evaluateStaleGeometryGate(
             return resume;
         }
         const botKey = String(view?.botKey ?? manager.config?.botKey ?? bot.config?.botKey ?? '');
-        const amaSnapshot = loadAmaCenterSnapshot(botKey) as { gridCenterPrice?: unknown } | null;
+        const amaSnapshot = loadAmaCenterSnapshot(botKey) as {
+            gridCenterPrice?: unknown;
+            dynamicWeights?: unknown;
+            asymmetricBounds?: unknown;
+        } | null;
         const amaCenter = Number(amaSnapshot?.gridCenterPrice ?? loadAmaCenterPrice(botKey));
         if (!Number.isFinite(amaCenter) || amaCenter <= 0) {
             bot._log('[STALE-GEOMETRY] no usable AMA center snapshot — resuming persisted grid', 'debug');
@@ -406,6 +411,13 @@ async function evaluateStaleGeometryGate(
             nearSideShare: manager.config?.gridLimits?.LIVE_RECENTER_NEAR_SIDE_SHARE ?? GRID_LIMITS.LIVE_RECENTER_NEAR_SIDE_SHARE,
             requiredBuyLevels,
             requiredSellLevels,
+            // Mirror the AMA first pass (full range scaling in every start
+            // mode; removed only on the market-based retry): whitelisted
+            // bots' expected bounds are the tilted bounds.
+            rangeScalingWhitelisted: getWhitelistFlags(botKey).asymmetricBounds === true,
+            dynamicWeights: (amaSnapshot?.dynamicWeights ?? null) as never,
+            rootAsymmetricBounds: (amaSnapshot?.asymmetricBounds ?? null) as never,
+            maxAsymmetryFactor: (manager.config?.asymmetricBounds as { maxAsymmetryFactor?: unknown } | undefined)?.maxAsymmetryFactor,
         }) as {
             expectedMinPrice?: unknown;
             expectedMaxPrice?: unknown;

@@ -1632,19 +1632,25 @@ export function resolveLiveRecenterBounds(params: {
  * bounds recenter comes from `resolveLiveRecenterBounds` (the 1:2 split).
  *
  * Scope mirrors the containment behavior it predicts for a LIVE-DERIVED
- * start (pool/book/auto): generator offset/tilt are deactivated in that
- * mode, so the plain bounds and the offset-adjusted start coincide with
- * the market price here. `initializeGrid` remains authoritative when it
- * actually generates (fixed numeric starts, tilt, narrowing guard).
+ * start (pool/book/auto) AMA-based first pass: range scaling is removed
+ * only on the market-based retry pass, so a whitelisted bot's expected
+ * bounds are the TILTED AMA-relative bounds when the caller supplies the
+ * snapshot tilt inputs (`rangeScalingWhitelisted` + `dynamicWeights` /
+ * `rootAsymmetricBounds`, mirroring initializeGrid's two tilt branches).
+ * The outside-bounds test uses those resolved bounds, as generation does;
+ * the offset-adjusted start itself is not mirrored (a ≤~1% edge
+ * approximation). `initializeGrid` remains authoritative when it actually
+ * generates (narrowing guard, slot-fit widening).
  *
  * Decision tree (mirrors the containment predicates):
- *   market inside plain AMA bounds        -> expected = plain bounds
- *   market outside, numeric side blocks   -> expected = plain bounds
+ *   market inside resolved AMA bounds     -> expected = resolved bounds
+ *     (tilted when range scaling applies, plain otherwise)
+ *   market outside, numeric side blocks   -> expected = resolved bounds
  *     (a numeric hard bound is never widened/moved by a recenter)
  *   market outside, both bounds relative  -> expected = 1:2 split bounds
  *   market outside, mixed bounds          -> expected = bounds re-based
  *     around the market (relative side 1:1, numeric side untouched)
- * A bot with no relative bound never recenters: expected = plain bounds.
+ * A bot with no relative bound never recenters: expected = resolved bounds.
  */
 export function resolveLiveMarketExpectedBounds(params: {
     amaCenterPrice?: unknown;
@@ -1655,6 +1661,17 @@ export function resolveLiveMarketExpectedBounds(params: {
     nearSideShare?: unknown;
     requiredBuyLevels?: unknown;
     requiredSellLevels?: unknown;
+    /** Mirror initializeGrid's tilt branches when supplied (whitelisted bots). */
+    rangeScalingWhitelisted?: unknown;
+    dynamicWeights?: {
+        trend?: unknown;
+        slopeOffset?: unknown;
+        rawSlopeOffset?: unknown;
+        maxSlopeOffset?: unknown;
+        maxAsymmetryFactor?: unknown;
+    } | null;
+    rootAsymmetricBounds?: { trend?: unknown; appliedAsymmetryFactor?: unknown } | null;
+    maxAsymmetryFactor?: unknown;
 }): {
     amaCenterPrice: number;
     marketPrice: number;
@@ -1688,7 +1705,56 @@ export function resolveLiveMarketExpectedBounds(params: {
     const minMult = MathUtils.parseRelativeMultiplier(effMin);
     const maxMult = MathUtils.parseRelativeMultiplier(effMax);
     const hasRelativeBound = minMult !== null || maxMult !== null;
-    const outsideAmaBounds = !(market >= plainMinPrice && market <= plainMaxPrice);
+
+    // Resolved AMA-pass bounds: tilt applies on the first pass in every
+    // start mode (removed only on the retry pass, whose split/rebase this
+    // resolver predicts separately below), so mirror initializeGrid's tilt
+    // branches when the caller supplies the snapshot tilt inputs.
+    let resolvedMinPrice = plainMinPrice;
+    let resolvedMaxPrice = plainMaxPrice;
+    if (params?.rangeScalingWhitelisted === true) {
+        const dw = params.dynamicWeights ?? null;
+        const rootBounds = !dw ? (params.rootAsymmetricBounds ?? null) : null;
+        if (dw) {
+            const adjustment = applyAsymmetricBounds({
+                centerPrice: ama,
+                minPrice: plainMinPrice,
+                maxPrice: plainMaxPrice,
+                trend: dw.trend as never,
+                slopeOffset: Number.isFinite(Number(dw.rawSlopeOffset)) ? Number(dw.rawSlopeOffset) : Number(dw.slopeOffset),
+                maxSlopeOffset: dw.maxSlopeOffset as never,
+                maxAsymmetryFactor: resolveMaxAsymmetryFactor(
+                    params.maxAsymmetryFactor as never,
+                    dw.maxAsymmetryFactor as never,
+                    MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR
+                ),
+            });
+            if (Number.isFinite(adjustment.appliedAsymmetryFactor)
+                && Number.isFinite(Number(adjustment.resolvedMinPrice))
+                && Number.isFinite(Number(adjustment.resolvedMaxPrice))) {
+                resolvedMinPrice = Number(adjustment.resolvedMinPrice);
+                resolvedMaxPrice = Number(adjustment.resolvedMaxPrice);
+            }
+        } else if (rootBounds && Number.isFinite(Number(rootBounds.appliedAsymmetryFactor))
+            && (rootBounds.trend === 'UP' || rootBounds.trend === 'DOWN')) {
+            const adjustment = applyAsymmetricBounds({
+                centerPrice: ama,
+                minPrice: plainMinPrice,
+                maxPrice: plainMaxPrice,
+                trend: rootBounds.trend,
+                slopeOffset: Number(rootBounds.appliedAsymmetryFactor),
+                maxSlopeOffset: 1,
+                maxAsymmetryFactor: 1,
+            });
+            if (Number.isFinite(Number(adjustment.resolvedMinPrice))
+                && Number.isFinite(Number(adjustment.resolvedMaxPrice))) {
+                resolvedMinPrice = Number(adjustment.resolvedMinPrice);
+                resolvedMaxPrice = Number(adjustment.resolvedMaxPrice);
+            }
+        }
+    }
+
+    const outsideAmaBounds = !(market >= resolvedMinPrice && market <= resolvedMaxPrice);
     const numericMinOk = minMult !== null || !Number.isFinite(Number(effMin)) || market >= Number(effMin);
     const numericMaxOk = maxMult !== null || !Number.isFinite(Number(effMax)) || market <= Number(effMax);
     const recenterBlockedByNumeric = outsideAmaBounds && hasRelativeBound && !(numericMinOk && numericMaxOk);
@@ -1702,8 +1768,8 @@ export function resolveLiveMarketExpectedBounds(params: {
             outsideAmaBounds,
             recenterBlockedByNumeric,
             appliedSplit: false,
-            expectedMinPrice: plainMinPrice,
-            expectedMaxPrice: plainMaxPrice,
+            expectedMinPrice: resolvedMinPrice,
+            expectedMaxPrice: resolvedMaxPrice,
         };
     }
 
@@ -2028,17 +2094,17 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
             }
         }
 
-        // Range scaling (AMA-slope tilt + start offset) is deactivated in
-        // live-price modes: when startPrice is live-derived (pool/book/auto,
-        // including the containment retry via the propagated configured
-        // mode) the placement price already tracks the market, so tilting
-        // the AMA-relative band or offsetting the start would scale the
-        // range 1:1 with the live price on top of it. The band stays plain
-        // AMA-relative (or pool-rebased on the retry) with no tilt and no
-        // offset. Fixed numeric starts keep full scaling.
-        const startIsLiveDerived = typeof configuredStartPriceMode !== 'number'
-            || Number.isNaN(Number(configuredStartPriceMode));
-        if (startIsLiveDerived && gpSource === 'ama') {
+        // Range scaling (AMA-slope tilt + start offset) is removed ONLY on
+        // the live-market retry pass (_recenteredOnLiveMarket): a
+        // market-based generation must not stack slope geometry on top of
+        // the pool rebase/split. The normal AMA-based first pass keeps full
+        // scaling in every start mode (pool/book/fixed numeric alike).
+        // Deactivating on the first pass too (the short-lived live-mode
+        // deactivation) left live-derived bots whose market sat near a
+        // plain AMA bound with a short rail on the trend side, pinning
+        // them to market-based generations until the AMA caught up.
+        const isLiveRecenterRetry = options._recenteredOnLiveMarket === true;
+        if (isLiveRecenterRetry && gpSource === 'ama') {
             gridPriceOffsetPct = 0;
         }
 
@@ -2056,7 +2122,7 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         let appliedTrend: 'UP' | 'DOWN' | null = null;
         let minScaleSlots: number | null = null;
         if (gpSource === 'ama' && Number.isFinite(minP) && Number.isFinite(maxP)
-            && isGridRangeScalingWhitelisted && !startIsLiveDerived) {
+            && isGridRangeScalingWhitelisted && !isLiveRecenterRetry) {
             const dw = amaSnapshot?.dynamicWeights;
             // Fallback to root-level asymmetricBounds when dynamicWeights is
             // absent (asymmetricBounds: true without dynamicWeight: true).
@@ -2129,9 +2195,9 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
                     'info'
                 );
             }
-        } else if (gpSource === 'ama' && isGridRangeScalingWhitelisted && startIsLiveDerived) {
+        } else if (gpSource === 'ama' && isGridRangeScalingWhitelisted && isLiveRecenterRetry) {
             manager.logger?.log?.(
-                '[BOUND-ASYMMETRY] range scaling deactivated in live-price mode (pool/book start): plain bounds, no tilt/offset',
+                '[BOUND-ASYMMETRY] range scaling removed on live-market retry: plain/split bounds, no tilt/offset',
                 'info'
             );
         }
@@ -2141,10 +2207,11 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         // total log width around the live price with the fixed near-side
         // share (GRID_LIMITS.LIVE_RECENTER_NEAR_SIDE_SHARE, default 1/3) —
         // the long side lies back toward the lagging AMA center carried
-        // through the retry. Applied AFTER the range-scaling tilt above and
-        // replacing it: the slope tilt shifts the band toward the trend
-        // (the opposite direction), so stacking the two would double-count
-        // the AMA↔market mismatch. Both-relative bounds only — a numeric
+        // through the retry. Range scaling is already removed on this pass
+        // (above); the split replaces any slope tilt instead of stacking on
+        // it: the slope tilt shifts the band toward the trend (the opposite
+        // direction), so stacking the two would double-count the
+        // AMA↔market mismatch. Both-relative bounds only — a numeric
         // hard bound is never moved by the split. `gp` stays the live price:
         // only the window around it is asymmetric.
         if (options._recenteredOnLiveMarket === true && gpSource === 'ama') {
@@ -2193,17 +2260,18 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
                     liveRecenterAmaCenter = amaCenter;
                     resolvedMinP = split.minPrice;
                     resolvedMaxP = split.maxPrice;
-                    // The split replaces the slope tilt: its recorded factor,
-                    // trend and narrowing guard describe geometry that no
-                    // longer surrounds the market price.
+                    // The split replaces any slope tilt (already removed on
+                    // this retry pass; clear the recorded fields defensively):
+                    // factor/trend/guard describe geometry that no longer
+                    // surrounds the market price.
                     rangeScalingFactor = null;
                     appliedTrend = null;
                     minScaleSlots = null;
                     // The start offset would shift the ladder center off
                     // the live pool (and eat into the shortened near side)
                     // on top of the split — the split already accounts for
-                    // the AMA↔market mismatch, so drop it here exactly as
-                    // live-price mode drops it on every generation.
+                    // the AMA↔market mismatch, so drop it here as well
+                    // (already zeroed for the retry pass above).
                     gridPriceOffsetPct = 0;
                     manager.logger?.log?.(
                         `[LIVE-RECENTER] market ${mp.toFixed(8)} vs lagging AMA ${amaCenter.toFixed(8)} (${split.direction}): `

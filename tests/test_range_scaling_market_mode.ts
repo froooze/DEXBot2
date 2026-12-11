@@ -8,16 +8,17 @@ const storage = require('../modules/storage').getStorage();
 const { setDerivePriceTestHook } = require('../modules/order/utils/system');
 const { whitelistFile, resetMarketAdapterWhitelistCache } = require('../modules/market_adapter_whitelist');
 
-// Range scaling (AMA-slope tilt + start offset) is totally deactivated in
-// live-price modes: when startPrice is live-derived (pool/book/auto, the
-// containment retry included) the placement price already tracks the market,
-// so the band stays plain AMA-relative with no tilt and no offset, and the
-// ladder centers exactly on the live price. Fixed numeric starts keep full
-// scaling.
+// Range scaling (AMA-slope tilt + start offset) is removed ONLY on the
+// market-based retry pass (_recenteredOnLiveMarket): the normal AMA-based
+// first pass keeps full scaling in every start mode — pool/book live-derived
+// starts included — so live-mode bots keep their tilted AMA rail. On the
+// containment retry the tilt/offset come off and the 1:2 split applies.
 
 const AMA_CENTER = 1000;
 const INCIDENT_AMA = 1740.89225891;
-const INCIDENT_POOL = 3383.86859581;
+// Outside even the tilted AMA bounds ([930.9, 3725] at factor 0.07), so the
+// AMA first pass still fails and the containment retry must fire.
+const INCIDENT_POOL = 4200;
 
 function close(a: number, b: number, tol = 1e-6): boolean {
     return Math.abs(Number(a) - Number(b)) <= Math.max(tol, Math.abs(Number(b)) * 1e-9);
@@ -95,8 +96,10 @@ async function run() {
         ? fs.readFileSync(whitelistFile(), 'utf8')
         : null;
     try {
-        // Live pool anywhere relative to the AMA center: no tilt, no offset,
-        // plain AMA-relative bounds, ladder centered exactly on the pool.
+        // Live pool anywhere relative to the AMA center: the AMA-based
+        // first pass keeps FULL range scaling (tilt factor, bounds and
+        // start offset exactly as a fixed numeric start), ladder centered
+        // on the offset-adjusted live price.
         for (const [label, poolPrice] of [
             ['above', 1100],
             ['parity', 1000],
@@ -108,12 +111,12 @@ async function run() {
             const manager = await makeManager(botKey, 'pool');
             await runWithPool(manager, poolPrice);
             const ctx = (manager as any)._lastGridPricingContext;
-            assert.strictEqual(ctx.rangeScalingFactor, null, `${label}: live-price mode applies no tilt factor`);
-            assert.strictEqual(ctx.gridPriceOffsetPct, 0, `${label}: live-price mode applies no start offset`);
-            assert(close(ctx.offsetAdjustedStartPrice, poolPrice), `${label}: placement price is the raw live price`);
-            assert(close(manager.config.minPrice, 500), `${label}: min bound is plain AMA-relative`);
-            assert(close(manager.config.maxPrice, 2000), `${label}: max bound is plain AMA-relative`);
-            assert(close((manager as any)._genesis.startPrice, poolPrice), `${label}: ladder centered exactly on the live price`);
+            assert(close(ctx.rangeScalingFactor, 0.07), `${label}: AMA pass keeps full tilt factor in live-price mode`);
+            assert(close(ctx.gridPriceOffsetPct, 0.8), `${label}: AMA pass keeps full start offset in live-price mode`);
+            assert(close(ctx.offsetAdjustedStartPrice, poolPrice * 1.008), `${label}: placement price is the offset-adjusted live price`);
+            assert(close(manager.config.minPrice, 535), `${label}: min bound is fully tilted`);
+            assert(close(manager.config.maxPrice, 2140), `${label}: max bound is fully tilted`);
+            assert(close((manager as any)._genesis.startPrice, poolPrice * 1.008), `${label}: ladder centered on the offset-adjusted live price`);
         }
 
         // Fixed numeric start: range scaling stays fully active (tilt factor
@@ -148,8 +151,8 @@ async function run() {
             const manager = await makeManager(botKey, 'pool');
             await runWithPool(manager, INCIDENT_POOL);
             const ctx = (manager as any)._lastGridPricingContext;
-            assert.strictEqual(ctx.rangeScalingFactor, null, 'retry: no tilt factor in live-price mode');
-            assert.strictEqual(ctx.gridPriceOffsetPct, 0, 'retry: no start offset in live-price mode');
+            assert.strictEqual(ctx.rangeScalingFactor, null, 'retry: tilt removed on the market-based retry pass');
+            assert.strictEqual(ctx.gridPriceOffsetPct, 0, 'retry: start offset removed on the market-based retry pass');
             assert(close(manager.config.minPrice, INCIDENT_POOL * Math.pow(4, -2 / 3)), 'retry: min bound is the 2/3 far side toward the lagging AMA');
             assert(close(manager.config.maxPrice, INCIDENT_POOL * Math.pow(4, 1 / 3)), 'retry: max bound is the shortened 1/3 near side');
             assert(Math.abs(Number(ctx.liveRecenterNearSideShare) - 1 / 3) < 1e-9, 'retry: near-side share recorded');
@@ -169,7 +172,7 @@ async function run() {
     }
 }
 
-run().then(() => console.log('✓ range scaling deactivated in live-price mode test passed')).catch((err) => {
+run().then(() => console.log('✓ range scaling removed only on market-based retry test passed')).catch((err) => {
     console.error(err);
     process.exit(1);
 });
