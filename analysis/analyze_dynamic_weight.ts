@@ -22,7 +22,7 @@ import { PermutationEntropyAnalyzer } from './trend_detection/permutation_entrop
 import { generateHTML, CHART_LOOKBACK_BARS_BOUNDS } from './trend_detection/dynamic_weight_chart_generator.js';
 import { normalizeAmaSlopeEmaAlpha } from '../market_adapter/core/config_normalizers.js';
 import { calculateAMA } from '../market_adapter/core/strategies/ama.js';
-import { computeAmaSlopeWeights, computeAmaSlopeEmaSeries, createAmaSlopeClipTracker } from '../market_adapter/core/strategies/ama_slope_model.js';
+import { computeAmaSlopeWeights, computeAmaSlopeEmaSeries } from '../market_adapter/core/strategies/ama_slope_model.js';
 import { MARKET_ADAPTER } from '../modules/constants.js';
 import { PATHS } from '../modules/paths.js';
 import { writeChartFile, toFileUrl } from './chart_utils.js';
@@ -169,18 +169,16 @@ async function main() {
         const requestedLb = Number(config.lookbackBars ?? AMA_WEIGHT_CONFIG.lookbackBars);
         const safeLb = Number.isFinite(requestedLb) ? requestedLb : CHART_LOOKBACK_BARS_BOUNDS.MIN;
         const lbBars = Math.ceil(Math.max(CHART_LOOKBACK_BARS_BOUNDS.MIN, Math.min(CHART_LOOKBACK_BARS_BOUNDS.MAX, safeLb)));
-        const clipPercentile = config.clipPct ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_CLIP_PERCENTILE;
         // General settings are deep-merged without numeric validation; clamp
         // here just like the live service and the chart do.
         const emaAlpha = normalizeAmaSlopeEmaAlpha(AMA_WEIGHT_CONFIG.emaAlpha);
         // Same canonical Huber -> EMA replay the live adapter and DW chart use.
         const emaSlopeSeries = computeAmaSlopeEmaSeries(amaValues, AMA_CONFIG.erPeriod, lbBars, emaAlpha);
 
-        // Incremental percentile clip threshold (shared with the market adapter)
-        // so the research offset matches the live asymmetry. Feeding bar-by-bar
-        // keeps the pool prefix-only — no look-ahead, same thresholds the live
-        // service would have seen at each point in time.
-        const clipTracker = createAmaSlopeClipTracker(AMA_CONFIG.erPeriod, lbBars, clipPercentile);
+        // No percentile clip on the slope-offset path (matching live
+        // computeAmaSlopeWeights): the saturation clamp at maxSlopePct is
+        // the magnitude bound. The chart's interactive weight series still
+        // applies its own clip slider to the AMA channel.
         // Minimal history window computeAmaSlopeWeights can act on (guard is
         // erPeriod + lookbackBars + 1 and it only reads the last two sampled
         // bars), so a rolling slice avoids O(n²) prefix copies.
@@ -191,7 +189,6 @@ async function main() {
             // Production applies ATR later as a separate symmetric volatility penalty.
             const atr = 0;
             const weightVariance = 0;
-            const amaClipThreshold = clipTracker.push(amaValues[i] ?? NaN);
             const slice = amaValues.slice(Math.max(0, i + 1 - weightWindowBars), i + 1);
 
             const weights = computeAmaSlopeWeights(slice, weightVariance, {
@@ -204,7 +201,6 @@ async function main() {
                 volatilityThreshold: AMA_WEIGHT_CONFIG.volatilityThreshold,
                 maxSlopeOffset: AMA_WEIGHT_CONFIG.maxSlopeOffset,
                 maxVolatilityOffset: AMA_WEIGHT_CONFIG.maxVolatilityOffset,
-                clipThreshold: amaClipThreshold,
                 // The AMA window above is a rolling slice, so its last index is
                 // NOT the full-series index. Pass the current bar's shaped slope
                 // explicitly; indexing the full series by N-1 would read the

@@ -548,8 +548,7 @@ interface ResetResult {
  * Replays the production grid-recentering triggers with the same slope series
  * each candidate would publish. Only estimator-level variants can be injected
  * into the replay; post-filters (KAMA/median/etc.) are compared on lag/wobble
- * only. `clipPercentile: 0` is deliberate: clipping never moves reset timing,
- * and skipping it keeps the replay fast.
+ * only.
  */
 function resetComparison(d: ChartData): ResetResult[] {
     const MA = MARKET_ADAPTER;
@@ -579,7 +578,6 @@ function resetComparison(d: ChartData): ResetResult[] {
             maxSlopePct: MA.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT,
             neutralZonePct: MA.DYNAMIC_WEIGHT_AMA_NEUTRAL_ZONE_PCT,
             maxSlopeOffset: MA.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP,
-            clipPercentile: 0,
             emaAlpha: s.alpha,
             slopePersistBars: MA.AMA_SLOPE_PERSIST_BARS,
             slopeEstimator: s.estimator ?? null,

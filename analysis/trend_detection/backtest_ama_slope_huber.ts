@@ -23,10 +23,10 @@
  *              second-difference energy, zero-crossing rate, saturation and
  *              neutral-zone occupancy, average absolute range tilt
  *
- * The reset replay uses the UNCLIPPED slope (clip only feeds the range tilt, it
- * never moves reset timing — see grid_reset_sim.ts), so `clipPercentile` is
- * passed as 0 for speed and the tilt metric is derived from the batch clip
- * threshold instead. Everything else is the production decision path.
+ * The reset replay uses the UNCLIPPED slope (see grid_reset_sim.ts), and the
+ * range-tilt metric mirrors live computeAmaSlopeWeights, whose slope offset
+ * is likewise unclipped (saturation at maxSlopePct is the magnitude bound).
+ * Everything else is the production decision path.
  *
  * Data may be a single LP candle JSON or a directory of month shards
  * (market_adapter/data/lp/<pair>/) — shards are concatenated and de-duplicated
@@ -42,7 +42,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { calculateAMA, getAmaWarmupBars } from '../../market_adapter/core/strategies/ama.js';
-import { computeAmaSlopeClipThreshold } from '../../market_adapter/core/strategies/dynamic_weight_series.js';
 import { createHuberEstimator, type HuberScaleMode, type HuberEstimator } from './huber_scale_variants.js';
 import { simulateGridResetSeries, GRID_RESET_BOOTSTRAP } from '../tradingview/grid_reset_sim.js';
 import { normalizeAmaSlopeEmaAlpha } from '../../market_adapter/core/config_normalizers.js';
@@ -255,7 +254,7 @@ function analyzeLookback(
     const maxSlopeOffset = MA.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP;
     const slopeDeltaThresholdPct = (cfg.slopeThresholdFactor / 100) * maxSlopePct;
 
-    // Canonical production reset decision (clip-independent for timing).
+    // Canonical production reset decision.
     const sim = simulateGridResetSeries(amaValues, {
         priceDeltaThresholdPercent: cfg.priceThresholdPct,
         slopeDeltaThresholdPercent: slopeDeltaThresholdPct,
@@ -266,7 +265,6 @@ function analyzeLookback(
         maxSlopePct,
         neutralZonePct,
         maxSlopeOffset,
-        clipPercentile: 0,
         slopePersistBars: cfg.slopePersistBars,
         emaAlpha: cfg.slopeEmaAlpha,
         slopeEstimator: estimator,
@@ -315,15 +313,14 @@ function analyzeLookback(
     const meanSlope = finite > 0 ? sumSigned / finite : 0;
     const variance = finite > 0 ? Math.max(0, sumSq / finite - meanSlope * meanSlope) : 0;
 
-    // ── Range tilt (batch clip threshold; only affects offset, not timing) ──
-    const clipThreshold = computeAmaSlopeClipThreshold(amaValues, amaDef.er, lookbackBars, MA.DYNAMIC_WEIGHT_CLIP_PERCENTILE);
+    // ── Range tilt (unclipped slope offset, mirroring live
+    // computeAmaSlopeWeights; saturation at maxSlopePct bounds magnitude) ──
     let offsetCount = 0, offsetAbsSum = 0;
     for (let i = 0; i < n; i++) {
         const s = slopeSeries[i];
         if (s == null || !Number.isFinite(s)) continue;
-        const clipped = Math.max(-clipThreshold, Math.min(clipThreshold, s));
-        if (Math.abs(clipped) <= neutralZonePct) continue;
-        offsetAbsSum += Math.abs(clipped / maxSlopePct) * maxSlopeOffset;
+        if (Math.abs(s) <= neutralZonePct) continue;
+        offsetAbsSum += Math.min(Math.abs(s / maxSlopePct), 1) * maxSlopeOffset;
         offsetCount++;
     }
 
@@ -609,14 +606,13 @@ function run() {
                 slopeEnabled: cfg.slopeEnabled,
                 maxSlopePct: MA.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT,
                 neutralZonePct: MA.DYNAMIC_WEIGHT_AMA_NEUTRAL_ZONE_PCT,
-                clipPercentile: MA.DYNAMIC_WEIGHT_CLIP_PERCENTILE,
             },
             lagConfig: {
                 reference: `centred Huber slope, half-window ${truthHalf} bars`,
                 confirmPct: `${cfg.confirmFraction} x each window's mean |slope|`,
             },
             whipsawBars: cfg.whipsawBars,
-            notes: 'Reset replay uses the canonical simulateGridResetSeries decision path (unclipped slope — clip only affects range tilt). Lag is a cross-correlation group-delay estimate; reversalLag is the median bars from a sign flip in the centred AMA slope to causal confirmation.',
+            notes: 'Reset replay uses the canonical simulateGridResetSeries decision path (unclipped slope). Lag is a cross-correlation group-delay estimate; reversalLag is the median bars from a sign flip in the centred AMA slope to causal confirmation.',
         },
         results,
         sweetSpot: winner,

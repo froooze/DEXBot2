@@ -94,7 +94,6 @@ function testAmaSlopeWeightsUsesSuppliedSeries() {
         lookbackBars: LB,
         maxSlopePct: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT,
         neutralZonePct: 0,
-        clipThreshold: Infinity,
     };
     const rawResult = computeAmaSlopeWeights(series, 0, opts);
     const shapedResult = computeAmaSlopeWeights(series, 0, { ...opts, slopePctSeries: shaped });
@@ -122,7 +121,6 @@ function testAmaSlopeWeightsRollingSliceUsesCurrentBar() {
         lookbackBars: LB,
         maxSlopePct: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT,
         neutralZonePct: 0,
-        clipThreshold: Infinity,
     };
     const published: number[] = [];
     for (let i = windowBars - 1; i < series.length; i++) {

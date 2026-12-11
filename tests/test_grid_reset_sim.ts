@@ -38,7 +38,6 @@ const PRICE_CFG = {
     maxSlopePct: 0.09,
     neutralZonePct: 0,
     maxSlopeOffset: 0.5,
-    clipPercentile: 0,
     // These fixtures assert raw-Huber numbers; keep the EMA off. Production
     // charts supply the resolved 0.2 through payload.gridSim.emaAlpha.
     emaAlpha: 1,
@@ -115,7 +114,6 @@ const SLOPE_CFG = {
     priceDeltaThresholdPercent: 1000,
     slopeDeltaThresholdPercent: 0.1,
     slopeEnabled: true,
-    clipPercentile: 0,
 };
 
 function slopePctOf(series: any[], index: number, lookbackBars = 1) {
@@ -305,9 +303,10 @@ check('gridSimSlopeSignal clamps to the configured max slope offset', () => {
     const up = gridSimSlopeSignal(0.5, Infinity, cfg);
     assert.strictEqual(up.trend, 'UP');
     assert.ok(Math.abs(up.slopeOffset - 0.5) < 1e-12);
-    const clipped = gridSimSlopeSignal(0.5, 0.2, cfg);
-    assert.ok(Math.abs(clipped.slopePct - 0.5) < 1e-12, 'the delta trigger compares the UNCLIPPED slope');
-    assert.ok(Math.abs(clipped.slopeOffset - 0.5) < 1e-12, 'clipped slope saturates the offset');
+    const legacyBound = gridSimSlopeSignal(0.5, 0.2, cfg);
+    assert.ok(Math.abs(legacyBound.slopePct - 0.5) < 1e-12, 'the delta trigger compares the UNCLIPPED slope');
+    assert.ok(Math.abs(legacyBound.clippedSlopePct - 0.5) < 1e-12, 'no percentile clip on the slope-offset path');
+    assert.ok(Math.abs(legacyBound.slopeOffset - 0.5) < 1e-12, 'unclipped slope saturates the offset');
     const down = gridSimSlopeSignal(-0.5, Infinity, cfg);
     assert.strictEqual(down.trend, 'DOWN');
     assert.ok(Math.abs(down.slopeOffset + 0.5) < 1e-12);

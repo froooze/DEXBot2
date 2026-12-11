@@ -332,7 +332,7 @@ check('slope model: chart alpha resolver clamps to the centralized bounds', () =
     const simCfg = {
         priceDeltaThresholdPercent: 0, slopeDeltaThresholdPercent: 0.01, slopeEnabled: true,
         erPeriod: 1, lookbackBars: 1, warmupBars: 2, maxSlopePct: 0.09,
-        neutralZonePct: 0, maxSlopeOffset: 0.5, clipPercentile: 0,
+        neutralZonePct: 0, maxSlopeOffset: 0.5,
         clampMin: null, clampMax: null, emaAlpha: 0.001,
     };
     const ama: number[] = [];
@@ -392,7 +392,7 @@ check('slope model: the sim default is the canonical estimator, and the hook sti
     const cfg = {
         priceDeltaThresholdPercent: 0, slopeDeltaThresholdPercent: 0.0072, slopeEnabled: true,
         erPeriod: 24, lookbackBars: 20, warmupBars: 44, maxSlopePct: 0.09,
-        neutralZonePct: 0, maxSlopeOffset: 0.5, clipPercentile: 10, clampMin: null, clampMax: null,
+        neutralZonePct: 0, maxSlopeOffset: 0.5, clampMin: null, clampMax: null,
     };
     const plain = simulateGridResetSeries(ama, cfg);
     const readyBars = Math.ceil(cfg.erPeriod) + cfg.lookbackBars;

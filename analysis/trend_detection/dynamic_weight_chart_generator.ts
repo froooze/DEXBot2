@@ -454,7 +454,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
                 <div class="ctrl lb"><label for="lb-slider">lb</label><input type="range" id="lb-slider" min="0" max="1000" value="${lbInitSlider}" title="Lookback Bars (${LB_MIN}-${LB_MAX})"><span class="val" id="lb-value">${lookbackBars}</span></div>
                 <div class="ctrl sema"><label for="ema-slider">ema</label><input type="range" id="ema-slider" min="0" max="1000" value="${emaInitSlider}" title="Stateful AMA slope EMA alpha (log scale): left = 1.00 off, right = ${EMA_MIN.toFixed(3)} = ${EMA_EQ_BARS}-bar equivalent (alpha = 2/(N+1)). Applied to both the plotted slope and the AMA offset channel."><span class="val" id="ema-value">${clampedEma >= EMA_MAX - 1e-9 ? 'off' : clampedEma.toFixed(3)}</span></div>
                 <div class="ctrl ms-ama"><label for="ama-ms-slider">amaS%</label><input type="range" id="ama-ms-slider" min="0" max="1000" value="${amaMsInitSlider}" title="AMA Max Slope % per bar (${AMA_MS_MIN}-${AMA_MS_MAX})"><span class="val" id="ama-ms-value">${defaultAmaMaxSlopePct.toFixed(4)}</span></div>
-                <div class="ctrl clip"><label for="clip-slider">clip%</label><input type="range" id="clip-slider" min="0" max="${CLIP_PCT_MAX}" value="${Math.min(defaultClipPct, CLIP_PCT_MAX)}" title="Outlier Clip %"><span class="val" id="clip-value">${Math.min(defaultClipPct, CLIP_PCT_MAX)}%</span></div>
+                <div class="ctrl clip"><label for="clip-slider">clip%</label><input type="range" id="clip-slider" min="0" max="${CLIP_PCT_MAX}" value="${Math.min(defaultClipPct, CLIP_PCT_MAX)}" title="Outlier clip for the dynamic-weight series channels (AMA + Kalman). Does not affect the slope offset / range scaling, which saturates at amaS% unclipped."><span class="val" id="clip-value">${Math.min(defaultClipPct, CLIP_PCT_MAX)}%</span></div>
 
                 <div class="group-sep"></div>
                 <div class="ctrl th"><label for="th-slider">th%</label><input type="range" id="th-slider" min="0" max="${TH_MAX * 100}" value="${Math.round(defaultMinOutputThreshold * 100)}" title="Minimum pre-gain blended output required before the signal is allowed through (${TH_MIN.toFixed(2)}-${TH_MAX.toFixed(2)})"><span class="val" id="th-value">${defaultMinOutputThreshold.toFixed(2)}</span></div>
@@ -552,7 +552,10 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         // The AMA clip threshold always comes from dynamicClipThreshold, which
         // recalcInputs() recomputes via the canonical
         // computeAmaSlopeClipThreshold (Infinity when clipping is disabled,
-        // matching the live adapter). No separate clipPct==0 branch is needed.
+        // matching the live adapter). This clip feeds only the dynamic-weight
+        // series channels; the live slope-offset/range-scaling path
+        // (computeAmaSlopeWeights) is unclipped. No separate clipPct==0
+        // branch is needed.
         let currentKalClipThreshold = currentClipPct === 0 ? Infinity : data.kalPercentiles[100 - currentClipPct];
 
         // AMA slope EMA control. Default comes from MARKET_ADAPTER (0.2);
@@ -710,10 +713,11 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
             const lb = currentLookbackBars;
             const amaErWarmup = Math.max(0, Number.isFinite(data.amaErPeriod) ? Math.ceil(data.amaErPeriod) : ${JSON.stringify(MARKET_ADAPTER.AMAS[MARKET_ADAPTER.DEFAULT_AMA_KEY as keyof typeof MARKET_ADAPTER.AMAS].erPeriod)});
 
-            // Recompute clip threshold based on current lookback — canonical
-            // implementation (computeAmaSlopeClipThreshold injected above),
-            // shared with the live market adapter service. Trailing padded
-            // nulls beyond realBarCount are skipped by its finiteness guards.
+            // Recompute the series clip threshold based on current lookback —
+            // canonical implementation (computeAmaSlopeClipThreshold injected
+            // above), shared with the live market adapter service's weight
+            // series. Trailing padded nulls beyond realBarCount are skipped
+            // by its finiteness guards.
             dynamicClipThreshold = computeAmaSlopeClipThreshold(currentAmaSource, amaErWarmup, lb, currentClipPct);
 
             // Canonical Huber -> EMA slope series, embedded from the same

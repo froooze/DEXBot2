@@ -265,9 +265,6 @@ function resolveGridResetSimConfig({ botKey, bot, ama, overrides }: {
             botCfg?.maxSlopeOffset,
             MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX,
         ),
-        clipPercentile: Number.isFinite(Number(botCfg?.clipPercentile))
-            ? Number(botCfg.clipPercentile)
-            : MARKET_ADAPTER.DYNAMIC_WEIGHT_CLIP_PERCENTILE,
         maxAsymmetryFactor: firstPositive(
             [(bot?.asymmetricBounds as { maxAsymmetryFactor?: unknown } | undefined)?.maxAsymmetryFactor, (botCfg?.asymmetricBounds as { maxAsymmetryFactor?: unknown } | undefined)?.maxAsymmetryFactor],
             MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR,
@@ -308,7 +305,6 @@ function toGridSimPayload(cfg: Record<string, unknown> | null) {
         maxSlopePct: cfg.maxSlopePct,
         neutralZonePct: cfg.neutralZonePct,
         maxSlopeOffset: cfg.maxSlopeOffset,
-        clipPercentile: cfg.clipPercentile,
         maxAsymmetryFactor: cfg.maxAsymmetryFactor,
         minScaleSlots: cfg.minScaleSlots,
         incrementPercent: cfg.incrementPercent,

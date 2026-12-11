@@ -1496,9 +1496,11 @@ let MARKET_ADAPTER = {
     //   copies stay import-free); update BOTH when changing this value.
     DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_THRESHOLD: 0.15,
 
-    // DYNAMIC_WEIGHT_CLIP_PERCENTILE: Outlier filter for unusually large AMA/Kalman moves.
-    // Higher values suppress more extreme spikes before they influence dynamic weights.
-    // 0 disables clipping.
+    // DYNAMIC_WEIGHT_CLIP_PERCENTILE: Outlier filter for unusually large AMA/Kalman moves
+    // in the dynamic-weight *series* channels only. Higher values suppress more extreme
+    // spikes before they influence dynamic weights. 0 disables clipping. The slope-offset
+    // path (computeAmaSlopeWeights -> range scaling / grid price offset) is deliberately
+    // NOT clipped: its saturation clamp at maxSlopePct is the magnitude bound.
     // Configurable per market or per bot via market_profiles.json or botOverrides.
     // nob: clip%
     DYNAMIC_WEIGHT_CLIP_PERCENTILE: 10,

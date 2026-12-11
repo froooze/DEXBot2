@@ -11,7 +11,7 @@ import { getStorage } from '../../modules/storage/index.js';
 const { readJSON } = getStorage();
 import { getErrorMessage } from '../../modules/utils/errors.js';
 import { parseRelativeMultiplier } from '../../modules/order/utils/math.js';
-import { computeAverageAmaSlopePct, computeHuberWindowSlopePct, computeAmaSlopeEmaSeries, computeAmaSlopeClipThreshold, createAmaSlopeClipTracker, percentileFromSorted } from '../../market_adapter/core/strategies/dynamic_weight_series.js';
+import { computeAverageAmaSlopePct, computeHuberWindowSlopePct, computeAmaSlopeEmaSeries } from '../../market_adapter/core/strategies/dynamic_weight_series.js';
 import { normalizeAmaSlopeEmaAlpha } from '../../market_adapter/core/config_normalizers.js';
 import {
     resolveBaseBounds,
@@ -250,7 +250,6 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         maxSlopeOffset: MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP,
         maxAsymmetryFactor: MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR,
         minScaleSlots: MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MIN_SCALE_SLOTS,
-        clipPercentile: MARKET_ADAPTER.DYNAMIC_WEIGHT_CLIP_PERCENTILE,
         emaAlpha: defaultEmaAlpha,
     };
     // Slider seeds follow the resolved bot config (gridSim), falling back to
@@ -1801,9 +1800,9 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         // a replay (pool/pair charts), it falls back to live AMA price.
         // All math below runs the canonical market_adapter/grid sources,
         // embedded verbatim (not hand-copied): computeAverageAmaSlopePct,
-        // computeAmaSlopeClipThreshold, applyAsymmetricBounds (+ metrics/base),
+        // applyAsymmetricBounds (+ metrics/base),
         // applyNarrowingSideGuard, parseRelativeMultiplier. With Range Scaling
-        // on, the clipped AMA slope tilts the span-symmetric band like the
+        // on, the AMA slope tilts the span-symmetric band like the
         // grid build: trend side widens, opposite side tightens. Painted
         // red [center, upper], green [lower, center].
         // Never reads candles, pair-display mapping, or axis/zoom state —
@@ -1817,7 +1816,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         // Same centralized range the bot editor and the DW research chart use,
         // so an unnormalized payload cannot silently widen the slope window.
         const GRID_SIM_LOOKBACK_BARS_BOUNDS = ${serializeJsonForScript({ MIN: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN, MAX: MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX })};
-        ${embedFunctionSources([computeAverageAmaSlopePct, computeAmaSlopeClipThreshold, resolveBaseBounds, computeAsymmetricBoundsMetrics, applyAsymmetricBounds, applyNarrowingSideGuard, parseRelativeMultiplier, percentileFromSorted, createAmaSlopeClipTracker, gridSimPositiveNumber, gridSimNonNegativeNumber, gridSimNonNegativeInt, gridSimSlopeSignal, gridSimResolveSlopeEstimator, computeHuberWindowSlopePct, computeAmaSlopeEmaSeries, simulateGridResetSeries])}
+        ${embedFunctionSources([computeAverageAmaSlopePct, resolveBaseBounds, computeAsymmetricBoundsMetrics, applyAsymmetricBounds, applyNarrowingSideGuard, parseRelativeMultiplier, gridSimPositiveNumber, gridSimNonNegativeNumber, gridSimNonNegativeInt, gridSimSlopeSignal, gridSimResolveSlopeEstimator, computeHuberWindowSlopePct, computeAmaSlopeEmaSeries, simulateGridResetSeries])}
         // One slope window for every consumer on this page. The band must not
         // stay pinned to the shared constant while the replay honours a
         // bot-configured lookbackBars: that split let the plotted range and the
@@ -2036,14 +2035,10 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             // User x-range span (slider ${RANGE_SPAN_MIN}x–${RANGE_SPAN_MAX}x, default ${RANGE_SPAN_DEFAULT}x): the only
             // width input — symmetric base min = center/span, max = center*span.
             const span = Math.min(${RANGE_SPAN_MAX}, Math.max(${RANGE_SPAN_MIN}, Number(currentRangeSpan) > 0 ? Number(currentRangeSpan) : ${RANGE_SPAN_DEFAULT}));
-            // Canonical grid pipeline (ama_slope_model): adaptive percentile
-            // clip over the AMA history, then offset + trend — the same numbers
-            // the live grid build feeds into applyAsymmetricBounds.
-            const clipPct = Number.isFinite(Number(gridSimCfg?.clipPercentile))
-                ? Number(gridSimCfg.clipPercentile)
-                : (Number(slopeCfg.clipPercentile) >= 0 ? Number(slopeCfg.clipPercentile) : 10);
+            // Canonical grid pipeline (ama_slope_model): offset + trend on the
+            // unclipped AMA slope — the same numbers the live grid build feeds
+            // into applyAsymmetricBounds.
             const clipEr = resolveSlopeErPeriod();
-            const clipThreshold = computeAmaSlopeClipThreshold(baseAma, clipEr, lookback, clipPct);
             const slopeScaling = !!currentRangeScaleEnabled;
             const centerSeries = (Array.isArray(acceptedCenterSeries) && acceptedCenterSeries.length === n)
                 ? acceptedCenterSeries
@@ -2051,7 +2046,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             if (!currentAmaEnabled || n === 0) return { upper, lower, trend };
             const bandSlopeEstimator = resolveChartSlopeEstimator();
             // Same canonical Huber -> EMA series the live adapter and the replay
-            // use. The clip threshold above stays on raw Huber by design.
+            // use.
             const bandSlopeSeries = computeAmaSlopeEmaSeries(baseAma, clipEr, lookback, resolveSlopeEmaAlpha(), bandSlopeEstimator);
             // The band tilt must follow the replay's accepted slope baseline
             // whenever a sim exists. That baseline already reflects BOTH the
@@ -2120,13 +2115,13 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                     }
                     useSlope = bandAcceptedSlope;
                 }
-                const csp = Math.max(-clipThreshold, Math.min(clipThreshold, useSlope));
+                const csp = useSlope;
                 const dir = Math.abs(csp) <= neutral ? 0 : (csp > 0 ? 1 : -1);
                 // Symmetric base from accepted/replay center and the user span.
                 let rMin = center / span;
                 let rMax = center * span;
                 if (slopeScaling && dir !== 0) {
-                    // Canonical tilt: clipped slope offset applied through
+                    // Canonical tilt: slope offset applied through
                     // asymmetric_bounds, then the narrowing-side guard.
                     const trendName = dir > 0 ? 'UP' : 'DOWN';
                     const slopeOffset = clamp(csp / maxSlope, -1, 1) * maxSlopeOffset;

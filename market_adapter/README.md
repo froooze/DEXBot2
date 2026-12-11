@@ -705,7 +705,7 @@ weight shift. The whitelist flag is `asymmetricBounds`.
 
 ```
 slope = Huber-robust regression of ln(AMA) over the lookback window, in percent per bar
-slopeOffset = slope normalized to the configured dynamic-weight slope cap
+slopeOffset = slope normalized to the configured dynamic-weight slope cap (unclipped — saturation at maxSlopePct is the magnitude bound)
 asymmetry = min(|slopeOffset| / maxSlopeOffset, 1) × maxAsymmetryFactor
 
 Downtrend: minPrice = center / (M × (1 + asymmetry))
@@ -835,7 +835,7 @@ Main override knobs live in `profiles/market_adapter_settings.json`:
 | `amaSlope.maxSlopePct` | Average AMA slope saturation |
 | `amaSlopeDeltaThresholdPercent` | Average AMA slope delta threshold for slope-based resets |
 | `minOutputThreshold` | Minimum trend output before directional shift applies |
-| `clipPercentile` | Outlier filter for AMA/Kalman velocity (clips top N% of values) |
+| `clipPercentile` | Outlier filter for the dynamic-weight series AMA/Kalman channels (clips top N% of values); does not affect the slope offset / range scaling, which saturates at `amaSlope.maxSlopePct` unclipped |
 | `absoluteThreshold` | Dead band before regime filtering |
 | `atrPeriod` | ATR lookback |
 | `volatilityExponent` | ATR penalty exponent |
@@ -940,7 +940,7 @@ amaWarmupBars = erPeriod + convergenceBars + lookbackBars
 | `convergenceBars` | Bars to decay 99 % of the cold-start initialisation bias |
 | `lookbackBars` | Extra lookback for slope/trend analysis (AMA slope, ATR) |
 
-For **AMA slope readiness and percentile clipping**, the earlier gate is:
+For **AMA slope readiness and series percentile clipping**, the earlier gate is:
 
 ```
 amaSlopeReadyBars = erPeriod + lookbackBars

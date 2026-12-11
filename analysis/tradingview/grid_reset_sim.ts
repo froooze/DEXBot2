@@ -42,15 +42,13 @@
  * The functions below are embedded verbatim into the generated HTML via
  * `embedFunctionSources`, so they may only reference module imports that are
  * embedded alongside them (`computeHuberWindowSlopePct`,
- * `computeAmaSlopeEmaSeries`, `createAmaSlopeClipTracker`,
- * `percentileFromSorted`, `clamp`) or the centralized constant injected under
- * the same name into the page (`GRID_SIM_EMA_ALPHA_BOUNDS`).
+ * `computeAmaSlopeEmaSeries`, `clamp`) or the centralized constant injected
+ * under the same name into the page (`GRID_SIM_EMA_ALPHA_BOUNDS`).
  */
 
 import {
     computeHuberWindowSlopePct,
     computeAmaSlopeEmaSeries,
-    createAmaSlopeClipTracker,
 } from '../../market_adapter/core/strategies/dynamic_weight_series.js';
 import { clamp } from '../../modules/order/utils/math.js';
 import { MARKET_ADAPTER } from '../../modules/constants.js';
@@ -82,7 +80,6 @@ interface GridResetEvent {
 interface GridSimCfg {
     clampMin?: number | null;
     clampMax?: number | null;
-    clipPercentile?: number | null;
     emaAlpha?: number;
     erPeriod?: number;
     lookbackBars?: number;
@@ -120,11 +117,12 @@ function gridSimNonNegativeInt(value: unknown, fallback: number): number {
 
 /**
  * Average AMA slope in %/bar plus the trend/offset the grid build would use
- * for that bar, mirroring `computeAmaSlopeWeights` steps 2b–3 (percentile clip
- * → neutral zone → trend → slopeOffset). The delta trigger itself compares the
- * UNCLIPPED `slopePct`; the clipped value only feeds the range tilt.
+ * for that bar, mirroring `computeAmaSlopeWeights` (neutral zone → trend →
+ * slopeOffset on the unclipped slope; the saturation clamp at maxSlopePct
+ * is the magnitude bound). The legacy second parameter is accepted for
+ * call-site compatibility but ignored.
  */
-function gridSimSlopeSignal(slopePct: unknown, clipThreshold: unknown, cfg: GridSimCfg) {
+function gridSimSlopeSignal(slopePct: unknown, _clipThreshold: unknown, cfg: GridSimCfg) {
     const maxSlopePct = gridSimPositiveNumber(cfg?.maxSlopePct, 0.1);
     const neutralZonePct = Number.isFinite(Number(cfg?.neutralZonePct)) ? Number(cfg.neutralZonePct) : 0;
     const maxSlopeOffset = gridSimNonNegativeNumber(cfg?.maxSlopeOffset, 0.5);
@@ -134,19 +132,17 @@ function gridSimSlopeSignal(slopePct: unknown, clipThreshold: unknown, cfg: Grid
         return { slopePct: null, clippedSlopePct: null, trend: null, slopeOffset: 0 };
     }
     const slope = Number(slopePct);
-    const bound = Number.isFinite(Number(clipThreshold)) ? Number(clipThreshold) : Infinity;
-    const clipped = Math.max(-bound, Math.min(bound, slope));
     // Inclusive boundary (<=) matches ama_slope_model so an exact-zero slope
     // stays NEUTRAL instead of flipping to DOWN.
-    if (Math.abs(clipped) <= neutralZonePct) {
-        return { slopePct: slope, clippedSlopePct: clipped, trend: null, slopeOffset: 0 };
+    if (Math.abs(slope) <= neutralZonePct) {
+        return { slopePct: slope, clippedSlopePct: slope, trend: null, slopeOffset: 0 };
     }
-    const trend = clipped > 0 ? 'UP' : 'DOWN';
+    const trend = slope > 0 ? 'UP' : 'DOWN';
     return {
         slopePct: slope,
-        clippedSlopePct: clipped,
+        clippedSlopePct: slope,
         trend,
-        slopeOffset: clamp(clipped / maxSlopePct, -1, 1) * maxSlopeOffset,
+        slopeOffset: clamp(slope / maxSlopePct, -1, 1) * maxSlopeOffset,
     };
 }
 
@@ -173,7 +169,7 @@ function gridSimResolveSlopeEstimator(cfg: GridSimCfg) {
  * @param {Object} cfg  Resolved sim config (see resolveGridResetSimConfig):
  *   priceDeltaThresholdPercent, slopeDeltaThresholdPercent, slopeEnabled,
  *   erPeriod, warmupBars, lookbackBars, maxSlopePct, neutralZonePct,
- *   maxSlopeOffset, clipPercentile, clampMin, clampMax.
+ *   maxSlopeOffset, clampMin, clampMax.
  * @returns per-bar series (same length as `amaSeries`) + `events` + `stats`.
  */
 function simulateGridResetSeries(amaSeries: unknown, cfg: GridSimCfg) {
@@ -190,7 +186,6 @@ function simulateGridResetSeries(amaSeries: unknown, cfg: GridSimCfg) {
     const erPeriod = gridSimNonNegativeInt(cfg?.erPeriod, 1);
     const lookbackBars = gridSimNonNegativeInt(cfg?.lookbackBars, 0);
     const warmupBars = gridSimNonNegativeInt(cfg?.warmupBars, 0);
-    const clipPercentile = Number(cfg?.clipPercentile);
     // 1 = off (legacy raw Huber); resolved charts always supply the
     // centralized alpha through payload.gridSim.emaAlpha. Clamp to the same
     // [MIN, MAX] range the live service uses before reporting it in stats, so
@@ -254,7 +249,6 @@ function simulateGridResetSeries(amaSeries: unknown, cfg: GridSimCfg) {
         };
     }
 
-    const clipTracker = createAmaSlopeClipTracker(erPeriod, lookbackBars, clipPercentile);
     const estimateSlope = gridSimResolveSlopeEstimator(cfg);
     // Same canonical Huber -> EMA replay the live adapter and the DW chart use,
     // with this sim's estimator injected so 'endpoint' comparison mode works.
@@ -275,14 +269,9 @@ function simulateGridResetSeries(amaSeries: unknown, cfg: GridSimCfg) {
     for (let i = 0; i < n; i++) {
         const ama = Number(amaArr[i]);
         const hasAma = Number.isFinite(ama) && ama > 0;
-        // Feed the clip tracker every bar (non-finite values keep their slot,
-        // exactly like the batch threshold). The chart's AMA is computed over
-        // the full candle file, so a growing-prefix percentile is the clip
-        // analogue of that full-history series; the production adapter instead
-        // recomputes the percentile each cycle over its retained warmup window.
-        // Either way the trigger compares the UNCLIPPED slope, so this affects
-        // only the range tilt, never reset timing.
-        const clipThreshold = clipTracker.push(hasAma ? ama : NaN);
+        // No percentile clip on the slope-offset/range-tilt path (matching
+        // live computeAmaSlopeWeights); the trigger and the tilt both read
+        // the unclipped slope, with reset timing unaffected by construction.
         let slopePct: number | null = null;
         if (hasAma && i >= readyBars) {
             const s = shapedSlopePct[i];
@@ -305,7 +294,7 @@ function simulateGridResetSeries(amaSeries: unknown, cfg: GridSimCfg) {
             continue;
         }
 
-        const signal = gridSimSlopeSignal(slopePct, clipThreshold, cfg);
+        const signal = gridSimSlopeSignal(slopePct, null, cfg);
         // The runtime measures drift against the CLAMPED current center
         // (`clampGridPriceToBounds`), not the raw AMA. With absolute bot bounds
         // this pins the center at the bound, so drift collapses to zero instead

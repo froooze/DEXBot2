@@ -979,14 +979,18 @@ class MarketAdapterService {
             )
             : MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_DEFAULT;
 
-        // Compute separate clip thresholds for AMA (slopes) and Kalman (velocities)
+        // Percentile clip thresholds for the dynamic-weight *series* channels
+        // (AMA slopes below, Kalman velocities further down). The slope-offset
+        // path (computeAmaSlopeWeights -> range scaling / grid price offset)
+        // deliberately does not clip: its saturation clamp at maxSlopePct is
+        // the magnitude bound.
         let amaClipThreshold = computeAmaSlopeClipThreshold(amaValues, botAma.erPeriod, lookbackBars, clipPercentile);
         let kalClipThreshold = Infinity;
 
         // Stateless replay of the canonical Huber -> EMA slope series (the same
         // helper the DW research chart embeds). alpha=1 keeps raw Huber behavior.
-        // The clip threshold intentionally stays based on the raw slope history,
-        // matching the research chart and avoiding a feedback loop.
+        // The series clip threshold intentionally stays based on the raw slope
+        // history, matching the research chart and avoiding a feedback loop.
         const amaSlopePctSeries = computeAmaSlopeEmaSeries(amaValues, botAma.erPeriod, lookbackBars, emaAlpha);
 
         const slopeCfg = {
@@ -999,7 +1003,6 @@ class MarketAdapterService {
             volatilityScaleX,
             volatilityThreshold,
             neutralZonePct:        nz,
-            clipThreshold:         amaClipThreshold,
             slopePctSeries:        amaSlopePctSeries,
         };
 

@@ -163,8 +163,6 @@ function buildDynamicWeightParityInputs(candles, cfg, botAma) {
         volatilityScaleX: cfg.volatilityScaleX ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_DEFAULT,
         volatilityThreshold: normalizeVolatilityThreshold(cfg.volatilityThreshold),
         neutralZonePct: nz,
-        clipPercentile,
-        clipThreshold: amaClipThreshold,
         slopePctSeries: amaSlopePctSeries,
     };
 

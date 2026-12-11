@@ -18,7 +18,6 @@ function runSim(scripted, persistBars, opts = {}) {
         erPeriod: 0,
         lookbackBars: 0,
         warmupBars: 0,
-        clipPercentile: 0,
         slopePersistBars: persistBars,
         slopeEstimator: (_series, i) => (i < scripted.length ? scripted[i] : null),
         ...opts,

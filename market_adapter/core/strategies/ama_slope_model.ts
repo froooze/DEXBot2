@@ -43,7 +43,6 @@ const DEFAULT_ER_PERIOD = MARKET_ADAPTER.AMAS[_DEFAULT_AMA_KEY].erPeriod;
  * @param {number}   [opts.erPeriod=DEFAULT_ER_PERIOD]  AMA warm-up bars to skip in isReady guard
  * @param {number}   [opts.maxSlopeOffset=MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP]  Per-bot cap on buy/sell asymmetry offset
  * @param {number}   [opts.maxVolatilityOffset=MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP]  Per-bot cap on volatility shift
- * @param {number}   [opts.clipThreshold=Infinity]      Pre-computed clip threshold from slope history (percentile clipping is done by the caller)
  * @param {number[]} [opts.slopePctSeries]              Optional EMA-shaped slope series, index-aligned with amaValues; when set, its last value replaces the raw Huber reading
  * @param {number}   [opts.currentSlopePct]             Explicit current-bar slope %; overrides slopePctSeries. Use this when amaValues is a rolling slice whose indices no longer line up with the full series.
  * @returns {{ slopeOffset, rawSlopeOffset, symmetricDelta, slopePct, clippedSlopePct, confidence, trend, isReady }}
@@ -59,7 +58,6 @@ interface AmaSlopeOpts {
     maxSlopeOffset?: unknown;
     maxVolatilityOffset?: unknown;
     symGain?: unknown;
-    clipThreshold?: unknown;
     /** Optional pre-computed (EMA-shaped) slope series from computeAmaSlopeEmaSeries.
      *  Must be index-aligned with amaValues: the element at N-1 is used for a
      *  full-length call. When supplied, the last element replaces the raw Huber
@@ -97,7 +95,6 @@ function computeAmaSlopeWeights(amaValues: unknown, weightVariance: number, opts
     const symGain = normalizeDynamicWeightSymGain(
         opts.symGain ?? (opts as Record<string, unknown>).volatilityGain
     );
-    const clipThreshold = Number(opts.clipThreshold ?? Infinity);
     const hasDirectionalOffset = Number.isFinite(maxSlopeOffset) && maxSlopeOffset > 0;
     const safeWeightVariance = Number.isFinite(weightVariance) && weightVariance > 0 ? weightVariance : 0;
     const safeVolatilityExponent = Number.isFinite(volatilityExponent) && volatilityExponent >= 0
@@ -149,21 +146,25 @@ function computeAmaSlopeWeights(amaValues: unknown, weightVariance: number, opts
         return notReady;
     }
 
-    // 2b. Percentile clip — symmetric clip on slope magnitude
-    const clippedSlopePct = Math.max(-(clipThreshold as number), Math.min((clipThreshold as number), slopePct as number));
-
-    // 3. Slope offset (asymmetric) — based on clipped slope.
+    // 3. Slope offset (asymmetric) — based on the unclipped slope. There is
+    //    deliberately no percentile clip on this path: the saturation clamp
+    //    at maxSlopePct is the magnitude bound, and a percentile clip in
+    //    series with it could only prevent saturation (cap the fraction at
+    //    clip/maxSlopePct) whenever the historical 90th-percentile slope sat
+    //    below maxSlopePct, making full-strength tilt unreachable. The
+    //    dynamic-weight *series* (computeDynamicWeightSeries) still applies
+    //    its own percentile clip to the AMA channel for weight blending.
     //    Inclusive boundary (<=) matches the canonical per-bar series in
     //    dynamic_weight_series.ts, and with the default neutralZonePct of 0
     //    it keeps exact-zero slopes NEUTRAL instead of flipping to DOWN.
     let slopeOffset;
     let trend;
-    if (Math.abs(clippedSlopePct) <= neutralZonePct) {
+    if (Math.abs(slopePct as number) <= neutralZonePct) {
         slopeOffset = 0;
         trend = 'NEUTRAL';
     } else {
-        slopeOffset = clamp(clippedSlopePct / maxSlopePct, -1, 1) * maxSlopeOffset;
-        trend = clippedSlopePct > 0 ? 'UP' : 'DOWN';
+        slopeOffset = clamp((slopePct as number) / maxSlopePct, -1, 1) * maxSlopeOffset;
+        trend = (slopePct as number) > 0 ? 'UP' : 'DOWN';
     }
 
     // 4. Confidence derived from slope offset magnitude (0–100)
@@ -190,7 +191,9 @@ function computeAmaSlopeWeights(amaValues: unknown, weightVariance: number, opts
         rawSlopeOffset: slopeOffset,
         symmetricDelta: roundedSymmetricDelta,
         slopePct,
-        clippedSlopePct,
+        // Kept for shape compatibility: with no percentile clip on this path
+        // the clipped slope is the slope itself.
+        clippedSlopePct: slopePct,
         confidence,
         trend,
         isReady: true,

@@ -488,10 +488,9 @@ function testRollingWindowWeightsMatchFullPrefix() {
 
     for (let k = 1; k <= series.length; k++) {
         const prefix = series.slice(0, k);
-        const thresh = computeAmaSlopeClipThreshold(prefix, erPeriod, lb, 10);
-        const full = computeAmaSlopeWeights(prefix, 0, { ...opts, clipThreshold: thresh });
+        const full = computeAmaSlopeWeights(prefix, 0, opts);
         const slice = series.slice(Math.max(0, k - windowBars), k);
-        const win = computeAmaSlopeWeights(slice, 0, { ...opts, clipThreshold: thresh });
+        const win = computeAmaSlopeWeights(slice, 0, opts);
         assert.strictEqual(win.isReady, full.isReady, `bar ${k}: readiness mismatch`);
         assert.strictEqual(win.rawSlopeOffset, full.rawSlopeOffset, `bar ${k}: rolling ${win.rawSlopeOffset} != full ${full.rawSlopeOffset}`);
     }
@@ -566,18 +565,22 @@ function testHuberRejectsUnusableWindow() {
     assert.strictEqual(computeHuberWindowSlopePct(flatSeries(60, 100), 59, 0), null, 'bars < 1 rejects');
 }
 
-function testClipThresholdBindsSlopeOffset() {
-    // slopePct ≈ 100% per bar; without a clip it saturates at maxSlopeOffset.
+function testSlopeOffsetIsNotPercentileClipped() {
+    // slopePct ≈ 100%/bar-ish ramp; the saturation clamp at maxSlopePct is
+    // the only magnitude bound on the slope-offset path. A legacy
+    // clipThreshold opt (90th-percentile style cap below maxSlopePct) must
+    // NOT shrink the offset — it previously capped the fraction at
+    // clip/maxSlopePct, making full saturation unreachable.
     const values = [100, 100, 100, 100, 100, 300];
     const base = { erPeriod: 2, lookbackBars: 2, maxSlopePct: 3.0, neutralZonePct: 0, maxSlopeOffset: 0.5 };
 
     const unclipped = computeAmaSlopeWeights(values, 0, base);
-    assert.strictEqual(unclipped.rawSlopeOffset, 0.5, 'no clip → saturates at maxSlopeOffset');
+    assert.strictEqual(unclipped.rawSlopeOffset, 0.5, 'saturates at maxSlopeOffset');
 
-    // clipThreshold=0.5 caps clippedSlopePct → slopeOffset = 0.5/3.0*0.5 = 1/12
-    const clipped = computeAmaSlopeWeights(values, 0, { ...base, clipThreshold: 0.5 });
-    assert.ok(Math.abs(clipped.rawSlopeOffset - (0.5 / 3.0 * 0.5)) < 1e-12, `got ${clipped.rawSlopeOffset}`);
-    assert.strictEqual(clipped.slopeOffset, Math.round((0.5 / 3.0 * 0.5) * 100) / 100);
+    const legacy = computeAmaSlopeWeights(values, 0, { ...base, clipThreshold: 0.001 } as any);
+    assert.strictEqual(legacy.rawSlopeOffset, 0.5, 'legacy clipThreshold opt is ignored');
+    assert.strictEqual(legacy.clippedSlopePct, legacy.slopePct, 'clippedSlopePct now mirrors slopePct');
+    assert.strictEqual(legacy.slopeOffset, 0.5);
 }
 
 // ─── Run ─────────────────────────────────────────────────────────────────────
@@ -618,7 +621,7 @@ async function run() {
     testTrackerMatchesBatchAcrossPrefixes();
     testTrackerDisabledReturnsInfinity();
     testRollingWindowWeightsMatchFullPrefix();
-    testClipThresholdBindsSlopeOffset();
+    testSlopeOffsetIsNotPercentileClipped();
     testHuberRampRecoversLogPerBarRate();
     testHuberFlatSeriesZero();
     testHuberSubduesSingleBarSpike();

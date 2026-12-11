@@ -288,9 +288,14 @@ The lookup table can be customized per-market or per-bot (see [Custom Configurat
 ### AMA Offset
 ```
 amaSlope% = ((AMA_now − AMA_lb_bars_ago) / AMA_lb_bars_ago × 100) / lb
-amaClip = clamp(amaSlope%, ±clipThreshold)    // percentile-based clip
+amaClip = clamp(amaSlope%, ±clipThreshold)    // percentile-based clip (series channel)
 amaOff  = clamp(amaClip / amaS% × asymCap, ±asymCap)
 ```
+This is the dynamic-weight *series* AMA channel. The live slope offset
+(`computeAmaSlopeWeights`, which drives range scaling and the grid price
+offset) uses the same saturation on the **unclipped** slope:
+`clamp(amaSlope% / amaS%, ±1) × asymCap` — there is no percentile clip on
+that path, so a slope at/above `amaS%` always reaches full strength.
 
 ### Kalman Composite Offset
 ```
@@ -397,8 +402,8 @@ The 3×3 regime multiplier table can be customized per-market or per-bot (defaul
 Candle Data
 ├── AMA3 (slow KAMA, erPeriod=781)
 │   ├── calculateAMA() → AMA3 values per bar  [price panel overlay]
-│   ├── computeAmaSlopeWeights() → Huber slope% (ln-return per bar)
-│   └── Percentile clip → amaClip → amaOff
+│   ├── computeAmaSlopeWeights() → Huber slope% (ln-return per bar) → unclipped slope offset (range scaling)
+│   └── Percentile clip → amaClip → amaOff (weight series channel only)
 │
 ├── Kalman Filter (tactical + modal)
 │   ├── KalmanTrendAnalyzer.update() → velocity%, displacement%, signal, isReady
