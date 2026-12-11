@@ -279,6 +279,47 @@ async function testFeedCandlesFillGaps() {
 }
 
 
+async function testFeedCrossDenominatorSeed() {
+    // Sub-range cross fetches seed the denominator leg with publishes from
+    // BEFORE the numerator range: here the only denominator publish sits
+    // before the window, so without the seed the cross is empty, and with
+    // it the numerator publish ratios against the seeded price (5/10=0.5).
+    const hitsByAsset = {
+        [MPA.id]: [mpaPerBtsHit('1.11.51', '2026-05-02T02:10:00Z', 200000, 10000000)],
+        [EUR.id]: [eurPerBtsHit('1.11.52', '2026-05-01T23:00:00Z', 100000, 10000000)],
+    };
+    const stub = async (_cfg: any, query: any) => {
+        const filters = query.query.bool.filter;
+        const assetFilter = filters.find((f: any) => f.term?.['operation_history.op_object.asset_id.keyword']);
+        const rangeFilter = filters.find((f: any) => f.range?.['block_data.block_time']);
+        const id = String(Object.values(assetFilter.term)[0]);
+        const { gte, lte } = rangeFilter.range['block_data.block_time'];
+        const hits = (hitsByAsset as any)[id].filter((h: any) => {
+            const t = Date.parse(h.sort[0]);
+            return t >= Date.parse(gte) && t <= Date.parse(lte);
+        });
+        return { hits: { hits } };
+    };
+    const legUSD = { mpa: MPA, backing: BTS };
+    const legEUR = { mpa: EUR, backing: BTS };
+    const base = {
+        intervalSeconds: 3600,
+        fillGaps: false,
+        kibanaSearch: stub,
+        timeRange: { gte: '2026-05-02T00:00:00.000Z', lte: '2026-05-02T04:00:00.000Z' },
+    };
+    const unseeded = await getFeedCandlesForMpaCross(MPA, EUR, legUSD, legEUR, base);
+    assert.strictEqual(unseeded.length, 0, 'no denominator publish in range -> no ratios');
+
+    const seeded = await getFeedCandlesForMpaCross(MPA, EUR, legUSD, legEUR, {
+        ...base,
+        denominatorTimeRange: { gte: '2026-04-01T00:00:00.000Z', lte: '2026-05-02T04:00:00.000Z' },
+    });
+    assert.strictEqual(seeded.length, 1, 'seeded denominator publish produces the ratio candle');
+    assert.deepStrictEqual(seeded[0].slice(1, 5), [0.5, 0.5, 0.5, 0.5]);
+    assert.strictEqual(seeded[0][0], Date.parse('2026-05-02T02:00:00.000Z'));
+}
+
 async function run() {
     testBackingPerMpaHandlesBothOrientations();
     testHitToFeedPrice();
@@ -289,6 +330,7 @@ async function run() {
     await testFeedCandlesForPairOrientation();
     await testFeedCandlesFillGaps();
     await testFeedCrossCandles();
+    await testFeedCrossDenominatorSeed();
 }
 
 run()

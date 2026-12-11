@@ -10,17 +10,25 @@
  * runs perform zero writes and zero deletes.
  *
  * Each shard holds `{ meta, candles }` where `meta.queriedRanges` records the
- * spans actually queried to produce the data (monotonically unioned on every
- * write) together with `at`, the time each query ran. Missing buckets are
- * pruned only against recorded query coverage — the absence of local buckets
- * alone never certifies history as empty — and only once the span is older
- * than GAP_SETTLE_HORIZON_MS, judged per gap rather than per window. `at` is
- * what makes the newest window's late-indexing refresh incremental: buckets a
- * previous query already saw TAIL_SETTLE_LAG_MS after they closed are settled
- * and never re-queried (see settleCoverage). A run that re-verifies the tail
- * therefore REWRITES that shard even when the candles come back identical —
- * the moved verification time is the only news, and skipping the write would
- * throw it away. Pure-reuse runs (no query at all) still write nothing.
+ * spans actually queried to produce the data together with `at`, the time
+ * each query ran. Coverage is stored canonicalized (disjoint segments, the
+ * max `at` per segment — see `canonicalizeQueriedRanges` in month_shards),
+ * so re-verifying a bucket supersedes the old span instead of accumulating
+ * one span per run. Reuse is decided per bucket ("hour-precise"): a bucket
+ * — present or absent — needs a query iff no covering query ran
+ * TAIL_SETTLE_LAG_MS after it closed (see findNeededBucketRanges). Absence
+ * of local buckets alone therefore never certifies history as empty; a
+ * settled-but-absent bucket is proven empty by its covering query. Buckets
+ * a complete fetch proves empty are materialized as zero-volume
+ * carry-forward candles (predecessor-seeded), so they join the same settle
+ * rule as real candles. A run that re-verifies the tail therefore REWRITES
+ * that shard even when the candles come back identical — the moved
+ * verification time is the only news, and skipping the write would throw
+ * it away. Pure-reuse runs (no query at all) still write nothing.
+ * Undated legacy coverage (no `at` anywhere in the window) keeps the older
+ * conservative path: presence trusted, absent gaps pruned only when
+ * covered and older than GAP_SETTLE_HORIZON_MS, tail refreshed over the
+ * fixed TAIL_REFRESH_HOURS window.
  *
  * Callers supply:
  *   - `requestKey` — opaque identity object stored in each shard's meta,
@@ -46,6 +54,7 @@ import {
     timestampMs,
     verifiedAt,
     unionQueriedRanges,
+    canonicalizeQueriedRanges,
     compactCoverage,
     rangesCoveredBy,
     coverageSatisfied,
@@ -134,16 +143,14 @@ interface RunCachedWindowsOptions {
     onFetchRetry?: (info: { attempt: number; attempts: number; backoffMs: number; error: unknown; gte: string; lte: string }) => void;
 }
 
-// Trailing overlap for the newest window. It is the refresh when the cache
-// records no query timestamps (pre-`at` shard files) AND the hard ceiling when
-// it does: Kibana indexing can lag minutes–hours, so buckets cached as
-// zero-volume fills may gain real trades after the fact, and 48h bounds the
-// extra query to a small range. Once coverage carries `at`, the refresh shrinks
-// to the still-unsettled tail instead (see TAIL_SETTLE_LAG_MS /
-// settleCoverage) — but never reaches back past this window. Without the
-// ceiling a single mid-window coverage hole (e.g. an old span dropped by
-// compactCoverage) would drag the boundary back weeks and re-query settled
-// history on every run.
+// Trailing overlap for the newest window, used only by the legacy undated
+// fallback in planWindowReuse (coverage with no `at` timestamps at all):
+// Kibana indexing can lag minutes–hours, so cached zero-volume buckets may
+// gain real trades after the fact, and 48h bounds that refresh to a small
+// range. Dated coverage never needs the ceiling — unsettled buckets are
+// queried exactly, and canonical segments cannot drop coverage, so a
+// coverage hole is healed by one query instead of dragging the refresh
+// boundary back on every run.
 const TAIL_REFRESH_HOURS = 48;
 
 // How long after a bucket closes its last trade may still be indexed. A
@@ -154,36 +161,34 @@ const TAIL_REFRESH_HOURS = 48;
 // previous one costs a few hours of query instead of two days.
 const TAIL_SETTLE_LAG_MS = 6 * 3600 * 1000;
 
-// A missing bucket range that ended longer ago than this is immutable:
-// blockchain history does not change and Kibana indexing lag is long past.
-// Judged PER GAP, not per window: a month-old gap at the leading edge of the
-// newest window is just as settled as one in last year's window, and the
-// window-level test could never prune it. Inside the horizon nothing is
-// certified — recent buckets may still gain late-indexed trades.
-//
-// 7 days, i.e. the margin the window-level rule used before: the win here
-// comes from judging each gap by its OWN age, not from trusting the cache
-// sooner. Nothing in this repo measures how far behind Kibana indexing can
-// lag, so the horizon stays at the last value that was live-proven rather
-// than being tightened on a guess — the reported incident (a month-old,
-// already-queried gap re-fetched forever) is pruned either way.
+// Legacy-undated fallback horizon (see planWindowReuse): a missing bucket
+// range that ended longer ago than this is immutable when coverage carries
+// no verification times. Judged PER GAP, not per window. Dated coverage
+// does not use it — there the per-bucket settle rule (TAIL_SETTLE_LAG_MS)
+// decides, judged by the covering query's own verdict. 7 days, i.e. the
+// margin the window-level rule used before: nothing in this repo measures
+// how far behind Kibana indexing can lag, so the horizon stays at the last
+// value that was live-proven for the cases with no dated query to judge by.
 const GAP_SETTLE_HORIZON_MS = 7 * 24 * 3600 * 1000;
 
-// Sub-range fetch budget. Small gaps are queried individually; gaps closer
-// than this many buckets are merged first (one query instead of two) and the
-// run only takes the sub-range path while the merged spans stay under
-// MAX_SUBFETCH_SPAN_RATIO of the window. The cap is on merged SPAN HOURS, not
-// on the gap count: a count cap made a 4th tiny gap escalate to a full-month
-// fetch (~700x the query for one extra hour of data).
+// Sub-range fetch budget. Needed ranges are queried individually; gaps
+// closer than GAP_MERGE_TOLERANCE_BUCKETS collapse into one query, and the
+// tolerance doubles until the merged spans fit MAX_SUBFETCH_RANGES —
+// coarsening the merges instead of escalating to a full-window fetch (the
+// old span-ratio cap made a 4th tiny gap escalate to a ~700-bucket fetch).
+// The sub-range path is skipped only when the merged spans cover nearly
+// the whole window (FULL_FETCH_MERGED_RATIO) or nothing is reusable.
 const GAP_MERGE_TOLERANCE_BUCKETS = 2;
 const MAX_SUBFETCH_RANGES = 8;
-const MAX_SUBFETCH_SPAN_RATIO = 0.5;
+const FULL_FETCH_MERGED_RATIO = 0.9;
+// Independent sub-range queries run in parallel up to this many at once.
+const SUBFETCH_CONCURRENCY = 4;
 
-// Upper bound on the spans persisted in one shard. Spans merge only when they
-// agree on `at` (see unionQueriedRanges), so a shard that is re-verified often
-// gains one span per run and would otherwise grow without limit. Normal
-// operation stays far below this: coverage is clipped per shard, so only the
-// current month accumulates.
+// Retained for the shared coverage bookkeeping surface (fills_cache keeps
+// its own bound). The candle cache canonicalizes coverage into segments
+// (see canonicalizeQueriedRanges), so span growth is bounded by the number
+// of distinct verification frontiers in a shard — a handful in normal
+// operation — and no cap is applied on flush.
 const MAX_COVERAGE_SPANS = 64;
 
 // ─── Month-shard naming ───────────────────────────────────────────────────────
@@ -501,6 +506,97 @@ function pruneImmutableGaps(missing: GapRange[], fileCover: FileCover[], nowMs: 
     });
 }
 
+/**
+ * Hour-precise query plan for dated coverage: the bucket ranges that still
+ * need a query. A bucket needs one iff no recorded query covering it ran at
+ * least TAIL_SETTLE_LAG_MS after it closed — regardless of whether a candle
+ * is cached for it. Present-but-unsettled buckets may still gain
+ * late-indexed trades; absent-but-unsettled buckets were either never
+ * queried or queried before their indexing lag expired. Settled buckets
+ * (present with real or materialized candles, absent proven empty) are
+ * never re-queried. This one predicate replaces the old combination of
+ * missing-bucket pruning and the tail-only refresh widening.
+ */
+function findNeededBucketRanges(gteMs: number, lteMs: number, bucketMs: number, spans: QueriedRange[]): GapRange[] {
+    const segments = canonicalizeQueriedRanges(spans, bucketMs, TAIL_SETTLE_LAG_MS);
+    const first = Math.floor(gteMs / bucketMs) * bucketMs;
+    const last = Math.floor(lteMs / bucketMs) * bucketMs;
+    const needed: GapRange[] = [];
+    let runStart: number | null = null;
+    let segIdx = 0;
+    for (let ts = first; ts <= last; ts += bucketMs) {
+        while (segIdx < segments.length && segments[segIdx].lte < ts) segIdx += 1;
+        const seg = segIdx < segments.length ? segments[segIdx] : null;
+        const at = seg && seg.gte <= ts ? verifiedAt(seg) : null;
+        const settled = at != null && at >= ts + bucketMs + TAIL_SETTLE_LAG_MS;
+        if (settled) {
+            if (runStart !== null) {
+                needed.push({ gte: runStart, lte: ts - bucketMs, hours: Math.round((ts - runStart) / bucketMs) });
+                runStart = null;
+            }
+        } else if (runStart === null) {
+            runStart = ts;
+        }
+    }
+    if (runStart !== null) {
+        needed.push({ gte: runStart, lte: last, hours: Math.round((last - runStart) / bucketMs) + 1 });
+    }
+    return needed;
+}
+
+/**
+ * Materialize zero-volume carry-forward candles for buckets a complete
+ * fetch proved empty (no trades returned for them). Fetchers skip leading
+ * buckets of a sub-range (no baseline price in-range) and return nothing
+ * for a fully empty sub-range, which left those buckets "missing" and
+ * re-queried on every run. Seeding from the previous known close — in this
+ * window's candles, or the immediately preceding bucket in the local cache
+ * — gives them the same
+ * synthesized-candle representation internal gaps already get, so the
+ * settle rule above then governs them like every other bucket. Only
+ * predecessor seeding is used: buckets before the first known close stay
+ * absent (settled coverage still proves them empty without a query), which
+ * preserves the fetchers' existing leading-edge output shape.
+ */
+function materializeMissingBuckets(candles: Candle[], opts: { gteMs: number; lteMs: number; bucketMs: number; seedByTs: Map<number, Candle> }): Candle[] {
+    const { gteMs, lteMs, bucketMs, seedByTs } = opts;
+    if (!(Number.isFinite(bucketMs) && bucketMs > 0)) return candles;
+    const byTs = new Map<number, Candle>();
+    for (const c of candles) {
+        if (Array.isArray(c) && Number.isFinite(Number(c[0]))) byTs.set(Number(c[0]), c);
+    }
+    // Predecessor seed from outside the window: only the immediately
+    // preceding bucket counts (the previous window's last close). A stale
+    // stray bucket from much earlier in the shard must not fabricate a
+    // whole empty window at its price.
+    let carry: number | null = null;
+    let seedTs = -Infinity;
+    for (const [ts, c] of seedByTs) {
+        if (ts >= gteMs - bucketMs && ts < gteMs && ts > seedTs && Number.isFinite(Number(c[4]))) { seedTs = ts; carry = Number(c[4]); }
+    }
+    const first = Math.floor(gteMs / bucketMs) * bucketMs;
+    const last = Math.floor(lteMs / bucketMs) * bucketMs;
+    const out: Candle[] = [];
+    for (let ts = first; ts <= last; ts += bucketMs) {
+        const known = byTs.get(ts);
+        if (known) {
+            carry = Number(known[4]);
+            out.push(known);
+        } else if (carry != null && Number.isFinite(carry) && carry > 0) {
+            out.push([ts, carry, carry, carry, carry, 0]);
+        }
+    }
+    // Candles outside the window grid (boundary over-fetch) stay in the
+    // output exactly as fetched — clamping is the caller's job, and the
+    // sub-range path already clamps before calling this.
+    for (const c of candles) {
+        const ts = Number(c?.[0]);
+        if (!Number.isFinite(ts) || ts < first || ts > last) out.push(c);
+    }
+    out.sort((a, b) => Number(a[0]) - Number(b[0]));
+    return out;
+}
+
 function persistCacheChunk(chunkFile: string, meta: ShardMeta, candles: Candle[]): void {
     const payload = {
         meta: {
@@ -529,9 +625,17 @@ function candlesEqual(a: Candle[], b: Candle[]): boolean {
 
 /**
  * Reuse plan for one window: buckets already on disk + the ranges that still
- * need querying. When `allowSubFetch` is false (data with cross-range state
- * such as forward-filled crosses), the tail widening is skipped and the
- * caller must take full-window fetches — reuse (zero queries) still applies.
+ * need querying. With dated coverage the plan is hour-precise for EVERY
+ * window: `missing` holds exactly the buckets no query has settled yet
+ * (present or absent — see findNeededBucketRanges), so new hours, the
+ * incomplete current hour, and not-yet-settled buckets are queried once
+ * each and then never again. Coverage with no verification times at all
+ * (pre-`at` shards that also lack a write time) keeps the legacy plan:
+ * presence trusted, absent gaps pruned by coverage age, tail refreshed
+ * over the fixed window. When `allowSubFetch` is false (data with
+ * cross-range state the fetcher cannot seed), the legacy tail widening is
+ * skipped and the caller must take full-window fetches for whatever the
+ * plan still needs — reuse (zero queries) still applies.
  */
 function planWindowReuse(localCache: BucketCache, opts: { gteMs: number; lteMs: number; bucketMs: number; isTail: boolean; allowSubFetch?: boolean; nowMs?: number }) {
     const { gteMs, lteMs, bucketMs, isTail } = opts;
@@ -541,7 +645,16 @@ function planWindowReuse(localCache: BucketCache, opts: { gteMs: number; lteMs: 
     const reusable = valid
         ? cachedCandlesInRange(localCache, gteMs, lteMs)
         : [];
-    let missing = valid
+    const spans = valid ? allQueriedRanges(localCache.fileCover) : [];
+    const hasDatedCoverage = valid && spans.some((q) => q.lte >= gteMs && q.gte <= lteMs && verifiedAt(q) != null);
+    let missing: GapRange[];
+    if (hasDatedCoverage) {
+        missing = findNeededBucketRanges(gteMs, lteMs, bucketMs, spans);
+        const missingHours = missing.reduce((sum, m) => sum + m.hours, 0);
+        const windowHours = Math.max(1, Math.round((lteMs - gteMs) / bucketMs));
+        return { reusable, missing, missingHours, windowHours, inputsValid: valid };
+    }
+    missing = valid
         ? findMissingBucketRanges(gteMs, lteMs, bucketMs, new Set(reusable.map((c) => Number(c[0]))))
         : [];
     // Immutable history (pruned again after the tail widening below, which
@@ -550,14 +663,9 @@ function planWindowReuse(localCache: BucketCache, opts: { gteMs: number; lteMs: 
         missing = pruneImmutableGaps(missing, localCache.fileCover, nowMs);
     };
     prune();
-    // Late-indexing guard: the newest window re-fetches everything that is
-    // not yet SETTLED — a bucket closes at ts+bucket and may still gain
-    // late-indexed trades until a query has run TAIL_SETTLE_LAG_MS later.
-    // With verification times on record the refresh shrinks to exactly that
-    // unsettled tail, so a rerun an hour later queries ~lag+1h instead of a
-    // fixed 48h, and repeated reruns converge instead of repeating the same
-    // 48h query forever. Coverage without timestamps (pre-`at` shards) falls
-    // back to the fixed trailing window.
+    // Late-indexing guard for the legacy undated path: the newest window
+    // re-fetches a bounded trailing window, since no per-bucket settle
+    // verdict exists without verification times.
     if (allowSubFetch && isTail && reusable.length > 0) {
         const settle = settleCoverage({
             gteMs, lteMs, bucketMs,
@@ -761,7 +869,7 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
             }
             shardStates.set(key, {
                 key, file, candles,
-                queried: unionQueriedRanges(existing?.queried ?? [], bucketMs),
+                queried: canonicalizeQueriedRanges(existing?.queried ?? [], bucketMs, TAIL_SETTLE_LAG_MS),
                 pendingQueried: [],
             });
         }
@@ -812,11 +920,17 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
         });
         const { reusable, missing, windowHours, inputsValid } = plan;
         // Gap clusters closer than GAP_MERGE_TOLERANCE_BUCKETS collapse into
-        // one query, and the sub-range budget is spent on merged SPAN HOURS
-        // rather than on the gap count: the old `missing.length <= 3` made one
-        // extra 1-hour hole escalate an otherwise 2-hour refresh into a full
-        // ~700-bucket window fetch.
-        const subRanges = mergeGapRanges(missing, bucketMs, GAP_MERGE_TOLERANCE_BUCKETS);
+        // one query. When too many ranges remain, the tolerance doubles
+        // (merging neighboring gaps into wider spans, re-querying the
+        // present buckets between them) rather than escalating to a
+        // full-window fetch: querying only the merged spans is never more
+        // expensive than the window, and usually far cheaper.
+        let mergeTolerance = GAP_MERGE_TOLERANCE_BUCKETS;
+        let subRanges = mergeGapRanges(missing, bucketMs, mergeTolerance);
+        while (subRanges.length > MAX_SUBFETCH_RANGES && mergeTolerance <= windowHours) {
+            mergeTolerance *= 2;
+            subRanges = mergeGapRanges(missing, bucketMs, mergeTolerance);
+        }
         const subRangeHours = subRanges.reduce((sum, m) => sum + m.hours, 0);
         const reusableNote = reusable.length > 0 ? `, ${reusable.length} buckets local` : '';
         if (inputsValid && missing.length === 0 && (reusable.length > 0 || localCache.files > 0)) {
@@ -836,29 +950,50 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
         // the failed side never earned, baking the skew into the cache.
         let windowComplete = true;
         if (allowSubFetch && reusable.length > 0 && subRanges.length > 0
-            && subRangeHours <= windowHours * MAX_SUBFETCH_SPAN_RATIO
+            && subRangeHours <= windowHours * FULL_FETCH_MERGED_RATIO
             && subRanges.length <= MAX_SUBFETCH_RANGES) {
-            // Small gaps: query only the missing sub-ranges, merge over local.
+            // Needed ranges only: query the merged sub-ranges (in parallel,
+            // capped), merge over local.
             console.log(`${tag} (local cover${reusableNote}; fetching ${subRangeHours}h in ${subRanges.length} sub-range(s))`);
+            const parts: Array<{ candles: Candle[]; complete: boolean; at: number } | undefined> = new Array(subRanges.length);
+            let cursor = 0;
+            let failed = false;
+            const runWorker = async () => {
+                while (cursor < subRanges.length && !failed) {
+                    const i = cursor++;
+                    const m = subRanges[i];
+                    // Extend lte past the final bucket start: the ES range is
+                    // inclusive and m.lte is a bucket *start*, so without this
+                    // the bucket's real trades are cut off and the gap-filler
+                    // freezes it as a zero-volume candle. Over-fetch is safe —
+                    // merged output is clamped to the window below.
+                    let part: Awaited<ReturnType<typeof fetchRangeLogged>>;
+                    try {
+                        part = await fetchRangeLogged(
+                            fetchRange,
+                            { unit: 'Window', index: windowEntry.index, total, gte: new Date(m.gte).toISOString(), lte: new Date(m.lte + bucketMs).toISOString(), window: windowEntry, retry },
+                        );
+                    } catch (err) {
+                        // Stop sibling workers from issuing further queries
+                        // once the run has failed; in-flight ones settle.
+                        failed = true;
+                        throw err;
+                    }
+                    // Claimed coverage is the canonical missing range (a
+                    // conservative subset of what was actually queried with the
+                    // +1-bucket overlap), stamped per sub-range with the moment
+                    // THAT query returned — one shared stamp would date the first
+                    // sub-range to the end of the whole loop.
+                    parts[i] = { candles: part.candles, complete: part.complete, at: Date.now() };
+                }
+            };
+            await Promise.all(Array.from({ length: Math.min(SUBFETCH_CONCURRENCY, subRanges.length) }, () => runWorker()));
             let mergedLocal: Candle[] = reusable.slice();
-            for (const m of subRanges) {
-                // Extend lte past the final bucket start: the ES range is
-                // inclusive and m.lte is a bucket *start*, so without this
-                // the bucket's real trades are cut off and the gap-filler
-                // freezes it as a zero-volume candle. Over-fetch is safe —
-                // merged output is clamped to the window below.
-                const part = await fetchRangeLogged(
-                    fetchRange,
-                    { unit: 'Window', index: windowEntry.index, total, gte: new Date(m.gte).toISOString(), lte: new Date(m.lte + bucketMs).toISOString(), window: windowEntry, retry },
-                );
+            for (let i = 0; i < subRanges.length; i++) {
+                const part = parts[i] as { candles: Candle[]; complete: boolean; at: number };
                 if (!part.complete) windowComplete = false;
                 mergedLocal = (mergeCandles(mergedLocal, part.candles, { onCollision: higherVolumeWins }) as Candle[]);
-                // Claimed coverage is the canonical missing range (a
-                // conservative subset of what was actually queried with the
-                // +1-bucket overlap), stamped per sub-range with the moment
-                // THAT query returned — one shared stamp would date the first
-                // sub-range to the end of the whole loop.
-                queriedRanges.push({ gte: m.gte, lte: m.lte, at: Date.now() });
+                queriedRanges.push({ gte: subRanges[i].gte, lte: subRanges[i].lte, at: part.at });
             }
             // Clamp to the window (drops the one-bucket over-fetch above).
             candles = mergedLocal.filter((c) => Number(c[0]) >= gteMs && Number(c[0]) <= lteMs);
@@ -882,6 +1017,13 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
             queriedRanges = [{ gte: gteMs, lte: lteMs, at: Date.now() }];
         }
         if (windowComplete) {
+            // Buckets the fetch proved empty but returned no candle for
+            // (empty sub-ranges, leading buckets without an in-range
+            // baseline) become explicit zero-volume candles seeded from the
+            // previous known close, so the next run's settle rule — not a
+            // repeated query — governs them. Partial windows never
+            // materialize: their holes stay missing and re-queried.
+            candles = materializeMissingBuckets(candles, { gteMs, lteMs, bucketMs, seedByTs: localCache.byTs });
             noteCompletedWindow(gteMs, lteMs, candles, queriedRanges);
         } else {
             console.log(`${tag} (partial — kept for this run, not cached; will re-query next run)`);
@@ -918,7 +1060,7 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
                     .map((c) => [Number(c[0]), c] as [number, Candle]),
             ));
             const after = sortedCandles(state.candles);
-            const union = compactCoverage(unionQueriedRanges(state.queried.concat(state.pendingQueried), bucketMs), MAX_COVERAGE_SPANS);
+            const union = canonicalizeQueriedRanges(state.queried.concat(state.pendingQueried), bucketMs, TAIL_SETTLE_LAG_MS);
             // Coverage counts as unchanged only when the recorded verification
             // times are current too: a re-query that returned identical candles
             // still moved the "verified as of" mark forward, and persisting
@@ -949,6 +1091,7 @@ export {
     shardKeysForRange,
     shardPathFor,
     unionQueriedRanges,
+    canonicalizeQueriedRanges,
     compactCoverage,
     rangesCoveredBy,
     coverageSatisfied,
@@ -968,6 +1111,8 @@ export const __test = {
     loadBucketCache,
     settleCoverage,
     findMissingBucketRanges,
+    findNeededBucketRanges,
+    materializeMissingBuckets,
     mergeGapRanges,
     pruneImmutableGaps,
     persistCacheChunk,

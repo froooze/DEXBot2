@@ -45,6 +45,11 @@ import { isTransientNetworkError, sleepMs } from '../../modules/utils/errors.js'
 
 const OP_TYPE_FEED = 19; // asset_publish_feed
 
+// How far before a cross sub-range the denominator leg is seeded (see
+// fetchFeedCandlesSequentially). Feed publishes are sparse; 31 days is far
+// beyond any plausible publication gap while staying a cheap paged query.
+const FEED_CROSS_DENOM_SEED_MS = 31 * 24 * 3600 * 1000;
+
 const FEED_ASSET_ID_FIELD = 'operation_history.op_object.asset_id.keyword';
 
 // Minimal _source projection: timestamp + ordering + the settlement price.
@@ -109,6 +114,10 @@ interface FeedConfig {
     intervalSeconds?: number;
     lookbackHours?: number;
     timeRange?: { gte?: string; lte?: string } | null;
+    /** Crosses only: range for the DENOMINATOR leg's points, widened before
+     * `timeRange.gte` so forward-fill has a seed publish for sub-range
+     * fetches. Numerator points still come from `timeRange` only. */
+    denominatorTimeRange?: { gte?: string; lte?: string } | null;
     kibanaPageSize?: number;
     kibanaPageRetries?: number;
     kibanaRetryDelayMs?: number;
@@ -482,9 +491,17 @@ async function fetchFeedCrossPoints({ mpaA, mpaB, backing, config = {} }: { mpaA
     if (String(mpaA?.id || '') === String(mpaB?.id || '')) {
         throw new Error('Feed cross requires two distinct MPAs');
     }
+    // The denominator leg may carry a widened range (seed publishes before
+    // the numerator range) so a sub-range fetch forward-fills correctly;
+    // crossPointsToRatios only pairs denominator publishes at or before
+    // each numerator publish, so extra history cannot leak into buckets
+    // before the numerator range.
+    const denomConfig: FeedConfig = config.denominatorTimeRange
+        ? { ...config, timeRange: config.denominatorTimeRange }
+        : config;
     const [pointsA, pointsB] = await Promise.all([
         fetchFeedPricePoints({ mpaAsset: mpaA, backingAsset: backing, config }),
-        fetchFeedPricePoints({ mpaAsset: mpaB, backingAsset: backing, config }),
+        fetchFeedPricePoints({ mpaAsset: mpaB, backingAsset: backing, config: denomConfig }),
     ]);
     return crossPointsToRatios(pointsA, pointsB, Number(config.intervalSeconds) || 3600);
 }
@@ -564,9 +581,11 @@ async function getFeedCandlesForMpaCross(assetA: AssetRef, assetB: AssetRef, leg
 //
 // Correctness note: single-MPA pairs allow sub-range fetches (each bucket is
 // built from its own publishes). MPA/MPA crosses forward-fill the denominator
-// leg, which needs history before the query start — so crosses reuse exact
-// ranges but always take full-window fetches otherwise (same boundary
-// semantics as the uncached path: only the window-start edge is affected).
+// leg, so sub-range fetches seed it with publishes from a lookback window
+// before the range (FEED_CROSS_DENOM_SEED_MS) — without the seed, numerator
+// publishes before the first in-range denominator publish would be dropped
+// and the leading buckets frozen wrong. With the seed, crosses take the
+// same hour-precise sub-range path as every other source.
 
 function feedCacheKey(feedCtx: FeedContext): string {
     if (feedCtx?.kind === 'cross') {
@@ -651,7 +670,15 @@ async function fetchFeedCandlesSequentially(feedCtx: FeedContext, assetA: AssetR
     const fetchRange = isCross
         ? (gte: string, lte: string) => getFeedCandlesForMpaCross(
             storeA, storeB, normalizedCtx.legs[0], normalizedCtx.legs[1],
-            { intervalSeconds, timeRange: { gte, lte } },
+            {
+                intervalSeconds,
+                timeRange: { gte, lte },
+                // Denominator seed: widen its range backwards so the last
+                // publish at or before `gte` is available for forward-fill.
+                // 31 days covers any plausible publication gap; publishes
+                // are sparse, so the extra range is a handful of pages.
+                denominatorTimeRange: { gte: new Date(Date.parse(gte) - FEED_CROSS_DENOM_SEED_MS).toISOString(), lte },
+            },
         )
         : (gte: string, lte: string) => getFeedCandlesForPair(
             storeA, storeB, normalizedCtx.legs[0].mpa as AssetRef, normalizedCtx.legs[0].backing as AssetRef,
@@ -680,9 +707,9 @@ async function fetchFeedCandlesSequentially(feedCtx: FeedContext, assetA: AssetR
         }),
         fetchRange,
         bucketMs: intervalSeconds * 1000,
-        // Crosses forward-fill across the query start: sub-range fetches
-        // would drop leading ratios, so only exact reuse applies to them.
-        allowSubFetch: !isCross,
+        // Crosses forward-fill across the query start, but fetchRange seeds
+        // the denominator leg (see above), so sub-range fetches are exact.
+        allowSubFetch: true,
     });
     return flipped ? (invertCandles(merged) as number[][]) : merged;
 }

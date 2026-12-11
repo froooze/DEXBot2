@@ -152,6 +152,76 @@ function compactCoverage(spans: QueriedRange[], maxSpans: number): QueriedRange[
     return list.length <= max ? list : list.slice(list.length - max);
 }
 
+/**
+ * Canonicalize coverage into disjoint segments with the MAXIMUM verification
+ * time per segment (overlay insert). Unlike `unionQueriedRanges`, overlapping
+ * spans with different `at` are not kept side by side: the newer query
+ * supersedes the older one over the intersection, so a shard re-verified on
+ * every run keeps O(segments) bookkeeping instead of one span per run (the
+ * old list hit its cap and dropped the earliest coverage, losing exactly the
+ * spans that proved old buckets settled). The result is idempotent, which
+ * the candle cache's write-on-change check relies on.
+ *
+ * Adjacent segments merge when they assert the same `at` (bucket-adjacency:
+ * `bucketMs` apart counts as contiguous, matching `unionQueriedRanges`).
+ * When `settleLagMs > 0`, adjacent segments that are BOTH fully settled
+ * (their `at` is at least `settleLagMs` past the segment's last bucket
+ * close) also merge, with `at = max`: every bucket keeps its settled
+ * verdict under the merged span, and the settled history collapses to one
+ * segment instead of one segment per historical frontier position. The
+ * frontier itself (recent, not-yet-settled buckets) stays exact.
+ */
+function canonicalizeQueriedRanges(ranges: { gte: number; lte: number; at?: number | null }[], bucketMs = 0, settleLagMs = 0): QueriedRange[] {
+    const clean = (ranges || [])
+        .filter((q) => q && Number.isFinite(Number(q.gte)) && Number.isFinite(Number(q.lte)) && Number(q.lte) >= Number(q.gte))
+        .map((q) => ({ gte: Number(q.gte), lte: Number(q.lte), at: verifiedAt(q) }));
+    if (clean.length === 0) return [];
+    const adjacency = Number.isFinite(Number(bucketMs)) && Number(bucketMs) > 0 ? Number(bucketMs) : 1;
+
+    // Elementary segments: split at every span boundary, then take the max
+    // `at` over the spans covering each piece (null when only undated spans
+    // cover it; pieces covered by nothing are gaps and drop out).
+    const points = new Set<number>();
+    for (const q of clean) { points.add(q.gte); points.add(q.lte + 1); }
+    const sortedPoints = [...points].sort((a, b) => a - b);
+    const pieces: QueriedRange[] = [];
+    for (let i = 0; i + 1 < sortedPoints.length; i++) {
+        const start = sortedPoints[i];
+        const end = sortedPoints[i + 1] - 1;
+        if (end < start) continue;
+        let at: number | null = null;
+        let covered = false;
+        for (const q of clean) {
+            if (q.gte > start || q.lte < start) continue;
+            covered = true;
+            if (q.at != null && (at == null || q.at > at)) at = q.at;
+        }
+        if (!covered) continue;
+        const top = pieces[pieces.length - 1];
+        if (top && top.at === at && start <= top.lte + adjacency) {
+            if (end > top.lte) top.lte = end;
+        } else {
+            pieces.push({ gte: start, lte: end, at });
+        }
+    }
+
+    if (!(Number.isFinite(Number(settleLagMs)) && Number(settleLagMs) > 0 && Number(bucketMs) > 0)) return pieces;
+    const lag = Number(settleLagMs);
+    const bucket = Number(bucketMs);
+    const fullySettled = (s: QueriedRange) => s.at != null && s.at >= s.lte + bucket + lag;
+    const out: QueriedRange[] = [];
+    for (const seg of pieces) {
+        const top = out[out.length - 1];
+        if (top && seg.gte <= top.lte + adjacency && fullySettled(top) && (fullySettled(seg) || (top.at != null && seg.at != null && seg.at <= top.at && fullySettled({ gte: seg.gte, lte: seg.lte, at: top.at })))) {
+            top.lte = seg.lte;
+            top.at = top.at != null && seg.at != null ? Math.max(top.at, seg.at) : (top.at ?? seg.at);
+        } else {
+            out.push({ ...seg });
+        }
+    }
+    return out;
+}
+
 function rangesCoveredBy(have: { gte: number; lte: number }[], want: { gte: number; lte: number }[]): boolean {
     for (const w of want || []) {
         let covered = false;
@@ -244,6 +314,7 @@ export {
     timestampMs,
     verifiedAt,
     unionQueriedRanges,
+    canonicalizeQueriedRanges,
     compactCoverage,
     rangesCoveredBy,
     coverageSatisfied,

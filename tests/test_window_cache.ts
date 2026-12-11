@@ -4,6 +4,7 @@ console.log('Running window_cache pruning tests');
 
 const {
     unionQueriedRanges,
+    canonicalizeQueriedRanges,
     rangesCoveredBy,
     coverageSatisfied,
     compactCoverage,
@@ -19,6 +20,7 @@ const {
     MAX_COVERAGE_SPANS,
     __test: {
         findMissingBucketRanges,
+        findNeededBucketRanges,
         mergeGapRanges,
         planWindowReuse,
         pruneImmutableGaps,
@@ -325,11 +327,11 @@ function interiorGapCache(queried: { gte: number; lte: number }[]) {
 }
 
 {
-    // Spans merge only when they agree on `at`, so a shard re-verified on
-    // every run gains one span per run. The persisted list is bounded, keeping
-    // the newest spans. Dropping the oldest never invents emptiness, but it
-    // does make their buckets look unsettled — which is exactly why the tail
-    // refresh is capped at 48h (see the mid-window-hole regression below).
+    // compactCoverage bounds a span list by dropping the oldest extents;
+    // the fills cache still uses it. The candle cache no longer does:
+    // canonicalizeQueriedRanges supersedes spans instead of dropping them,
+    // so dropping coverage (which made buckets look unsettled forever) can
+    // not happen there anymore.
     const many = [];
     for (let i = 0; i < 500; i += 1) many.push({ gte: i * H, lte: i * H + H, at: 1000 + i });
     const compacted = compactCoverage(many, MAX_COVERAGE_SPANS);
@@ -369,19 +371,20 @@ function interiorGapCache(queried: { gte: number; lte: number }[]) {
     assert.ok(mixed.missingHours < TAIL_REFRESH_HOURS,
         `dated coverage next to an undated one still refreshes narrowly, got ${mixed.missingHours}h`);
 
-    // Regression: the incremental refresh must stay CAPPED at the legacy 48h.
-    // Coverage is consulted for freshness too, so a mid-window hole — e.g. an
-    // old span dropped by compactCoverage, or a present bucket no span dates —
-    // used to drag the boundary back to the earliest uncovered bucket and
-    // re-query weeks of settled history on every run.
+    // A mid-window coverage hole (e.g. spans dropped by the old
+    // compactCoverage cap in a legacy shard) is now healed by ONE query of
+    // the hole instead of being clamped to 48h on every run: canonical
+    // segments never drop coverage anymore, so the hole cannot recur once
+    // the healing query stamps it. The plan therefore includes the hole
+    // (10 days) plus the unsettled tail (~8h), and nothing older.
     const holed = planWithUndatedSpan([
         { gte, lte: now - 20 * 24 * H, at: now - 2 * H },
         { gte: now - 10 * 24 * H, lte, at: now - 2 * H },
     ]);
-    assert.strictEqual(holed.missingHours, TAIL_REFRESH_HOURS + 1,
-        `a mid-window coverage hole must not widen the refresh past 48h, got ${holed.missingHours}h`);
-    assert.ok(holed.missing[0].gte >= lte - (TAIL_REFRESH_HOURS + 1) * H,
-        `the refresh must not reach back into the hole, got ${new Date(holed.missing[0].gte).toISOString()}`);
+    assert.strictEqual(holed.missingHours, 10 * 24 + 8,
+        `a legacy coverage hole is queried once to heal, got ${holed.missingHours}h`);
+    assert.strictEqual(holed.missing[0].gte, now - 20 * 24 * H + H,
+        `the healing query starts at the hole, got ${new Date(holed.missing[0].gte).toISOString()}`);
 }
 
 {
@@ -474,6 +477,194 @@ function interiorGapCache(queried: { gte: number; lte: number }[]) {
     assert.deepStrictEqual(merged[1], { gte: 20 * H, lte: 20 * H, hours: 1 }, 'an isolated gap is untouched');
     assert.deepStrictEqual(mergeGapRanges([{ gte: 0, lte: H, hours: 2 }], H, 2).length, 1, 'a single gap survives merging');
     assert.deepStrictEqual(mergeGapRanges([], H, 2), [], 'no gaps, no spans');
+}
+
+{
+    // Canonical segments: overlapping spans keep the MAX `at` per piece
+    // (the newer query supersedes the older instead of both being kept),
+    // while unionQueriedRanges above keeps exact per-span freshness.
+    assert.deepStrictEqual(
+        canonicalizeQueriedRanges([
+            { gte: 0, lte: 10 * H, at: 100 },
+            { gte: 5 * H, lte: 15 * H, at: 200 },
+        ], H),
+        [
+            { gte: 0, lte: 5 * H - 1, at: 100 },
+            { gte: 5 * H, lte: 15 * H, at: 200 },
+        ],
+        'overlay keeps the newer verification over the intersection',
+    );
+    // Where a newer span covers an older one, the older verification is
+    // superseded over the intersection — this is what stops a re-verified
+    // shard from accumulating one span per run. Pieces no newer span
+    // covers keep their own (max) verification time.
+    assert.deepStrictEqual(
+        canonicalizeQueriedRanges([
+            { gte: 0, lte: 20 * H, at: 100 },
+            { gte: 2 * H, lte: 3 * H, at: 200 },
+            { gte: 4 * H, lte: 20 * H, at: 300 },
+        ], H),
+        [
+            { gte: 0, lte: 2 * H - 1, at: 100 },
+            { gte: 2 * H, lte: 3 * H, at: 200 },
+            { gte: 3 * H + 1, lte: 4 * H - 1, at: 100 },
+            { gte: 4 * H, lte: 20 * H, at: 300 },
+        ],
+        'newer spans supersede older ones over their intersection only',
+    );
+    // Settled compaction: adjacent segments whose buckets are ALL settled
+    // merge (at = max) without changing any bucket's verdict; a frontier
+    // segment that is not fully settled stays separate and exact.
+    const at1 = 10 * H + H + TAIL_SETTLE_LAG_MS;
+    assert.deepStrictEqual(
+        canonicalizeQueriedRanges([
+            { gte: 0, lte: 10 * H, at: at1 },
+            { gte: 11 * H, lte: 20 * H, at: 30 * H },
+        ], H, TAIL_SETTLE_LAG_MS),
+        [{ gte: 0, lte: 20 * H, at: 30 * H }],
+        'fully settled adjacent segments collapse to one',
+    );
+    assert.strictEqual(
+        canonicalizeQueriedRanges([
+            { gte: 0, lte: 10 * H, at: at1 },
+            { gte: 11 * H, lte: 20 * H, at: 21 * H },
+        ], H, TAIL_SETTLE_LAG_MS).length,
+        2,
+        'a not-yet-settled frontier segment is not merged into history',
+    );
+    // Idempotent on its own output (the flush change-detection relies on it).
+    const once = canonicalizeQueriedRanges([
+        { gte: 0, lte: 10 * H, at: 100 },
+        { gte: 5 * H, lte: 15 * H, at: 200 },
+    ], H, TAIL_SETTLE_LAG_MS);
+    assert.deepStrictEqual(canonicalizeQueriedRanges(once, H, TAIL_SETTLE_LAG_MS), once, 'canonicalize is idempotent');
+}
+
+{
+    // findNeededBucketRanges: with dated coverage, exactly the unsettled
+    // buckets need queries — present or absent. A whole-window query an
+    // hour ago leaves lag+1 buckets unsettled; everything older is settled
+    // (absent settled buckets are proven empty, no 7-day wait).
+    const now = Date.UTC(2026, 8, 27, 23, 0, 0);
+    const lte = now;
+    const gte = now - 48 * H;
+    const at = now - H;
+    const needed = findNeededBucketRanges(gte, lte, H, [{ gte, lte, at }]);
+    assert.strictEqual(needed.length, 1, `unsettled tail is one range, got ${JSON.stringify(needed)}`);
+    assert.strictEqual(needed[0].gte, at - 6 * H, 'first needed bucket is the first the lag-old query did not settle');
+    assert.strictEqual(needed[0].hours, 8, `lag+elapsed buckets, got ${needed[0].hours}h`);
+    // No coverage at all -> every bucket needs a query (absence alone proves nothing).
+    assert.strictEqual(findNeededBucketRanges(gte, lte, H, [])[0].hours, 49);
+    // A query long after every bucket closed settles the whole window.
+    assert.deepStrictEqual(findNeededBucketRanges(gte, lte, H, [{ gte, lte, at: lte + 49 * H }]), []);
+}
+
+async function emptySubrangeMaterializes() {
+    // A complete fetch that returns no trades for a long empty stretch
+    // (fetcher emits no candle without a baseline) must materialize
+    // zero-volume carry-forward candles seeded from the previous known
+    // close — otherwise those buckets stay "missing" and are re-queried on
+    // every run. The rerun must then be query-free: the materialized
+    // buckets are settled by the covering query's stamp.
+    const os = require('os');
+    const path = require('path');
+    const fs = require('fs');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wc-empty-test-'));
+    try {
+        const out = path.join(dir, 'pool_z_1h.json');
+        const isMatch = () => true;
+        const T = (s: string) => Date.parse(s);
+        const gte = T('2026-06-01T00:00:00.000Z');
+        const lte = T('2026-06-11T00:00:00.000Z');
+        const seeded = [];
+        for (let t = gte; t < gte + 24 * H; t += H) seeded.push([t, 2, 2, 2, 2, 3]);
+        persistCacheChunk(shardPathFor(out, '2026-06'), {
+            pool: '1.19.77', intervalSeconds: 3600, shard: '2026-06',
+            timeRange: { gte: new Date(gte).toISOString(), lte: new Date(lte).toISOString() },
+            queriedRanges: [{ gte, lte: gte + 23 * H, at: T('2026-09-13T10:00:00.000Z') }],
+            fetchedAt: '2026-09-13T10:00:00.000Z',
+        }, seeded);
+        const requested: any[] = [];
+        const opts = (fetchRange: any) => ({
+            windows: [{ index: 1, gte: new Date(gte).toISOString(), lte: new Date(lte).toISOString() }],
+            outPath: out, requestKey: {}, isMatch,
+            metaForWindow: (w: any) => ({
+                source: 'test', pool: '1.19.77', intervalSeconds: 3600,
+                timeRange: { gte: w.gte, lte: w.lte }, format: '[timestamp_ms, open, high, low, close, volume_A]',
+            }),
+            fetchRange, bucketMs: H, allowSubFetch: true, nowMs: T('2026-09-20T10:00:00.000Z'),
+        });
+        // The empty stretch really has no trades: the fetcher returns [].
+        const first = await runCachedWindows(opts(async (from: string, to: string) => {
+            requested.push({ gte: Date.parse(from), lte: Date.parse(to) });
+            return [];
+        }));
+        assert.strictEqual(first.length, 241, `empty stretch materializes to a full grid, got ${first.length}`);
+        const filled = first.find((c: any) => c[0] === gte + 100 * H);
+        assert.deepStrictEqual(filled, [gte + 100 * H, 2, 2, 2, 2, 0], 'filled with the predecessor close at zero volume');
+        assert.strictEqual(requested.length, 1, `one sub-range query for the empty stretch, got ${requested.length}`);
+
+        const again = await runCachedWindows(opts(async () => { throw new Error('must not fetch: empty stretch is settled'); }));
+        assert.deepStrictEqual(again, first, 'rerun over the materialized stretch is query-free and identical');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+async function manyHolesCoarsenNotFullFetch() {
+    // More holes than MAX_SUBFETCH_RANGES: the merge tolerance doubles
+    // until the holes collapse into few spans — never a full-window fetch
+    // while most of the window is already local.
+    const os = require('os');
+    const path = require('path');
+    const fs = require('fs');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wc-manyholes-test-'));
+    try {
+        const out = path.join(dir, 'pool_h_1h.json');
+        const isMatch = () => true;
+        const T = (s: string) => Date.parse(s);
+        const gte = T('2026-06-01T00:00:00.000Z');
+        const lte = T('2026-06-11T00:00:00.000Z');
+        const holes: number[] = [];
+        for (let i = 0; i < 12; i++) holes.push(gte + 100 * H + i * 3 * H);
+        const at = T('2026-09-13T10:00:00.000Z');
+        const spans: any[] = [];
+        let cursor = gte;
+        for (const hole of holes) {
+            if (hole > cursor) spans.push({ gte: cursor, lte: hole - H, at });
+            cursor = hole + H;
+        }
+        spans.push({ gte: cursor, lte, at });
+        const candles = [];
+        for (let t = gte; t <= lte; t += H) {
+            if (!holes.includes(t)) candles.push([t, 1, 1, 1, 1, 3]);
+        }
+        persistCacheChunk(shardPathFor(out, '2026-06'), {
+            pool: '1.19.78', intervalSeconds: 3600, shard: '2026-06',
+            timeRange: { gte: new Date(gte).toISOString(), lte: new Date(lte).toISOString() },
+            queriedRanges: spans, fetchedAt: new Date(at).toISOString(),
+        }, candles);
+        const requested: any[] = [];
+        await runCachedWindows({
+            windows: [{ index: 1, gte: new Date(gte).toISOString(), lte: new Date(lte).toISOString() }],
+            outPath: out, requestKey: {}, isMatch,
+            metaForWindow: (w: any) => ({
+                source: 'test', pool: '1.19.78', intervalSeconds: 3600,
+                timeRange: { gte: w.gte, lte: w.lte }, format: '[timestamp_ms, open, high, low, close, volume_A]',
+            }),
+            fetchRange: async (from: string, to: string) => {
+                requested.push({ gte: Date.parse(from), lte: Date.parse(to) });
+                return gridCandles(Math.ceil(Date.parse(from) / H) * H, Date.parse(to) - H);
+            },
+            bucketMs: H, allowSubFetch: true, nowMs: T('2026-09-20T10:00:00.000Z'),
+        });
+        assert.strictEqual(requested.length, 1, `12 holes coarsen into one merged query, got ${requested.length}`);
+        const spanH = Math.round((requested[0].lte - requested[0].gte) / H);
+        assert.ok(spanH <= 36, `merged span stays hole-cluster-sized, got ${spanH}h`);
+        assert.ok(requested[0].gte >= gte + 99 * H, 'merged query does not reach back over present history');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 }
 
 async function tailRefreshConverges() {
@@ -774,6 +965,8 @@ async function shardFreshFetch() {
 }
 
 (async () => {
+    await emptySubrangeMaterializes();
+    await manyHolesCoarsenNotFullFetch();
     await tailRefreshConverges();
     await manyGapsStaySubFetch();
     await shardIntegration();
