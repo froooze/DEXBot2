@@ -26,7 +26,8 @@ import {
 } from './bot_supervisor.js';
 import { buildRuntimeScriptArgs, SCRIPTS_ROOT as CODE_ROOT } from './runtime_entry.js';
 import { LAUNCHER_WORKER_COMMAND } from './launch_modes.js';
-import { getErrorMessage } from '../utils/errors.js';
+import { getErrorMessage, getErrorCode } from '../utils/errors.js';
+import { getProcessDiscovery } from '../process_discovery.js';
 import { isSameBotName } from '../utils/sanitize_key.js';
 import { buildAdapterFingerprint } from './adapter_requirement.js';
 
@@ -60,14 +61,28 @@ function readLiveMonolithicPid() {
         const raw = storage.readFile(MONOLITHIC_PID_FILE).trim();
         pid = Number(raw);
         if (!Number.isInteger(pid) || pid <= 0) pid = 0;
-    } catch (_) {
-        safeUnlink(MONOLITHIC_PID_FILE)
-        return { pid: 0, stale: true };
+    } catch (err) {
+        // ENOENT (holder exited between exists and read) is verifiably
+        // gone → stale. Any other read failure is UNKNOWN ownership:
+        // preserve the PID file instead of unlinking a possibly-live
+        // controller's marker on a transient error.
+        if (getErrorCode(err) === 'ENOENT') {
+            safeUnlink(MONOLITHIC_PID_FILE)
+            return { pid: 0, stale: true };
+        }
+        return { pid: 0, stale: false };
     }
 
     if (pid <= 0) return { pid: 0, stale: true };
 
     if (!isLikelyUnlockProcess(pid)) {
+        // The exact-script check reads argv; when argv is unreadable for a
+        // live pid (strict read returns null) the process may still be the
+        // controller — preserve the marker and report the pid as live
+        // rather than declaring it stale on a verification failure.
+        const discovery = getProcessDiscovery();
+        const strict = typeof discovery.readArgsStrict === 'function' ? discovery.readArgsStrict(pid) : undefined;
+        if (strict === null) return { pid, stale: false };
         safeUnlink(MONOLITHIC_PID_FILE)
         return { pid: 0, stale: true };
     }

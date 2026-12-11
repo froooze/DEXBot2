@@ -1130,6 +1130,10 @@ export async function persistGridSnapshot(manager: OrderManagerLike, accountOrde
                 configuredMaxPrice: _configuredMaxPrice,
                 rangeScalingFactor: _rangeScalingFactor,
                 recenteredOnLiveMarket: _recenteredOnLiveMarket,
+                liveRecenterAmaCenterPrice: _liveRecenterAmaCenterPrice,
+                liveRecenterDirection: _liveRecenterDirection,
+                liveRecenterNearSideShare: _liveRecenterNearSideShare,
+                liveRecenterFarSideShare: _liveRecenterFarSideShare,
                 ...restConfig
             } = debugConfig;
             debugConfig = {
@@ -1141,12 +1145,39 @@ export async function persistGridSnapshot(manager: OrderManagerLike, accountOrde
                 // first pass) so order displays can bracket market-based
                 // bounds without inferring from the tilt factor alone.
                 recenteredOnLiveMarket: pricing.recenteredOnLiveMarket === true,
+                // Live-recenter split diagnostics (retry pass only; null on
+                // ordinary generations) — durable debug evidence for the
+                // split this generation actually applied.
+                liveRecenterAmaCenterPrice: pricing.liveRecenterAmaCenterPrice ?? null,
+                liveRecenterDirection: pricing.liveRecenterDirection ?? null,
+                liveRecenterNearSideShare: pricing.liveRecenterNearSideShare ?? null,
+                liveRecenterFarSideShare: pricing.liveRecenterFarSideShare ?? null,
                 ...restConfig
             };
             if (storedBasis) {
-                for (const key of Object.keys(storedBasis)) {
-                    if ((debugConfig as Record<string, unknown>)[key] === undefined) {
-                        (debugConfig as Record<string, unknown>)[key] = storedBasis[key];
+                // Fill only from the SAME generation: stored basis belongs
+                // to the previously persisted generation, so filling a new
+                // generation's undefined pricing fields from it would
+                // resurrect the previous generation's bounds onto this
+                // snapshot. Same-generation iff the stored genesis hash
+                // matches the manager's current genesis (read before
+                // storeMasterGrid replaces the snapshot).
+                const storedGenesis = typeof accountOrders.loadGenesis === 'function'
+                    ? accountOrders.loadGenesis(true) as { priceLevelsHash?: unknown } | null
+                    : null;
+                const currentHash = (manager._genesis as { priceLevelsHash?: unknown } | null | undefined)?.priceLevelsHash;
+                const storedHash = storedGenesis?.priceLevelsHash;
+                // Block only on a PROVEN generation change (both hashes
+                // known and different): genesis-less managers/legacy rows
+                // keep the historical fill, since no mismatch can be shown.
+                const provenDifferentGeneration = typeof currentHash === 'string' && currentHash.length > 0
+                    && typeof storedHash === 'string' && storedHash.length > 0
+                    && storedHash !== currentHash;
+                if (!provenDifferentGeneration) {
+                    for (const key of Object.keys(storedBasis)) {
+                        if ((debugConfig as Record<string, unknown>)[key] === undefined) {
+                            (debugConfig as Record<string, unknown>)[key] = storedBasis[key];
+                        }
                     }
                 }
             }

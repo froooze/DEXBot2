@@ -304,7 +304,7 @@ check('gridSimSlopeSignal clamps to the configured max slope offset', () => {
     assert.strictEqual(up.trend, 'UP');
     assert.ok(Math.abs(up.slopeOffset - 0.5) < 1e-12);
     assert.ok(Math.abs(up.slopePct - 0.5) < 1e-12, 'the delta trigger compares the UNCLIPPED slope');
-    assert.ok(Math.abs(up.clippedSlopePct - 0.5) < 1e-12, 'no percentile clip on the slope-offset path');
+    assert.ok(!('clippedSlopePct' in up), 'no percentile clip field on the slope-offset path');
     assert.ok(Math.abs(up.slopeOffset - 0.5) < 1e-12, 'unclipped slope saturates the offset');
     const down = gridSimSlopeSignal(-0.5, cfg);
     assert.strictEqual(down.trend, 'DOWN');

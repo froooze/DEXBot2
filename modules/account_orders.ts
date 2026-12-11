@@ -160,6 +160,13 @@ export const GRID_BASIS_CONFIG_KEYS = [
     'configuredMaxPrice',
     'rangeScalingFactor',
     'recenteredOnLiveMarket',
+    // Live-recenter split diagnostics (retry-pass generations only):
+    // persisted so the recorded split shares/direction are durable debug
+    // evidence, carried forward and wiped with the basis fields.
+    'liveRecenterAmaCenterPrice',
+    'liveRecenterDirection',
+    'liveRecenterNearSideShare',
+    'liveRecenterFarSideShare',
 ] as const;
 
 /**

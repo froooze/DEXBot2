@@ -139,6 +139,10 @@ function unionQueriedRanges(ranges: { gte: number; lte: number; at?: number | nu
     return merged;
 }
 
+/** Span bound for the legacy union/compact coverage bookkeeping (the
+ * canonical segment path bounds itself by verification frontiers). */
+const MAX_COVERAGE_SPANS = 64;
+
 /**
  * Bound the persisted span list. Because spans merge only when they assert the
  * same `at`, a shard that is re-verified on every run gains one span per run
@@ -212,7 +216,11 @@ function canonicalizeQueriedRanges(ranges: { gte: number; lte: number; at?: numb
     const out: QueriedRange[] = [];
     for (const seg of pieces) {
         const top = out[out.length - 1];
-        if (top && seg.gte <= top.lte + adjacency && fullySettled(top) && (fullySettled(seg) || (top.at != null && seg.at != null && seg.at <= top.at && fullySettled({ gte: seg.gte, lte: seg.lte, at: top.at })))) {
+        // Both segments must be fully settled under their OWN `at`: merging
+        // a successor under the predecessor's later `at` would falsely
+        // settle its tail (no query with that `at` ever covered it), and
+        // the merged stamp persists — the buckets would never re-query.
+        if (top && seg.gte <= top.lte + adjacency && fullySettled(top) && fullySettled(seg)) {
             top.lte = seg.lte;
             top.at = top.at != null && seg.at != null ? Math.max(top.at, seg.at) : (top.at ?? seg.at);
         } else {
@@ -316,6 +324,7 @@ export {
     unionQueriedRanges,
     canonicalizeQueriedRanges,
     compactCoverage,
+    MAX_COVERAGE_SPANS,
     rangesCoveredBy,
     coverageSatisfied,
     allQueriedRanges,

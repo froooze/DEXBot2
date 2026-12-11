@@ -1,6 +1,6 @@
 'use strict';
 
-// Regression tests for scripts/update_remote.ts.
+// Regression tests for modules/git_remote_url.ts.
 //
 // A production checkout cloned over SSH (`git@github.com:froooze/DEXBot2.git`)
 // stopped updating after its SSH key was deleted: `dexbot update` kept the
@@ -19,7 +19,7 @@ const {
     redactRemoteUrl,
     sameGitRepository,
     shouldSwitchRemoteToHttps,
-} = require('../scripts/update_remote');
+} = require('../modules/git_remote_url');
 
 const SSH_URL = 'git@github.com:froooze/DEXBot2.git';
 const HTTPS_URL = 'https://github.com/froooze/DEXBot2.git';
@@ -112,8 +112,9 @@ function testRedactRemoteUrl() {
         redactRemoteUrl('https://user:password@github.com:8443/froooze/DEXBot2.git'),
         'https://***@github.com:8443/froooze/DEXBot2.git'
     );
-    // A password containing `@` is redacted whole (greedy to the last @
-    // before the host), and every URL on a line is redacted, not just one.
+    // A password containing `@` is redacted whole (userinfo ends at the
+    // last `@` inside the authority), and every URL on a line is
+    // redacted, not just one.
     assert.strictEqual(
         redactRemoteUrl('https://user:p@ss@github.com/o/r.git'),
         'https://***@github.com/o/r.git'
@@ -151,6 +152,60 @@ function testRedactRemoteUrl() {
         'https://github.com/o/r.git#access_token=***'
     );
     assert.strictEqual(redactRemoteUrl(''), '');
+    // Broader token-like query names (unseparated forms included).
+    assert.strictEqual(
+        redactRemoteUrl('https://github.com/o/r.git?apikey=abc&key=def&pass=ghi&pwd=jkl&auth=mno&credentials=pqr&signature=stu'),
+        'https://github.com/o/r.git?apikey=***&key=***&pass=***&pwd=***&auth=***&credentials=***&signature=***'
+    );
+    // git:// userinfo is a token, never a needed username: stripped whole.
+    assert.strictEqual(redactRemoteUrl('git://tok123@github.com/o/r.git'), 'git://***@github.com/o/r.git');
+    // SCP-like password form has no scheme to match: still redacted,
+    // including a password containing '@' (userinfo ends at the last `@`
+    // before the first `/`, the host colon follows it).
+    assert.strictEqual(redactRemoteUrl('user:pass@github.com:o/r.git'), 'user:***@github.com:o/r.git');
+    assert.strictEqual(redactRemoteUrl('user:p@ss@github.com:o/r.git'), 'user:***@github.com:o/r.git');
+    // Structural boundaries, not greedy matching: a `:` inside the SCP
+    // password stays inside the redacted span, a bracketed IPv6 host's
+    // own colons are not mistaken for the host separator, an `@` in the
+    // path (after the first `/`) does not move the userinfo boundary,
+    // and an ssh:// password containing `@` masks only the password.
+    assert.strictEqual(redactRemoteUrl('user:p:ss@github.com:o/r.git'), 'user:***@github.com:o/r.git');
+    assert.strictEqual(redactRemoteUrl('user:p@ss@[2001:db8::1]:o/r.git'), 'user:***@[2001:db8::1]:o/r.git');
+    assert.strictEqual(redactRemoteUrl('user:p@ss@github.com:o/r@x.git'), 'user:***@github.com:o/r@x.git');
+    assert.strictEqual(redactRemoteUrl('ssh://user:p@ss@github.com/o/r.git'), 'ssh://user:***@github.com/o/r.git');
+    // Mixed tokens on one line redact independently; credential-free
+    // SCP/SSH forms and local paths pass through untouched.
+    assert.strictEqual(
+        redactRemoteUrl('fetch user:pass@github.com:o/r.git failed'),
+        'fetch user:***@github.com:o/r.git failed'
+    );
+    assert.strictEqual(redactRemoteUrl('/home/u/DEXBot2'), '/home/u/DEXBot2');
+    assert.strictEqual(redactRemoteUrl('C:\\o\\r'), 'C:\\o\\r');
+}
+
+function testParseEdgeCases() {
+    // Effective port: explicit non-default kept, scheme defaults normalized.
+    assert.strictEqual(parseGitRemoteUrl('https://github.com:8443/o/r.git')?.port, '8443');
+    assert.strictEqual(parseGitRemoteUrl('https://github.com:443/o/r.git')?.port, '');
+    assert.strictEqual(parseGitRemoteUrl('ssh://git@github.com:22/o/r.git')?.port, '');
+    assert.strictEqual(parseGitRemoteUrl('ssh://git@github.com:2222/o/r.git')?.port, '2222');
+    assert.strictEqual(parseGitRemoteUrl(SSH_URL)?.port, '');
+    // Uppercase scheme/host and `.GIT` suffix parse like their lowercase forms.
+    const upper = parseGitRemoteUrl('HTTPS://GITHUB.COM/o/r.GIT');
+    assert.ok(upper && upper.host === 'github.com' && upper.repo === 'r' && upper.transport === 'https', 'uppercase HTTPS form parses');
+    // Userinfo+port https parses (userinfo ignored for identity).
+    const userinfoPort = parseGitRemoteUrl('https://tok@github.com:8443/o/r.git');
+    assert.ok(userinfoPort && userinfoPort.port === '8443' && userinfoPort.owner === 'o', 'https userinfo+port parses');
+    // Percent-encoded owner segments compare equal to their decoded form.
+    assert.strictEqual(sameGitRepository('git@github.com:o%2Fsub/r.git', 'https://github.com/o/sub/r.git'), true, 'percent-encoded owner matches decoded');
+    // SCP fragment/query suffixes do not pollute the repository name.
+    assert.strictEqual(parseGitRemoteUrl('git@github.com:o/r.git#frag')?.repo, 'r');
+    // Drive-letter local paths are not remotes.
+    assert.strictEqual(parseGitRemoteUrl('C:/o/r'), null, 'forward-slash drive path is local');
+    assert.strictEqual(parseGitRemoteUrl('C:\\o\\r'), null, 'backslash drive path is local');
+    // Custom/helper transports never trigger the HTTPS switch (kept verbatim).
+    assert.strictEqual(shouldSwitchRemoteToHttps('ftp://github.com/froooze/DEXBot2.git', HTTPS_URL), false, 'other transport is not rewritten');
+    assert.strictEqual(shouldSwitchRemoteToHttps('custom://github.com/froooze/DEXBot2.git', HTTPS_URL), false, 'custom transport is not rewritten');
 }
 
 function testNoSwitchForDifferentRepository() {
@@ -183,6 +238,7 @@ function main() {
     check('no switch retargeting a fork at the canonical repo', testNoSwitchForDifferentRepository);
     check('no switch when the configured URL is not HTTPS', testNoSwitchWhenConfiguredUrlIsNotHttps);
     check('no switch for unparseable or missing remotes', testNoSwitchForUnparseableRemotes);
+    check('parse edge cases: ports, drive paths, encodings, other transports', testParseEdgeCases);
     console.log('update remote tests passed');
 }
 

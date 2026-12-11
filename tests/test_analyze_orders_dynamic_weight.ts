@@ -902,7 +902,11 @@ function testAnalyzeOrderNumericBoundaryReportsStrandedOrders() {
 }
 
 function testResolvePersistedGridMarketBased() {
-  const { resolvePersistedGridMarketBased } = require('../modules/order/genesis_policy');
+  // The boolean market-based view is the tri-state's market projection,
+  // derived by callers from the one resolvePersistedGridBasis result.
+  const { resolvePersistedGridBasis } = require('../modules/order/genesis_policy');
+  const resolvePersistedGridMarketBased = (cfg: unknown, whitelisted: boolean) =>
+    resolvePersistedGridBasis(cfg, whitelisted) === 'market';
 
   // Explicit persisted basis flag is authoritative in both directions.
   assert.strictEqual(resolvePersistedGridMarketBased({ recenteredOnLiveMarket: true }, false), true);

@@ -219,7 +219,7 @@ check('slope model: the page uses the canonical Huber -> EMA series for both con
     );
     assert.ok(
         !html.includes('function computeMedianSlopeClipThreshold'),
-        'the chart must not carry its own clip helper: the canonical clip now measures the estimator',
+        'the chart must not carry its own clip helper: the percentile clip was removed end to end',
     );
     assert.ok(
         html.includes('slopeEstimator: resolveChartSlopeEstimator()'),

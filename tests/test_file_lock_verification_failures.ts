@@ -70,17 +70,94 @@ async function run() {
     assert.strictEqual(checks, 0);
     assert.strictEqual(conflictFactoryCalls, 0);
 
-    // Verified ENOENT rejects this attempt safely; a later retry can acquire
-    // after verification recovers. No foreign lock content is removed.
+    // Async contention on a pre-existing foreign lock preserves it: with
+    // open('wx')-first creation the contender never creates, never builds a
+    // payload against it, and times out with the foreign file untouched.
+    const preCreateBase = path.join(tempRoot, 'async-precreate');
+    const preCreateLock = `${preCreateBase}.lock`;
+    fs.writeFileSync(preCreateLock, originalContents);
+    let contentionBuilds = 0;
+    await assert.rejects(
+        acquireFileLock(preCreateBase, {
+            staleMs: 60_000, timeoutMs: 200, retryMs: 10,
+            buildPayload: () => { contentionBuilds++; return {}; },
+        } as never),
+        /Could not acquire lock/
+    );
+    assert.strictEqual(contentionBuilds, 0, 'contended attempts never invoke buildPayload (open wx fails first)');
+    assert.strictEqual(fs.readFileSync(preCreateLock, 'utf8'), originalContents, 'contention preserves the foreign lock');
+
+    // Async stale steal: an expired-mtime foreign lock is stolen via the
+    // classify-stale branch re-create (not just the sync core).
+    const stealBase = path.join(tempRoot, 'async-steal');
+    const stealLock = `${stealBase}.lock`;
+    fs.writeFileSync(stealLock, originalContents);
+    const longAgo = new Date(Date.now() - 120_000);
+    fs.utimesSync(stealLock, longAgo, longAgo);
+    const stealRelease = await acquireFileLock(stealBase, { staleMs: 1000, timeoutMs: 2000, retryMs: 10 });
+    const stolen = JSON.parse(fs.readFileSync(stealLock, 'utf8')) as { ownerId?: unknown };
+    assert.ok(typeof stolen.ownerId === 'string' && stolen.ownerId !== 'foreign', 'async stale steal installs our token');
+    stealRelease();
+    assert.ok(!fs.existsSync(stealLock), 'async stale-steal release removes our lock');
+
+    // Async buildPayload failure AFTER our wx create removes our own
+    // just-created (empty) orphan instead of leaving it to block
+    // contenders until stale expiry — proof-keyed on the successful open,
+    // exactly like the sync core.
+    const payloadBase = path.join(tempRoot, 'async-payload');
+    const payloadLock = `${payloadBase}.lock`;
+    const payloadError = errorWithCode('payload boom', 'EIO');
+    await assert.rejects(
+        acquireFileLock(payloadBase, {
+            staleMs: 60_000,
+            timeoutMs: 1000,
+            retryMs: 10,
+            buildPayload: () => { throw payloadError; },
+        } as never),
+        (err: unknown) => err === payloadError
+    );
+    assert.ok(!fs.existsSync(payloadLock), 'own post-create payload failure removes the orphan');
+
+    // Async partial-write failure removes OUR just-created orphan: the
+    // write after a successful wx open fails (ENOSPC) and the malformed
+    // lock must not be left behind.
+    const partialBase = path.join(tempRoot, 'async-partial');
+    const partialLock = `${partialBase}.lock`;
+    const originalWrite = (storage as any).write;
+    (storage as any).write = () => { throw errorWithCode('no space left', 'ENOSPC'); };
+    try {
+        await assert.rejects(
+            acquireFileLock(partialBase, { staleMs: 60_000, timeoutMs: 1000, retryMs: 10 }),
+            /no space left/
+        );
+    } finally {
+        (storage as any).write = originalWrite;
+    }
+    assert.ok(!fs.existsSync(partialLock), 'own partial-write orphan is removed on failure');
+
+    // ENOENT from stat is the benign vanish race (holder released between
+    // the contender's EEXIST and the stat): the lock is verifiably gone,
+    // so acquisition retries and succeeds instead of surfacing a spurious
+    // ENOENT failure to wait-loop callers. Non-ENOENT failures above still
+    // propagate and preserve the lock.
     const enoentLock = path.join(tempRoot, 'enoent.lock');
     fs.writeFileSync(enoentLock, originalContents);
-    storage.stat = () => { throw errorWithCode('gone', 'ENOENT'); };
-    assert.throws(() => acquireFileLockSync(enoentLock, { aliveCheck: () => true }), /gone/);
+    let enoentCalls = 0;
+    storage.stat = (p: string) => {
+        enoentCalls++;
+        if (enoentCalls === 1) {
+            // Simulate the real vanish race: the holder released (file
+            // actually gone) between our EEXIST and this stat.
+            try { fs.unlinkSync(p); } catch {}
+            throw errorWithCode('gone', 'ENOENT');
+        }
+        return originalStat(p);
+    };
+    const enoentAcquired = acquireFileLockSync(enoentLock, { aliveCheck: () => true, staleMs: 60_000, contention: 'throw' });
     restoreStat();
-    assert.strictEqual(fs.readFileSync(enoentLock, 'utf8'), originalContents);
-    fs.rmSync(enoentLock); // verified disappearance cleanup by this test
-    const enoentAcquired = acquireFileLockSync(enoentLock, { aliveCheck: () => true });
+    assert.strictEqual(enoentCalls, 1, 'the single ENOENT verification failure is absorbed by the retry loop');
     releaseFileLockSync(enoentAcquired);
+    assert.ok(!fs.existsSync(enoentLock), 'released ENOENT-race lock is cleaned up');
 
     // Verified stale mtime recovery.
     const staleLock = path.join(tempRoot, 'stale.lock');

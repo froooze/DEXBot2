@@ -1090,9 +1090,12 @@ async function rejectCorruptedGridSnapshot(bot: BotLike, context: string) {
     // Pricing stamp belonged to the rejected generation too (clearGrid wiped
     // the persisted copy): drop the in-memory stamp so a flush before the
     // rebuild cannot resurrect it; initializeGrid re-stamps the new
-    // generation from its raw inputs.
+    // generation from its raw inputs. The pricing CONTEXT goes with it —
+    // it describes the same rejected generation, and persistGridSnapshot
+    // would otherwise prefer its basis fields for the rebuilt snapshot.
     try {
         (bot.manager as unknown as { _pricingSignature?: unknown })._pricingSignature = null;
+        (bot.manager as unknown as { _lastGridPricingContext?: unknown })._lastGridPricingContext = null;
     } catch {}
     return true;
 }

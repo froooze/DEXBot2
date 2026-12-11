@@ -172,6 +172,36 @@ async function run() {
         console.log('✓ EXPECT-05 passed');
     }
 
+    // EXPECT-06: market INSIDE the bounds still lists the retry-pass split
+    // as a candidate — generation retries on the live pool when the first
+    // pass is short-sided against open orders, so a persisted split ladder
+    // is current geometry, not stale. Outside-bounds predictions stay
+    // primary-only (a plain ladder then IS stale).
+    {
+        const got = Grid.resolveLiveMarketExpectedBounds({
+            amaCenterPrice: 1000, marketPrice: 1100,
+            minPrice: '2x', maxPrice: '2x',
+            incrementPercent: 1, nearSideShare: 1 / 3,
+            requiredBuyLevels: 8, requiredSellLevels: 8,
+        });
+        assert(got && got.outsideAmaBounds === false && got.appliedSplit === false, 'EXPECT-06: inside keeps plain primary');
+        const wantMin = 1100 * Math.exp(-(2 / 3) * 2 * Math.log(2));
+        const wantMax = 1100 * Math.exp((1 / 3) * 2 * Math.log(2));
+        assert(
+            got.expectedBoundsCandidates.some((c) => close(c.minPrice, wantMin) && close(c.maxPrice, wantMax)),
+            'EXPECT-06: inside-bounds candidates include the retry split geometry',
+        );
+        const outside = Grid.resolveLiveMarketExpectedBounds({
+            amaCenterPrice: 1000, marketPrice: 3000,
+            minPrice: '2x', maxPrice: '2x',
+            incrementPercent: 1, nearSideShare: 1 / 3,
+            requiredBuyLevels: 8, requiredSellLevels: 8,
+        });
+        assert(outside && outside.appliedSplit === true && outside.expectedBoundsCandidates.length <= 1,
+            'EXPECT-06: outside-bounds primary is the split (plain ladder stays stale)');
+        console.log('✓ EXPECT-06 passed');
+    }
+
     // VERDICT-01: per-side one-step tolerance (genesis bounds are read from
     // extreme LEVELS, which sit up to one step inside the resolved bound).
     {
@@ -194,6 +224,35 @@ async function run() {
         assert.strictEqual(evaluateStalePersistedGeometry({ ...base, genesisMinPrice: 0 }).verdict, 'unknown', 'VERDICT-01: invalid genesis bound is unknown');
         assert.strictEqual(evaluateStalePersistedGeometry({ ...base, incrementPercent: 0 }).verdict, 'unknown', 'VERDICT-01: invalid increment is unknown');
         console.log('✓ VERDICT-01 passed');
+    }
+
+    // VERDICT-02: a persisted ladder matching a CANDIDATE geometry (retry
+    // split / guard hold) is current even when it differs from the primary
+    // prediction by more than one step — without this the gate regenerates
+    // the identical geometry on every restart. Unusable candidates are
+    // ignored; a ladder matching nothing still verdicts stale on the
+    // primary's fields.
+    {
+        const inc = 1;
+        const splitMin = 1100 * Math.exp(-(2 / 3) * 2 * Math.log(2));
+        const splitMax = 1100 * Math.exp((1 / 3) * 2 * Math.log(2));
+        const params = {
+            genesisMinPrice: splitMin, genesisMaxPrice: splitMax,
+            expectedMinPrice: 500, expectedMaxPrice: 2000,
+            incrementPercent: inc,
+        };
+        assert.strictEqual(evaluateStalePersistedGeometry(params).verdict, 'stale', 'VERDICT-02: split ladder vs plain primary alone is stale');
+        assert.strictEqual(
+            evaluateStalePersistedGeometry({ ...params, expectedBoundsCandidates: [{ minPrice: 1, maxPrice: 0 }, { minPrice: splitMin, maxPrice: splitMax }] }).verdict,
+            'match',
+            'VERDICT-02: candidate match wins (unusable candidates ignored)',
+        );
+        assert.deepStrictEqual(
+            evaluateStalePersistedGeometry({ ...params, expectedBoundsCandidates: [{ minPrice: 900, maxPrice: 1200 }] }),
+            { verdict: 'stale', fields: ['minPrice', 'maxPrice'] },
+            'VERDICT-02: no candidate match -> stale on primary fields',
+        );
+        console.log('✓ VERDICT-02 passed');
     }
 
     // Integration: finishStartupSequence with fake bot seams (pattern from

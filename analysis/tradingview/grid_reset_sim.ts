@@ -129,18 +129,17 @@ function gridSimSlopeSignal(slopePct: unknown, cfg: GridSimCfg) {
     // null/undefined/NaN all mean "no slope this bar" (computeAmaSlopeWeights'
     // notReady path), never a real 0 %/bar slope.
     if (slopePct == null || !Number.isFinite(Number(slopePct))) {
-        return { slopePct: null, clippedSlopePct: null, trend: null, slopeOffset: 0 };
+        return { slopePct: null, trend: null, slopeOffset: 0 };
     }
     const slope = Number(slopePct);
     // Inclusive boundary (<=) matches ama_slope_model so an exact-zero slope
     // stays NEUTRAL instead of flipping to DOWN.
     if (Math.abs(slope) <= neutralZonePct) {
-        return { slopePct: slope, clippedSlopePct: slope, trend: null, slopeOffset: 0 };
+        return { slopePct: slope, trend: null, slopeOffset: 0 };
     }
     const trend = slope > 0 ? 'UP' : 'DOWN';
     return {
         slopePct: slope,
-        clippedSlopePct: slope,
         trend,
         slopeOffset: clamp(slope / maxSlopePct, -1, 1) * maxSlopeOffset,
     };

@@ -46,7 +46,7 @@ import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { sendControlCommand } from '../modules/launcher/supervisor_control.js';
 import { findMissingDistEntries, inspectDistBundle } from './update_dist_freshness.js';
-import { redactRemoteUrl, shouldSwitchRemoteToHttps } from './update_remote.js';
+import { redactRemoteUrl, shouldSwitchRemoteToHttps } from '../modules/git_remote_url.js';
 import {
     classifyInstallLayout,
     globalInstallArgs,
@@ -272,7 +272,13 @@ function resolveManagerBinary(manager: PackageManager): string {
 function resolveGitBinary(): string {
     if (process.platform !== 'win32') return 'git';
     const exts = ['.exe', '.cmd', '.bat', '.com'];
-    const dirs = (process.env.PATH || '').split(';');
+    // Only absolute PATH entries are considered: an empty component means
+    // "current directory" in Windows search semantics and a relative entry
+    // resolves against wherever the process happens to run — both would
+    // let a planted repo-root `git.exe`/`git.cmd` execute merely because
+    // the updater chdirs to the project root. Skipping them is the safe
+    // default (a real git install is on an absolute PATH entry).
+    const dirs = (process.env.PATH || '').split(';').filter((dir) => dir && path.isAbsolute(dir));
     // Extension-outer: a git.exe anywhere on PATH wins over an earlier
     // directory's .cmd shim, so the cmd.exe route is a last resort.
     for (const ext of exts) {
@@ -1041,7 +1047,26 @@ try {
     } else {
         const currentRemote = execSync('git remote get-url origin', { stdio: 'pipe', cwd: PATHS.PROJECT_ROOT }).toString().trim();
         const displayCurrentRemote = redactRemoteUrl(currentRemote);
-        if (shouldSwitchRemoteToHttps(currentRemote, repoUrl)) {
+        const queryLines = (cmd: string): string[] => {
+            try {
+                return execSync(cmd, { stdio: 'pipe', cwd: PATHS.PROJECT_ROOT }).toString()
+                    .split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+            } catch (_) { return []; }
+        };
+        const allUrls = queryLines('git remote get-url --all origin');
+        if (shouldSwitchRemoteToHttps(currentRemote, repoUrl) && allUrls.length > 1) {
+            // Verified against git: `remote set-url` REFUSES a multi-valued
+            // remote.url ("has multiple values... cannot set"). Collapsing
+            // the extras silently would drop operator-configured fallback
+            // URLs, so keep origin verbatim and say how to enable the switch.
+            log(`Note: origin has ${allUrls.length} fetch URLs; git cannot set-url a multi-valued remote, so the HTTPS switch is skipped and origin is kept verbatim. Remove the extra URLs (git remote set-url --delete origin <url> per extra) to enable the HTTPS default.`);
+        } else if (shouldSwitchRemoteToHttps(currentRemote, repoUrl)) {
+            // A distinct pushurl survives the fetch-URL switch untouched
+            // (pushes keep working over it). `get-url --push` falls back to
+            // the fetch URLs when no pushurl is set, so distinctness is
+            // judged against ALL fetch URLs, not just the first.
+            const pushUrls = queryLines('git remote get-url --push origin');
+            const hasDistinctPushUrl = pushUrls.some((u) => !allUrls.includes(u));
             // Switch to the configured URL verbatim (a canonicalized form could
             // drop a custom port or userinfo the configured URL carries). If
             // the write itself fails (config lock, read-only .git/config),
@@ -1054,9 +1079,11 @@ try {
             } else {
                 log(
                     `Switched origin from ${displayCurrentRemote} to ${displayRepoUrl} (HTTPS is the update default; ` +
-                    `this read-only update needs no SSH key). Pushing from this checkout may need ` +
-                    `credentials again — restore the previous remote with: ` +
-                    `git remote set-url origin ${displayCurrentRemote}`
+                    `this read-only update needs no SSH key). ` +
+                    (hasDistinctPushUrl
+                        ? `A separate pushurl is configured and was retained, so pushes keep using it. `
+                        : `Pushing from this checkout may need credentials again — restore the previous remote with: ` +
+                          `git remote set-url origin ${displayCurrentRemote}`)
                 );
             }
         } else {

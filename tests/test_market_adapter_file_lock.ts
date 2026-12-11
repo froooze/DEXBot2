@@ -46,19 +46,22 @@ async function testLiveAdapterLockIsNotStolen() {
     const childCode = `
 const fs = require('fs');
 const { acquireFileLockSync, releaseFileLockSync } = require(${JSON.stringify(path.join(root, 'market_adapter', 'utils', 'file_lock'))});
-const lock = acquireFileLockSync(process.argv[1], { staleMs: 60000 });
-fs.writeFileSync(process.argv[2], String(process.pid));
+const lock = acquireFileLockSync(process.argv[2], { staleMs: 60000 });
+fs.writeFileSync(process.argv[3], String(process.pid));
 setTimeout(() => {
   releaseFileLockSync(lock);
   process.exit(0);
 }, 2000);
 `;
 
-    // The trailing marker arg is required so the spawned child's /proc/<pid>/cmdline
-    // contains `market_adapter/market_adapter.ts`, which the production lock heuristic
-    // in market_adapter/utils/file_lock.ts (isLikelyMarketAdapterProcess) uses to
-    // decide whether the existing lock holder is a real market-adapter process.
-    const childArgs = ['-e', childCode, lockPath, readyPath, 'market_adapter/market_adapter.ts'];
+    // The child runs from a real script file named `market_adapter.ts` so
+    // it sits in Node's script-argument position — the production lock
+    // heuristic (isLikelyMarketAdapterProcess) matches script position
+    // via the shared node-argv matcher, never a trailing marker argument
+    // on an `-e` eval (which rightly does not count as the adapter).
+    const childScript = path.join(tmpDir, 'market_adapter.ts');
+    fs.writeFileSync(childScript, childCode);
+    const childArgs = [childScript, lockPath, readyPath];
     const child = spawn(process.execPath, childArgs, {
         cwd: root,
         stdio: ['ignore', 'pipe', 'pipe'],

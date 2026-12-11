@@ -15,7 +15,7 @@ import { PATHS } from '../paths.js';
 import { normalizeBotEntries, resolveRawBotEntries, loadSettingsFile, type BotEntry } from '../bot_settings.js';
 import { UPDATER, BUILD_DIR, LAUNCHER } from '../constants.js';
 import { Config } from '../config.js';
-import { getProcessDiscovery, formatUptime } from '../process_discovery.js';
+import { getProcessDiscovery, formatUptime, nodeScriptArgIndex } from '../process_discovery.js';
 import { runtime } from '../runtime.js';
 import { sleep } from '../order/utils/system.js';
 
@@ -372,20 +372,22 @@ function candidateRuntimeScriptPaths(scriptSegments: string[]): Set<string> {
 
 function pidMatchesScriptCandidates(pid: number, expectedPaths: Set<string> | null | undefined): boolean {
     if (!expectedPaths || expectedPaths.size === 0) return false;
-    const args = readProcArgs(pid);
-    if (!args.some((arg) => path.basename(String(arg)).includes('node'))) {
-        return false;
-    }
+    const discovery = getProcessDiscovery();
+    // Tri-state read: unreadable argv (alive pid) is UNKNOWN — for the
+    // kill/act decisions built on this check, unknown correctly reads as
+    // "not proven to be the script" (false), never as a match.
+    const args = typeof discovery.readArgsStrict === 'function'
+        ? discovery.readArgsStrict(pid)
+        : readProcArgs(pid);
+    if (!args || args.length === 0) return false;
+    // Only Node's script-argument position counts: an ordinary argument
+    // mentioning the script path must not qualify (shared matcher).
+    const idx = nodeScriptArgIndex(args as string[]);
+    if (idx < 0) return false;
 
     const cwd = readProcCwd(pid);
-    for (const arg of args.slice(1)) {
-        const scriptPath = normalizeProcScriptArg(arg, cwd);
-        if (scriptPath && expectedPaths.has(scriptPath)) {
-            return true;
-        }
-    }
-
-    return false;
+    const scriptPath = normalizeProcScriptArg(args[idx], cwd);
+    return !!scriptPath && expectedPaths.has(scriptPath);
 }
 
 function isNodeProcessWithExactScript(pid: number, scriptSegments: string[]): boolean {

@@ -1345,6 +1345,13 @@ export interface OrderManagerLike {
     configuredMaxPrice?: unknown;
     rangeScalingFactor?: unknown;
     recenteredOnLiveMarket?: unknown;
+    liveRecenterAmaCenterPrice?: unknown;
+    liveRecenterDirection?: unknown;
+    liveRecenterNearSideShare?: unknown;
+    liveRecenterFarSideShare?: unknown;
+    /** Genesis hash of the generation that recorded this context (stamped
+     * at publish time; loadGrid uses it to drop stale contexts). */
+    genesisHash?: unknown;
     [key: string]: unknown;
   } | null;
   /** Pricing-geometry generation stamp (see genesis_policy.buildPricingSignature). */

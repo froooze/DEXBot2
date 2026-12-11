@@ -53,9 +53,7 @@ import {
     shardKeyFromName,
     timestampMs,
     verifiedAt,
-    unionQueriedRanges,
     canonicalizeQueriedRanges,
-    compactCoverage,
     rangesCoveredBy,
     coverageSatisfied,
     allQueriedRanges,
@@ -183,13 +181,6 @@ const MAX_SUBFETCH_RANGES = 8;
 const FULL_FETCH_MERGED_RATIO = 0.9;
 // Independent sub-range queries run in parallel up to this many at once.
 const SUBFETCH_CONCURRENCY = 4;
-
-// Retained for the shared coverage bookkeeping surface (fills_cache keeps
-// its own bound). The candle cache canonicalizes coverage into segments
-// (see canonicalizeQueriedRanges), so span growth is bounded by the number
-// of distinct verification frontiers in a shard — a handful in normal
-// operation — and no cap is applied on flush.
-const MAX_COVERAGE_SPANS = 64;
 
 // ─── Month-shard naming ───────────────────────────────────────────────────────
 // Shard key, bounds, path and coverage helpers live in
@@ -734,21 +725,36 @@ async function fetchRangeWithRetry(
         attempts?: number;
         backoffBaseMs?: number;
         timeoutMs?: number;
+        /** External abort (e.g. a sibling sub-fetch failed): linked into
+         * every attempt's signal and stops the retry loop immediately. */
+        signal?: AbortSignal;
         onRetry?: (info: { attempt: number; attempts: number; backoffMs: number; error: unknown; gte: string; lte: string }) => void;
     }
 ): Promise<{ candles: Candle[] | FetchRangeResult; attempts: number }> {
     const attempts = Number.isFinite(Number(opts.attempts)) && Number(opts.attempts) >= 1 ? Math.floor(Number(opts.attempts)) : 1;
     const backoffBaseMs = Number.isFinite(Number(opts.backoffBaseMs)) && Number(opts.backoffBaseMs) >= 0 ? Number(opts.backoffBaseMs) : 0;
     const timeoutMs = Number.isFinite(Number(opts.timeoutMs)) && Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 0;
+    const externalSignal = opts.signal;
     let lastErr: unknown = null;
     for (let attempt = 1; attempt <= attempts; attempt++) {
-        let signal: AbortSignal | undefined;
+        if (externalSignal?.aborted) {
+            throw externalSignal.reason ?? new Error(`${opts.label} aborted`);
+        }
+        // Per-attempt signal: the external one verbatim, or linked to a
+        // timeout controller that also aborts when the external signal fires.
+        let signal: AbortSignal | undefined = externalSignal;
         let timer: ReturnType<typeof setTimeout> | null = null;
         let timedOut = false;
+        let onExternalAbort: (() => void) | null = null;
         const timeoutMessage = `${opts.label} timed out after ${Math.round(timeoutMs / 1000)}s`;
         if (timeoutMs > 0) {
             const controller = new AbortController();
             signal = controller.signal;
+            if (externalSignal) {
+                onExternalAbort = () => controller.abort(externalSignal.reason);
+                if (externalSignal.aborted) controller.abort(externalSignal.reason);
+                else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+            }
             timer = setTimeout(() => {
                 timedOut = true;
                 controller.abort(new Error(timeoutMessage));
@@ -761,6 +767,8 @@ async function fetchRangeWithRetry(
             lastErr = timedOut && (getErrorName(err) === 'AbortError' || getErrorMessage(err) === timeoutMessage)
                 ? new Error(timeoutMessage)
                 : err;
+            // External abort (sibling failure): propagate at once, no retry.
+            if (externalSignal?.aborted) throw lastErr;
             if (attempt < attempts) {
                 const backoffMs = backoffBaseMs * attempt;
                 try { opts.onRetry?.({ attempt, attempts, backoffMs, error: lastErr, gte: opts.gte, lte: opts.lte }); } catch (_) { /* logging must never fail the fetch */ }
@@ -768,12 +776,13 @@ async function fetchRangeWithRetry(
             }
         } finally {
             if (timer) clearTimeout(timer);
+            if (externalSignal && onExternalAbort) externalSignal.removeEventListener('abort', onExternalAbort);
         }
     }
     throw lastErr;
 }
 
-async function fetchRangeLogged(fetchRange: (gteIso: string, lteIso: string, window?: unknown, signal?: AbortSignal) => Promise<Candle[] | FetchRangeResult>, opts: { unit: string; index: number; total: number; gte: string; lte: string; note?: string; window?: unknown; retry?: { attempts?: number; backoffBaseMs?: number; timeoutMs?: number; onRetry?: (info: { attempt: number; attempts: number; backoffMs: number; error: unknown; gte: string; lte: string }) => void } }): Promise<{ candles: Candle[]; complete: boolean }> {
+async function fetchRangeLogged(fetchRange: (gteIso: string, lteIso: string, window?: unknown, signal?: AbortSignal) => Promise<Candle[] | FetchRangeResult>, opts: { unit: string; index: number; total: number; gte: string; lte: string; note?: string; window?: unknown; signal?: AbortSignal; retry?: { attempts?: number; backoffBaseMs?: number; timeoutMs?: number; onRetry?: (info: { attempt: number; attempts: number; backoffMs: number; error: unknown; gte: string; lte: string }) => void } }): Promise<{ candles: Candle[]; complete: boolean }> {
     const startMs = Date.now();
     const label = `${opts.unit} ${opts.index}/${opts.total}`;
     const { candles: raw, attempts } = await fetchRangeWithRetry(fetchRange, {
@@ -784,6 +793,7 @@ async function fetchRangeLogged(fetchRange: (gteIso: string, lteIso: string, win
         attempts: opts.retry?.attempts,
         backoffBaseMs: opts.retry?.backoffBaseMs,
         timeoutMs: opts.retry?.timeoutMs,
+        signal: opts.signal,
         onRetry: opts.retry?.onRetry,
     });
     // A fetcher may return { candles, complete: false } for a partial result
@@ -842,8 +852,15 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
         ? { gte: Math.min(...bounds.map((b) => b.gte)), lte: Math.max(...bounds.map((b) => b.lte)) }
         : null;
 
-    // Scoped load: only shards overlapping the run are opened.
-    const localCache = loadBucketCache(outPath, requestKey, isMatch, overall, opts.inverse);
+    // Scoped load: only shards overlapping the run are opened — extended
+    // one bucket before the first window so the predecessor bucket a
+    // leading empty stretch seeds from is present even when the window
+    // starts exactly at a month boundary (its shard would otherwise not
+    // be opened and the leading buckets would stay absent-but-settled).
+    const loadRange = overall && Number.isFinite(bucketMs) && bucketMs > 0
+        ? { gte: overall.gte - bucketMs, lte: overall.lte }
+        : overall;
+    const localCache = loadBucketCache(outPath, requestKey, isMatch, loadRange, opts.inverse);
     if (localCache.files > 0) {
         console.log(`  Local cache: ${localCache.files} file(s), ${localCache.byTs.size} buckets — fetching only what is missing`);
     }
@@ -936,10 +953,23 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
         if (inputsValid && missing.length === 0 && (reusable.length > 0 || localCache.files > 0)) {
             console.log(`${tag} (reused ${reusable.length} local buckets, nothing missing)`);
             // Reuse is read-only: shard files already hold these buckets, so
-            // nothing is rewritten.
+            // nothing is rewritten. Settled-but-absent buckets (proven empty
+            // by a past complete fetch, never materialized then) still join
+            // the RETURNED output as predecessor-seeded zero-volume candles
+            // so historical re-runs present the same shape as fetched ones;
+            // they persist on the next fetching run's materialize+flush.
+            // Bound synthesis at the last PRESENT bucket: the window's lte
+            // is an inclusive bucket start on the fetch path (fetchers
+            // over-fetch it), but the reuse plan's bucket grid may end at
+            // the last present bucket — synthesizing past it would invent
+            // a bucket the plan never counted as missing.
+            const lastReusableTs = reusable.reduce((mx, c) => Math.max(mx, Number(c[0]) || 0), gteMs);
+            const reusableMaterialized = reusable.length > 0
+                ? materializeMissingBuckets(reusable, { gteMs, lteMs: lastReusableTs, bucketMs, seedByTs: localCache.byTs })
+                : reusable;
             merged = merged.length === 0
-                ? reusable
-                : (mergeCandles(merged, reusable, { onCollision: higherVolumeWins }) as Candle[]);
+                ? reusableMaterialized
+                : (mergeCandles(merged, reusableMaterialized, { onCollision: higherVolumeWins }) as Candle[]);
             continue;
         }
 
@@ -958,6 +988,11 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
             const parts: Array<{ candles: Candle[]; complete: boolean; at: number } | undefined> = new Array(subRanges.length);
             let cursor = 0;
             let failed = false;
+            // One abort controller for the whole parallel batch: the first
+            // failure aborts every sibling's in-flight fetch and stops its
+            // retries, so no orphaned queries keep running after the throw.
+            // (`failed` additionally stops idle workers picking new ranges.)
+            const batchController = new AbortController();
             const runWorker = async () => {
                 while (cursor < subRanges.length && !failed) {
                     const i = cursor++;
@@ -971,12 +1006,11 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
                     try {
                         part = await fetchRangeLogged(
                             fetchRange,
-                            { unit: 'Window', index: windowEntry.index, total, gte: new Date(m.gte).toISOString(), lte: new Date(m.lte + bucketMs).toISOString(), window: windowEntry, retry },
+                            { unit: 'Window', index: windowEntry.index, total, gte: new Date(m.gte).toISOString(), lte: new Date(m.lte + bucketMs).toISOString(), window: windowEntry, signal: batchController.signal, retry },
                         );
                     } catch (err) {
-                        // Stop sibling workers from issuing further queries
-                        // once the run has failed; in-flight ones settle.
                         failed = true;
+                        batchController.abort(err);
                         throw err;
                     }
                     // Claimed coverage is the canonical missing range (a
@@ -1085,14 +1119,11 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
 
 export {
     TAIL_SETTLE_LAG_MS,
-    MAX_COVERAGE_SPANS,
     shardKeyForTimestamp,
     shardBoundsForKey,
     shardKeysForRange,
     shardPathFor,
-    unionQueriedRanges,
     canonicalizeQueriedRanges,
-    compactCoverage,
     rangesCoveredBy,
     coverageSatisfied,
     verifiedAt,
@@ -1117,5 +1148,6 @@ export const __test = {
     pruneImmutableGaps,
     persistCacheChunk,
     planWindowReuse,
+    fetchRangeWithRetry,
 };
 export type { QueriedRange } from '../utils/month_shards.js';

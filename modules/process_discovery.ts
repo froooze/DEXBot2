@@ -2,6 +2,7 @@
 
 import { getErrorCode } from './utils/errors.js';
 import { getStorage } from './storage/index.js';
+import { path } from './path_api.js';
 import { runtime } from './runtime.js';
 import { sleep } from './order/utils/system.js';
 
@@ -16,6 +17,15 @@ export interface ProcessStat {
 export interface ProcessDiscovery {
     isAlive(pid: number): boolean;
     readArgs(pid: number): string[];
+    /**
+     * Tri-state argv read for ownership decisions: the argv array when it
+     * could be read, `[]` when the process is confirmed dead, `null` when
+     * the process is alive but its argv could not be read (EACCES/hidepid).
+     * Ownership checks must treat `null` as UNKNOWN (preserve the lock),
+     * never as evidence of absence — `readArgs` collapses both to `[]`.
+     * Optional so test doubles without it keep working via `readArgs`.
+     */
+    readArgsStrict?(pid: number): string[] | null;
     readCmdline(pid: number): string;
     readCwd(pid: number): string;
     readRSSBytes(pid: number): number;
@@ -52,6 +62,17 @@ export class LinuxProcessDiscovery implements ProcessDiscovery {
             return storage.readFile(`/proc/${pid}/cmdline`).split('\0').filter(Boolean);
         } catch {
             return [];
+        }
+    }
+
+    readArgsStrict(pid: number): string[] | null {
+        if (!this.isAlive(pid)) return [];
+        try {
+            return storage.readFile(`/proc/${pid}/cmdline`).split('\0').filter(Boolean);
+        } catch {
+            // Alive (isAlive just proved it) but argv unreadable: UNKNOWN,
+            // distinct from the confirmed-dead `[]` above.
+            return null;
         }
     }
 
@@ -228,9 +249,99 @@ export function formatUptime(ms: number): string {
     return `${s}s`;
 }
 
+/**
+ * Node script-position matching over a process argv array: true when argv
+ * launches `node [options] <script>` (or `node inspect [options] <script>`)
+ * with the script's platform basename in `scriptBasenames`. Ordinary
+ * arguments that merely mention a script name never match, and eval/print,
+ * check/version and other non-running modes are rejected. This is the one
+ * matcher every ownership check (monolithic controller, adapter lock
+ * holder, …) shares, so they cannot drift into flattened-string matching.
+ */
+const NODE_EXECUTABLE_RE = /^node(?:js)?(?:[-_.]?\d+(?:\.\d+)*)?(?:\.exe)?$/;
+const NODE_OPTIONS_WITH_SEPARATE_VALUE = new Set([
+    '-r', '--require', '--import',
+    '--loader', '--experimental-loader', '-C', '--conditions',
+    '--inspect-port', '--icu-data-dir', '--openssl-config', '--redirect-warnings',
+    '--input-type', '--unhandled-rejections', '--watch-path', '--watch-kill-signal',
+    '--test-concurrency', '--test-isolation', '--test-name-pattern', '--test-skip-pattern',
+    '--test-shard', '--test-timeout', '--test-reporter', '--test-reporter-destination',
+    '--test-rerun-failures', '--test-coverage-exclude', '--test-coverage-include',
+    '--test-coverage-branches', '--test-coverage-functions', '--test-coverage-lines',
+    '--title', '--report-directory', '--report-dir', '--report-filename', '--report-signal',
+    '--diagnostic-dir', '--cpu-prof-dir', '--cpu-prof-name', '--heap-prof-dir', '--heap-prof-name',
+    '--host', '--port', '--env-file',
+]);
+const NODE_EVAL_PRINT_OPTIONS = new Set(['-e', '--eval', '-p', '--print']);
+const NODE_NON_RUNNING_OPTIONS = new Set([
+    '-c', '--check', '-v', '--version', '-h', '--help',
+    '--prof-process', '--run', '--completion-bash', '--v8-options',
+]);
+
+function _isScriptArg(arg: string, scriptBasenames: ReadonlySet<string>): boolean {
+    return scriptBasenames.has(path.basename(arg));
+}
+
+function _nodeInspectorScriptIndex(args: string[]): number {
+    if (args.length < 3) return -1;
+    let i = 2;
+    while (i < args.length) {
+        const arg = args[i];
+        if (arg === '--') { i++; break; }
+        if (!arg.startsWith('-') || arg === '-') break;
+        if (NODE_NON_RUNNING_OPTIONS.has(arg)) return -1;
+        if (NODE_EVAL_PRINT_OPTIONS.has(arg)) return -1;
+        // `node inspect -p <pid>` attaches to an existing process; it does not
+        // launch a local script. `-p` is inspector PID, not Node print.
+        if (arg === '-p' || arg.startsWith('-p=') || /^-p\d/.test(arg)) return -1;
+        if (arg === '--port') { i += 2; continue; }
+        if (arg.startsWith('--port=')) { i++; continue; }
+        if (arg.startsWith('-p')) return -1;
+        i += NODE_OPTIONS_WITH_SEPARATE_VALUE.has(arg) ? 2 : 1;
+    }
+    return i < args.length ? i : -1;
+}
+
+/**
+ * Index of the script argument in a Node argv array (`node [options]
+ * <script>`, `node inspect [options] <script>`), or -1 when argv does not
+ * launch a local script (eval/print, check/version, malformed, …). The
+ * single script-position definition every ownership check shares.
+ */
+export function nodeScriptArgIndex(args: string[]): number {
+    if (!Array.isArray(args) || args.length < 2 || !args.every((arg) => typeof arg === 'string')) return -1;
+    const executable = (args[0].split(/[\\/]/).pop() || '').toLowerCase();
+    if (!NODE_EXECUTABLE_RE.test(executable)) return -1;
+    if (args[1] === 'inspect') return _nodeInspectorScriptIndex(args);
+
+    let i = 1;
+    while (i < args.length) {
+        const arg = args[i];
+        if (arg === '--') { i++; break; }
+        if (!arg.startsWith('-') || arg === '-') break;
+        if (NODE_NON_RUNNING_OPTIONS.has(arg)) return -1;
+        if (arg.startsWith('--run=')) return -1;
+        if (NODE_EVAL_PRINT_OPTIONS.has(arg)) return -1;
+        if (arg.startsWith('--eval=') || arg.startsWith('--print=')) return -1;
+        if (arg.startsWith('-e') && arg.length > 2) return -1;
+        if (arg.startsWith('-p') && arg.length > 2) return -1;
+        i += NODE_OPTIONS_WITH_SEPARATE_VALUE.has(arg) ? 2 : 1;
+    }
+
+    return i < args.length ? i : -1;
+}
+
+export function matchNodeScriptArgs(args: string[], scriptBasenames: ReadonlySet<string>): boolean {
+    const idx = nodeScriptArgIndex(args);
+    return idx >= 0 && _isScriptArg(args[idx], scriptBasenames);
+}
+
 export class NullProcessDiscovery implements ProcessDiscovery {
     isAlive(_pid: number): boolean { return false; }
     readArgs(_pid: number): string[] { return []; }
+    // No readArgsStrict here on purpose: subclasses/test doubles that
+    // override readArgs must keep working through the readArgs fallback
+    // in callers, not inherit a blanket UNKNOWN that poisons them.
     readCmdline(_pid: number): string { return ''; }
     readCwd(_pid: number): string { return ''; }
     readRSSBytes(_pid: number): number { return -1; }
@@ -246,6 +357,25 @@ export class NullProcessDiscovery implements ProcessDiscovery {
 }
 
 class FallbackProcessDiscovery extends NullProcessDiscovery {
+    // No argv source off Linux (inherited readArgs always returns []):
+    // report UNKNOWN (null) for ALIVE pids deliberately, so ownership
+    // checks preserve a possibly-live holder's lock instead of stealing
+    // it on missing evidence; a genuinely dead holder's lock still
+    // expires through the mtime-stale path, which runs before any
+    // alive-check. The isAlive gate matters: callers that distinguish
+    // dead (`[]`) from unknown (`null`) without gating isAlive first
+    // (monolithic_runtime's PID-file cleanup) must see dead as dead.
+    readArgsStrict(pid: number): string[] | null {
+        try {
+            if (!this.isAlive(pid)) return [];
+        } catch (_) {
+            // Unexpected liveness errors (absurd pid values can make
+            // kill(pid, 0) throw non-ESRCH codes): UNKNOWN, never a throw
+            // through ownership callers that expect the tri-state.
+            return null;
+        }
+        return null;
+    }
     isAlive(pid: number): boolean {
         if (!Number.isInteger(pid) || pid <= 0) return false;
         try {

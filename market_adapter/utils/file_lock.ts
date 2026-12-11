@@ -3,7 +3,9 @@
 import { getErrorCode } from '../../modules/utils/errors.js';
 import { getStorage } from '../../modules/storage/index.js';
 import type { UnknownRecord } from '../../modules/types.js';
-import { getProcessDiscovery } from '../../modules/process_discovery.js';
+import { getProcessDiscovery, matchNodeScriptArgs } from '../../modules/process_discovery.js';
+import { path } from '../../modules/path_api.js';
+import { isBrowser } from '../../modules/env.js';
 import { runtime } from '../../modules/runtime.js';
 import { MARKET_ADAPTER } from '../../modules/constants.js';
 const storage = getStorage();
@@ -43,29 +45,60 @@ function _lockOwnerId(): number | string {
     return `lock-${runtime.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-function loadLockInfo(lockPath: string): UnknownRecord {
+/**
+ * Read a lock payload. Returns the parsed record, or `null` when the file
+ * could not be read/parsed at all (missing mid-race, EACCES, malformed
+ * JSON) — callers must treat `null` as UNKNOWN ownership, never as an
+ * empty lock they may freely steal or unlink. A readable non-object
+ * payload reads as `{}` (present but carrying no pid/token).
+ */
+function loadLockInfo(lockPath: string): UnknownRecord | null {
     try {
         const parsed = readJSON(lockPath);
         return parsed && typeof parsed === 'object' ? parsed as UnknownRecord : {};
     } catch (_) {
-        return {};
+        return null;
     }
 }
 
+/**
+ * Entrypoint basenames a market-adapter lock holder can legitimately run
+ * as: the standalone adapter, or the dexbot runtime entrypoints that embed
+ * it (runOnceForAma). Matched in Node's script-argument position via the
+ * shared `matchNodeScriptArgs`, so an ordinary argument that merely
+ * mentions `unlock.js`/`market_adapter.js` never qualifies.
+ */
+const ADAPTER_HOLDER_SCRIPT_BASENAMES = new Set([
+    'market_adapter.js', 'market_adapter.ts',
+    'dexbot.js', 'dexbot.ts',
+    'bot.js', 'bot.ts',
+    'pm2.js', 'pm2.ts',
+    'credential-daemon.js', 'credential-daemon.ts',
+    'unlock.js', 'unlock.ts',
+]);
+
 function isLikelyMarketAdapterProcess(pid: number): boolean {
-    if (!getProcessDiscovery().isAlive(pid)) return false;
-    const cmdline = getProcessDiscovery().readCmdline(pid);
-    if (!cmdline) return false;
-    // Market adapter holders run either standalone (market_adapter.ts) or
-    // embedded in the dexbot runtime (runOnceForAma inside dexbot/bot/pm2
-    // entrypoints). Matching both prevents a live holder's lock from being
-    // stolen just because its cmdline does not name market_adapter directly.
-    // Entrypoint names are anchored to an argv/path boundary so unrelated
-    // scripts whose name merely CONTAINS one of them ("robot.js") do not
-    // match; the failure mode without the anchor would be refusing to steal
-    // genuinely stale locks.
-    return cmdline.includes('node')
-        && (/market_adapter[\\\/]market_adapter\.(?:js|ts)\b|(?:^|[\s\/\\])(?:dexbot|bot|pm2|credential-daemon|unlock)\.(?:js|ts)\b/.test(cmdline));
+    const discovery = getProcessDiscovery();
+    if (!discovery.isAlive(pid)) return false;
+    if (typeof discovery.readArgsStrict === 'function') {
+        const args = discovery.readArgsStrict(pid);
+        // Alive but argv unreadable (EACCES/hidepid, or a platform with no
+        // argv source — see FallbackProcessDiscovery.readArgsStrict):
+        // UNKNOWN — the holder may be a live adapter, so report likely and
+        // let lock callers preserve the lock instead of stealing it on a
+        // read failure. A genuinely dead holder still expires via the
+        // mtime-stale check, which runs before this alive check.
+        if (args === null) return true;
+        if (args.length === 0) return false;
+        return matchNodeScriptArgs(args, ADAPTER_HOLDER_SCRIPT_BASENAMES);
+    }
+    // Discovery implementations without the tri-state read (test doubles):
+    // fall back to the plain argv read + the same script-position matcher.
+    // An empty argv here keeps the historical `false` (double's choice);
+    // production discoveries all provide the strict read.
+    const args = discovery.readArgs(pid);
+    if (!args || args.length === 0) return false;
+    return matchNodeScriptArgs(args, ADAPTER_HOLDER_SCRIPT_BASENAMES);
 }
 
 function sleepSync(ms: number): void {
@@ -78,21 +111,39 @@ function sleepAsync(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function _isLockStaleOrDead(lockPath: string, staleMs: number, now: number, aliveCheck: ((pid: number) => boolean) | null): boolean {
-    // Verification failure is not evidence that a foreign lock is stale.
-    // Propagate it; callers reject acquisition and preserve the lock.
-    const stat = storage.stat(lockPath);
-    if ((now - stat.mtimeMs) > staleMs) return true;
+/**
+ * Classify a contended lock file: `stale` (mtime expired or holder proven
+ * dead — the caller may unlink and retry), `gone` (verifiably vanished —
+ * the caller retries WITHOUT unlinking, so a new holder that re-acquired
+ * in the race window is never deleted), or `live` (holder plausibly
+ * alive / ownership unverifiable — contention handling applies).
+ * Verification failure is not evidence of staleness: non-ENOENT `stat`
+ * errors propagate so callers reject acquisition and preserve the lock.
+ * The one benign failure is ENOENT — the holder released between the
+ * contender's EEXIST and this stat.
+ */
+function _classifyLockHolder(lockPath: string, staleMs: number, now: number, aliveCheck: ((pid: number) => boolean) | null): 'stale' | 'gone' | 'live' {
+    let stat: ReturnType<typeof storage.stat>;
+    try {
+        stat = storage.stat(lockPath);
+    } catch (err) {
+        if (getErrorCode(err) === 'ENOENT') return 'gone';
+        throw err;
+    }
+    if ((now - stat.mtimeMs) > staleMs) return 'stale';
     if (aliveCheck) {
         const info = loadLockInfo(lockPath);
+        // Unreadable payload: ownership cannot be verified — treat the
+        // holder as alive (same rule as a non-numeric owner id below).
+        if (info === null) return 'live';
         const pid = Number(info.pid);
         // Non-numeric owner ids (UUID fallback when runtime.pid is unusable)
         // cannot be liveness-checked — treat the holder as alive rather than
         // stealing a lock we cannot verify.
-        if (!Number.isInteger(pid) || pid <= 0) return false;
-        if (!aliveCheck(pid)) return true;
+        if (!Number.isInteger(pid) || pid <= 0) return 'live';
+        if (!aliveCheck(pid)) return 'stale';
     }
-    return false;
+    return 'live';
 }
 
 interface ResolvedLockPayload {
@@ -157,6 +208,7 @@ function _acquireLockCore(lockPath: string, opts: AcquireLockOptions = {}): Acqu
 
     const deadline = Number.isFinite(timeoutMs) ? Date.now() + timeoutMs : Infinity;
     let attempts = 0;
+    let goneRetries = 0;
 
     while (attempts < maxAttempts && Date.now() < deadline) {
         let fd: number | null = null;
@@ -188,8 +240,19 @@ function _acquireLockCore(lockPath: string, opts: AcquireLockOptions = {}): Acqu
             }
             if (getErrorCode(err) !== 'EEXIST') throw err;
 
+            const lockVerdict = _classifyLockHolder(lockPath, staleMs, Date.now(), aliveCheck);
+            if (lockVerdict === 'gone' && goneRetries < maxAttempts) {
+                // Vanished mid-race: retry the create without unlinking
+                // (a new holder may already have re-acquired the path) and
+                // without burning the finite attempt budget — the vanish
+                // is not contention. Capped at maxAttempts so a pathological
+                // vanish/reappear cycle still terminates via contention.
+                goneRetries++;
+                if (retryMs > 0) sleepSync(retryMs);
+                continue;
+            }
             attempts++;
-            if (_isLockStaleOrDead(lockPath, staleMs, Date.now(), aliveCheck)) {
+            if (lockVerdict === 'stale') {
                 safeUnlink(lockPath);
                 if (retryMs > 0) sleepSync(retryMs);
                 continue;
@@ -214,7 +277,16 @@ function _acquireLockCore(lockPath: string, opts: AcquireLockOptions = {}): Acqu
  */
 function _releaseOwnedLock(lockPath: string, ownerId: number | string | null | undefined, unlinkFn: (p: string) => void): boolean {
     const info = loadLockInfo(lockPath);
-    if (info && info.ownerId != null && ownerId != null && info.ownerId !== ownerId) return false;
+    // Unreadable payload with a token to verify against: ownership is
+    // UNKNOWN, so preserve the file (a later stale check expires it)
+    // rather than unlinking what may be a foreign lock. Token-less
+    // (legacy) releases keep the historical unlink behavior.
+    if (info === null) {
+        if (ownerId != null) return false;
+        unlinkFn(lockPath);
+        return true;
+    }
+    if (info.ownerId != null && ownerId != null && info.ownerId !== ownerId) return false;
     unlinkFn(lockPath);
     return true;
 }
@@ -227,31 +299,71 @@ async function _acquireLockCoreAsync(lockPath: string, opts: AcquireLockOptions 
     const { ownerId, buildPayload, resolveRunningMsg, timeoutMsg } = _resolveLockPayload(lockPath, opts, timeoutMs);
 
     const deadline = Date.now() + timeoutMs;
+    const release = (): void => {
+        _releaseOwnedLock(lockPath, ownerId, (p: string) => storage.unlink(p));
+    };
+
+    // Create-and-write with POSITIVE creation proof, mirroring the sync
+    // core: open('wx') first, payload built/written second. A failure
+    // after a successful open may have left our partial file behind and
+    // only then is it unlinked directly; a failure before/at open
+    // (buildPayload throw happens after open here, ensureDir/open errors
+    // before it) created nothing of ours, so no cleanup unlink runs and a
+    // foreign lock can never be deleted by inference from absence/stat.
+    const tryCreate = (): boolean => {
+        // Browser storage has no fd API (open/write/close throw there);
+        // its writeJSON wx is atomic (stringify-then-set): success proves
+        // creation, failure created nothing — no cleanup unlink either way.
+        if (isBrowser()) {
+            storage.writeJSON(lockPath, buildPayload(), { flag: 'wx' });
+            return true;
+        }
+        let fd: number | null = null;
+        let created = false;
+        try {
+            try { storage.ensureDir(path.dirname(lockPath)); } catch (_) {}
+            fd = storage.open(lockPath, 'wx');
+            created = true;
+            const payload = buildPayload();
+            storage.write(fd, `${JSON.stringify(payload, null, 2)}\n`);
+            const fdToClose = fd;
+            fd = null;
+            storage.close(fdToClose);
+            return true;
+        } catch (err) {
+            if (fd !== null) {
+                try { storage.close(fd); } catch (_) {}
+            }
+            if (created) {
+                try { safeUnlink(lockPath); } catch (_) {}
+            }
+            throw err;
+        }
+    };
 
     while (Date.now() < deadline) {
         try {
-            storage.writeJSON(lockPath, buildPayload(), { flag: 'wx' });
-            return () => {
-                _releaseOwnedLock(lockPath, ownerId, (p: string) => storage.unlink(p));
-            };
+            if (tryCreate()) return release;
         } catch (err) {
-            if (getErrorCode(err) !== 'EEXIST') {
-                // A non-EEXIST failure may have left a partially written lock
-                // file behind — clean it up if it still carries our token.
-                try {
-                    _releaseOwnedLock(lockPath, ownerId, (p: string) => safeUnlink(p));
-                } catch (_) {}
-                throw err;
+            if (getErrorCode(err) !== 'EEXIST') throw err;
+            const lockVerdict = _classifyLockHolder(lockPath, staleMs, Date.now(), aliveCheck);
+            if (lockVerdict === 'gone') {
+                // Vanished mid-race: retry the create without unlinking
+                // (a new holder may already have re-acquired the path).
+                await sleepAsync(retryMs);
+                continue;
             }
-            if (_isLockStaleOrDead(lockPath, staleMs, Date.now(), aliveCheck)) {
+            if (lockVerdict === 'stale') {
                 try {
                     try { storage.unlink(lockPath); } catch (_) {}
-                    storage.writeJSON(lockPath, buildPayload(), { flag: 'wx' });
-                    return () => {
-                        _releaseOwnedLock(lockPath, ownerId, (p: string) => storage.unlink(p));
-                    };
-                } catch {
-                    // Another writer beat us — fall through and retry
+                    if (tryCreate()) return release;
+                } catch (err) {
+                    // EEXIST = another writer beat us to the re-create:
+                    // fall through and retry. Anything else (payload throw,
+                    // ENOSPC after our create — already cleaned up inside
+                    // tryCreate) propagates instead of being masked by a
+                    // deadline timeout one loop turn later.
+                    if (getErrorCode(err) !== 'EEXIST') throw err;
                 }
                 await sleepAsync(retryMs);
                 continue;
@@ -282,9 +394,15 @@ function acquireFileLockSync(lockPath: string, opts: AcquireLockOptions = {}): A
         ? opts.buildPayload
         : () => ({ pid: runtime.pid, createdAt: new Date().toISOString() });
     const aliveCheck = typeof opts.aliveCheck === 'function' ? opts.aliveCheck : isLikelyMarketAdapterProcess;
+    // Function form keeps the lazy holder-pid read; string form passes
+    // through verbatim (the core resolver honors both). timeoutMs/retryMs/
+    // maxAttempts/contention are deliberately NOT honored here: this is the
+    // fail-fast lifecycle specialization (maxAttempts 2, throw contention).
     const resolveRunningMsg = typeof opts.alreadyRunningMsg === 'function'
         ? opts.alreadyRunningMsg
-        : () => `market adapter already running (lock: ${lockPath}, pid: ${loadLockInfo(lockPath).pid ?? 'unknown'})`;
+        : (typeof opts.alreadyRunningMsg === 'string'
+            ? opts.alreadyRunningMsg
+            : () => `market adapter already running (lock: ${lockPath}, pid: ${loadLockInfo(lockPath)?.pid ?? 'unknown'})`);
     return _acquireLockCore(lockPath, {
         staleMs,
         maxAttempts: 2,
@@ -329,7 +447,15 @@ function acquirePathLockSync(filePath: string, opts: AcquireLockOptions = {}): A
         timeoutMs,
         retryMs,
         contention: 'wait',
-        timeoutMsg: `Could not acquire lock on ${filePath} within ${timeoutMs}ms`,
+        // Forward the caller's ownership-aware options like the sibling
+        // acquirers do (previously dropped silently here). Note the wait
+        // contract: conflictError is only invoked on the sync core's
+        // throw-contention path, so in this wait mode a live holder exits
+        // via timeoutMsg at the deadline instead.
+        aliveCheck: opts.aliveCheck,
+        buildPayload: opts.buildPayload,
+        conflictError: opts.conflictError,
+        timeoutMsg: opts.timeoutMsg || `Could not acquire lock on ${filePath} within ${timeoutMs}ms`,
     });
     return { fd: lock.fd, lockPath: lock.lockPath, heartbeat: lock.heartbeat, ownerId: lock.ownerId };
 }
@@ -341,10 +467,13 @@ async function acquireFileLock(filePath: string, opts: AcquireLockOptions = {}):
     return _acquireLockCoreAsync(lockPath, {
         staleMs,
         timeoutMs,
+        retryMs: typeof opts.retryMs === 'number' && Number.isFinite(opts.retryMs) && opts.retryMs > 0 ? opts.retryMs : 50,
         aliveCheck: opts.aliveCheck,
+        buildPayload: opts.buildPayload,
+        alreadyRunningMsg: opts.alreadyRunningMsg,
         conflictError: opts.conflictError,
         contention: 'wait',
-        timeoutMsg: `Could not acquire lock on ${filePath} within ${timeoutMs}ms`,
+        timeoutMsg: opts.timeoutMsg || `Could not acquire lock on ${filePath} within ${timeoutMs}ms`,
     });
 }
 

@@ -575,12 +575,15 @@ import { parseSlotIndex } from './utils/slot.js';
 import { loadAmaCenterPrice, loadAmaCenterSnapshot, withBlockchainRetry, restoreLastFillPivot, resetLastFillPivot, rearmLastFillPivotFromMarketFill, reanchorBoundaryFromLastFill, evaluateSpreadCorrectionReadiness, maybeRefreshLiveMarketPrice, resolveLastFillGuardReference, isLastFillPlacementBlocked } from './utils/system.js';
 import * as MathUtils from './utils/math.js';
 import { derivePriceWithPoolRef, resolveStartPriceMode } from './utils/withPoolRef.js';
-import { getWhitelistFlags } from '../market_adapter_whitelist.js';
+import { getWhitelistFlags, isMarketAdapterWhitelistReadable } from '../market_adapter_whitelist.js';
 import {
     buildPricingSignature,
     hasGenesisLadder,
     normalizePricingSignature,
+    numericBoundAllowsMarket,
+    pricingHintApplies,
     recordMissingGenesisFault,
+    requiredSlotLevels,
     resolvePersistedGenesis
 } from './genesis_policy.js';
 import * as fundRegistry from '../fund_registry.js';
@@ -1121,6 +1124,25 @@ export async function loadGrid(manager: OrderManagerLike, grid: ManagedOrder[], 
                     if ('pricingSignature' in options) {
                         manager._pricingSignature = normalizePricingSignature(options.pricingSignature);
                     }
+                    // The pricing CONTEXT describes the generation that
+                    // produced it, same as the stamp: adopting a persisted
+                    // generation whose hash differs from the context's
+                    // generation must drop the stale context, or the next
+                    // persist would write generation A's basis fields onto
+                    // generation B's snapshot (writer precedence in
+                    // persistGridSnapshot prefers the context). A context
+                    // stamped with the adopted hash (same-process recovery
+                    // reload of the generation it just produced) stays — it
+                    // is still the valid raw-input recovery hint. Hash-less
+                    // contexts (test doubles, pre-stamp paths) are kept:
+                    // clearing them could strand the recovery hint for the
+                    // generation they do describe.
+                    const ctxHash = (manager._lastGridPricingContext as { genesisHash?: unknown } | null | undefined)?.genesisHash;
+                    if (typeof ctxHash === 'string' && ctxHash
+                        && typeof genesis.priceLevelsHash === 'string' && genesis.priceLevelsHash
+                        && ctxHash !== genesis.priceLevelsHash) {
+                        manager._lastGridPricingContext = null;
+                    }
                 }
                 // Legacy snapshot with no persisted ladder: the resolver built one
                 // from the live geometric rail and cross-checked it against the
@@ -1623,24 +1645,130 @@ export function resolveLiveRecenterBounds(params: {
 }
 
 /**
+ * Snapshot tilt application shared by initializeGrid's first pass and the
+ * startup gate's expected-bounds resolver — one implementation of the two
+ * branches (snapshot dynamicWeights, else root-level asymmetricBounds) so
+ * the predicted bounds cannot drift from generated ones. Returns the
+ * tilted bounds plus the recorded factor/trend/min-scale-slots, or null
+ * when no tilt branch applies. The root branch mirrors generation
+ * exactly (applied unconditionally when its pre-checks pass); callers
+ * that need finite-guarded application (the resolver) check finiteness.
+ */
+interface SnapshotTiltInput {
+    trend?: unknown;
+    slopeOffset?: unknown;
+    rawSlopeOffset?: unknown;
+    maxSlopeOffset?: unknown;
+    maxAsymmetryFactor?: unknown;
+    minScaleSlots?: unknown;
+    appliedAsymmetryFactor?: unknown;
+}
+
+function resolveSnapshotTiltedBounds(params: {
+    centerPrice: number;
+    minPrice: number;
+    maxPrice: number;
+    dynamicWeights?: SnapshotTiltInput | null;
+    rootAsymmetricBounds?: SnapshotTiltInput | null;
+    configMaxAsymmetryFactor?: unknown;
+    configMinScaleSlots?: unknown;
+}): {
+    minPrice: number;
+    maxPrice: number;
+    appliedAsymmetryFactor: number;
+    rawAsymmetryFactor: number | null;
+    trend: 'UP' | 'DOWN' | null;
+    minScaleSlots: number;
+    maxAsymmetryFactor: number | null;
+    source: 'dynamicWeights' | 'rootAsymmetricBounds';
+} | null {
+    const dw = params.dynamicWeights ?? null;
+    if (dw) {
+        const maxAsymmetryFactor = resolveMaxAsymmetryFactor(
+            params.configMaxAsymmetryFactor as never,
+            dw?.maxAsymmetryFactor as never,
+            MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR
+        );
+        const adjustment = applyAsymmetricBounds({
+            centerPrice: params.centerPrice,
+            minPrice: params.minPrice,
+            maxPrice: params.maxPrice,
+            trend: dw?.trend as never,
+            // Prefer the unrounded offset so the rebuild recomputation
+            // matches computeAppliedAsymmetryMetrics in the adapter
+            // (strict Number.isFinite test, exactly as the service and the
+            // pre-fix generation code: null/''/non-number raws fall back
+            // to the rounded offset instead of coercing to 0).
+            slopeOffset: Number.isFinite(dw?.rawSlopeOffset)
+                ? Number(dw.rawSlopeOffset)
+                : Number(dw?.slopeOffset),
+            maxSlopeOffset: dw?.maxSlopeOffset as never,
+            maxAsymmetryFactor,
+        });
+        if (!Number.isFinite(adjustment.appliedAsymmetryFactor)) return null;
+        return {
+            minPrice: Number(adjustment.resolvedMinPrice),
+            maxPrice: Number(adjustment.resolvedMaxPrice),
+            appliedAsymmetryFactor: Number(adjustment.appliedAsymmetryFactor),
+            rawAsymmetryFactor: adjustment.rawAsymmetryFactor ?? null,
+            trend: (dw?.trend === 'UP' || dw?.trend === 'DOWN') ? dw.trend : null,
+            minScaleSlots: resolveMinScaleSlots(params.configMinScaleSlots, dw?.minScaleSlots),
+            maxAsymmetryFactor: maxAsymmetryFactor ?? null,
+            source: 'dynamicWeights',
+        };
+    }
+    const rootBounds = params.rootAsymmetricBounds ?? null;
+    if (rootBounds && Number.isFinite(Number(rootBounds.appliedAsymmetryFactor))
+        && (rootBounds.trend === 'UP' || rootBounds.trend === 'DOWN')) {
+        // Persisted appliedAsymmetryFactor is already the clamped live
+        // value, so feed it back through the canonical function with
+        // neutral caps — same path the UI display uses. This keeps the
+        // geometric safe-clamp active against the rebuild geometry
+        // (the persisted factor was clamped at adapter time, possibly
+        // against a different center).
+        const adjustment = applyAsymmetricBounds({
+            centerPrice: params.centerPrice,
+            minPrice: params.minPrice,
+            maxPrice: params.maxPrice,
+            trend: rootBounds.trend as never,
+            slopeOffset: Number(rootBounds.appliedAsymmetryFactor),
+            maxSlopeOffset: 1,
+            maxAsymmetryFactor: 1,
+        });
+        return {
+            minPrice: Number(adjustment.resolvedMinPrice),
+            maxPrice: Number(adjustment.resolvedMaxPrice),
+            appliedAsymmetryFactor: Number(adjustment.appliedAsymmetryFactor),
+            rawAsymmetryFactor: adjustment.rawAsymmetryFactor ?? null,
+            trend: rootBounds.trend,
+            minScaleSlots: resolveMinScaleSlots(params.configMinScaleSlots, rootBounds.minScaleSlots),
+            maxAsymmetryFactor: 1,
+            source: 'rootAsymmetricBounds',
+        };
+    }
+    return null;
+}
+
+/**
  * Expected generation bounds for a live market price under the CURRENT AMA
  * snapshot — the one resolver the startup stale-geometry gate consults to
  * ask "would a regeneration now produce materially different bounds than
  * the persisted genesis?" (dexbot_startup_runtime). It shares its pieces
  * with `initializeGrid` instead of doubling them: plain bounds come from
- * `resolveConfiguredPriceBound` around the AMA center, and the outside-
- * bounds recenter comes from `resolveLiveRecenterBounds` (the 1:2 split).
+ * `resolveConfiguredPriceBound` around the AMA center, the tilt from
+ * `resolveSnapshotTiltedBounds` (the same helper generation applies),
+ * the outside-bounds recenter from `resolveLiveRecenterBounds` (the 1:2
+ * split), and the numeric-bound predicate from
+ * `genesis_policy.numericBoundAllowsMarket`.
  *
  * Scope mirrors the containment behavior it predicts for a LIVE-DERIVED
  * start (pool/book/auto) AMA-based first pass: range scaling is removed
  * only on the market-based retry pass, so a whitelisted bot's expected
  * bounds are the TILTED AMA-relative bounds when the caller supplies the
- * snapshot tilt inputs (`rangeScalingWhitelisted` + `dynamicWeights` /
- * `rootAsymmetricBounds`, mirroring initializeGrid's two tilt branches).
- * The outside-bounds test uses those resolved bounds, as generation does;
- * the offset-adjusted start itself is not mirrored (a ≤~1% edge
- * approximation). `initializeGrid` remains authoritative when it actually
- * generates (narrowing guard, slot-fit widening).
+ * snapshot tilt inputs. The offset-adjusted start is mirrored when the
+ * caller supplies `gridPriceOffsetPct` (the snapshot value generation
+ * applies), and the narrowing-side guard is mirrored when the caller
+ * supplies `narrowingGuard` (trend + min-scale-slots generation records).
  *
  * Decision tree (mirrors the containment predicates):
  *   market inside resolved AMA bounds     -> expected = resolved bounds
@@ -1651,6 +1779,20 @@ export function resolveLiveRecenterBounds(params: {
  *   market outside, mixed bounds          -> expected = bounds re-based
  *     around the market (relative side 1:1, numeric side untouched)
  * A bot with no relative bound never recenters: expected = resolved bounds.
+ *
+ * `expectedBoundsCandidates` additionally lists every OTHER geometry a
+ * generation under these same inputs could legitimately have produced:
+ * the narrowing-guard hold of the resolved bounds, the retry-pass split
+ * (at the caller's required levels and unwidened) or market rebase when
+ * the market sits INSIDE the bounds but the first pass would have been
+ * short-sided/imbalanced against open orders, and the unwidened split
+ * when outside. The stale-geometry gate accepts a persisted ladder
+ * matching ANY candidate, because generation picks among these paths by
+ * live slot counts the resolver can only estimate — predicting exactly
+ * one would verdict `stale` on every restart for retry/guard generations
+ * and regenerate the identical geometry forever. Candidates are
+ * conditional on the same outside/numeric predicates, so a market that
+ * moved outside the bounds still fires the gate against a plain ladder.
  */
 export function resolveLiveMarketExpectedBounds(params: {
     amaCenterPrice?: unknown;
@@ -1669,9 +1811,16 @@ export function resolveLiveMarketExpectedBounds(params: {
         rawSlopeOffset?: unknown;
         maxSlopeOffset?: unknown;
         maxAsymmetryFactor?: unknown;
+        minScaleSlots?: unknown;
     } | null;
-    rootAsymmetricBounds?: { trend?: unknown; appliedAsymmetryFactor?: unknown } | null;
+    rootAsymmetricBounds?: { trend?: unknown; appliedAsymmetryFactor?: unknown; minScaleSlots?: unknown } | null;
     maxAsymmetryFactor?: unknown;
+    /** Snapshot offset generation applies to the start (whitelisted only). */
+    gridPriceOffsetPct?: unknown;
+    /** Narrowing guard generation records (tilt trend + resolved slots). */
+    narrowingGuard?: { trend?: unknown; minScaleSlots?: unknown } | null;
+    /** Config-side min-scale-slots input for guard resolution. */
+    configMinScaleSlots?: unknown;
 }): {
     amaCenterPrice: number;
     marketPrice: number;
@@ -1682,6 +1831,7 @@ export function resolveLiveMarketExpectedBounds(params: {
     appliedSplit: boolean;
     expectedMinPrice: number;
     expectedMaxPrice: number;
+    expectedBoundsCandidates: Array<{ minPrice: number; maxPrice: number }>;
 } | null {
     const ama = Number(params?.amaCenterPrice);
     const market = Number(params?.marketPrice);
@@ -1706,60 +1856,117 @@ export function resolveLiveMarketExpectedBounds(params: {
     const maxMult = MathUtils.parseRelativeMultiplier(effMax);
     const hasRelativeBound = minMult !== null || maxMult !== null;
 
-    // Resolved AMA-pass bounds: tilt applies on the first pass in every
-    // start mode (removed only on the retry pass, whose split/rebase this
-    // resolver predicts separately below), so mirror initializeGrid's tilt
-    // branches when the caller supplies the snapshot tilt inputs.
+    // Resolved AMA-pass bounds via the shared tilt helper (same branches
+    // generation applies; the resolver additionally finite-guards the
+    // tilted result before trusting it).
     let resolvedMinPrice = plainMinPrice;
     let resolvedMaxPrice = plainMaxPrice;
+    let tiltTrend: 'UP' | 'DOWN' | null = null;
+    let tiltMinScaleSlots: number | null = null;
     if (params?.rangeScalingWhitelisted === true) {
         const dw = params.dynamicWeights ?? null;
         const rootBounds = !dw ? (params.rootAsymmetricBounds ?? null) : null;
-        if (dw) {
-            const adjustment = applyAsymmetricBounds({
-                centerPrice: ama,
-                minPrice: plainMinPrice,
-                maxPrice: plainMaxPrice,
-                trend: dw.trend as never,
-                slopeOffset: Number.isFinite(Number(dw.rawSlopeOffset)) ? Number(dw.rawSlopeOffset) : Number(dw.slopeOffset),
-                maxSlopeOffset: dw.maxSlopeOffset as never,
-                maxAsymmetryFactor: resolveMaxAsymmetryFactor(
-                    params.maxAsymmetryFactor as never,
-                    dw.maxAsymmetryFactor as never,
-                    MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR
-                ),
-            });
-            if (Number.isFinite(adjustment.appliedAsymmetryFactor)
-                && Number.isFinite(Number(adjustment.resolvedMinPrice))
-                && Number.isFinite(Number(adjustment.resolvedMaxPrice))) {
-                resolvedMinPrice = Number(adjustment.resolvedMinPrice);
-                resolvedMaxPrice = Number(adjustment.resolvedMaxPrice);
-            }
-        } else if (rootBounds && Number.isFinite(Number(rootBounds.appliedAsymmetryFactor))
-            && (rootBounds.trend === 'UP' || rootBounds.trend === 'DOWN')) {
-            const adjustment = applyAsymmetricBounds({
-                centerPrice: ama,
-                minPrice: plainMinPrice,
-                maxPrice: plainMaxPrice,
-                trend: rootBounds.trend,
-                slopeOffset: Number(rootBounds.appliedAsymmetryFactor),
-                maxSlopeOffset: 1,
-                maxAsymmetryFactor: 1,
-            });
-            if (Number.isFinite(Number(adjustment.resolvedMinPrice))
-                && Number.isFinite(Number(adjustment.resolvedMaxPrice))) {
-                resolvedMinPrice = Number(adjustment.resolvedMinPrice);
-                resolvedMaxPrice = Number(adjustment.resolvedMaxPrice);
-            }
+        const tilt = resolveSnapshotTiltedBounds({
+            centerPrice: ama,
+            minPrice: plainMinPrice,
+            maxPrice: plainMaxPrice,
+            dynamicWeights: dw,
+            rootAsymmetricBounds: rootBounds,
+            configMaxAsymmetryFactor: params.maxAsymmetryFactor,
+            configMinScaleSlots: params.configMinScaleSlots,
+        });
+        if (tilt
+            && Number.isFinite(tilt.appliedAsymmetryFactor)
+            && Number.isFinite(tilt.minPrice)
+            && Number.isFinite(tilt.maxPrice)) {
+            resolvedMinPrice = tilt.minPrice;
+            resolvedMaxPrice = tilt.maxPrice;
+            tiltTrend = tilt.trend;
+            tiltMinScaleSlots = tilt.minScaleSlots;
         }
     }
 
     const outsideAmaBounds = !(market >= resolvedMinPrice && market <= resolvedMaxPrice);
-    const numericMinOk = minMult !== null || !Number.isFinite(Number(effMin)) || market >= Number(effMin);
-    const numericMaxOk = maxMult !== null || !Number.isFinite(Number(effMax)) || market <= Number(effMax);
+    const { minOk: numericMinOk, maxOk: numericMaxOk } = numericBoundAllowsMarket({
+        minMultiplier: minMult, maxMultiplier: maxMult, minBound: effMin, maxBound: effMax, marketPrice: market,
+    });
     const recenterBlockedByNumeric = outsideAmaBounds && hasRelativeBound && !(numericMinOk && numericMaxOk);
 
-    if (!outsideAmaBounds || recenterBlockedByNumeric || !hasRelativeBound) {
+    // The retry-pass geometry for these inputs (split when both bounds
+    // are relative, market rebase otherwise), at a given required-level
+    // estimate. Generation widens the split to fit its own open-order
+    // count, which the gate can only estimate — callers list several.
+    const retryBoundsAt = (requiredBuy: unknown, requiredSell: unknown): { minPrice: number; maxPrice: number } | null => {
+        if (minMult !== null && maxMult !== null) {
+            const split = resolveLiveRecenterBounds({
+                marketPrice: market,
+                amaCenterPrice: ama,
+                minMultiplier: minMult,
+                maxMultiplier: maxMult,
+                nearSideShare: params?.nearSideShare,
+                incrementPercent: params?.incrementPercent,
+                requiredBuyLevels: requiredBuy,
+                requiredSellLevels: requiredSell,
+            });
+            if (split) return { minPrice: split.minPrice, maxPrice: split.maxPrice };
+        }
+        if (hasRelativeBound) {
+            return {
+                minPrice: Number(resolveConfiguredPriceBound(effMin, DEFAULT_CONFIG.minPrice, market, 'min')),
+                maxPrice: Number(resolveConfiguredPriceBound(effMax, DEFAULT_CONFIG.maxPrice, market, 'max')),
+            };
+        }
+        return null;
+    };
+
+    // Narrowing-guard hold of a bound pair, mirrored from generation:
+    // center = offset-adjusted start clamped into the resolved bounds
+    // (and the plain market as the no-offset variant). Trend/slots come
+    // from the caller's guard inputs, falling back to the tilt the
+    // resolver applied itself.
+    const guardOf = (minPrice: number, maxPrice: number): Array<{ minPrice: number; maxPrice: number }> => {
+        const guardParams = params?.narrowingGuard ?? null;
+        const trend = guardParams ? guardParams.trend : tiltTrend;
+        const minScaleSlots = guardParams
+            ? resolveMinScaleSlots(params?.configMinScaleSlots, guardParams.minScaleSlots)
+            : tiltMinScaleSlots;
+        if ((trend !== 'UP' && trend !== 'DOWN') || minScaleSlots === null) return [];
+        const offsetPct = params?.rangeScalingWhitelisted === true && Number.isFinite(Number(params?.gridPriceOffsetPct))
+            ? Number(params.gridPriceOffsetPct) : 0;
+        const centers = new Set<number>([market]);
+        if (offsetPct !== 0) centers.add(market * (1 + offsetPct / 100));
+        const out: Array<{ minPrice: number; maxPrice: number }> = [];
+        for (const rawCenter of centers) {
+            const center = Math.max(minPrice, Math.min(maxPrice, rawCenter));
+            const guard = applyNarrowingSideGuard({
+                centerPrice: center,
+                minPrice,
+                maxPrice,
+                trend,
+                incrementPercent: params?.incrementPercent,
+                minScaleSlots,
+            });
+            if (guard.held === 'max' && guard.maxPrice != null) out.push({ minPrice, maxPrice: Number(guard.maxPrice) });
+            else if (guard.held === 'min' && guard.minPrice != null) out.push({ minPrice: Number(guard.minPrice), maxPrice });
+        }
+        return out;
+    };
+
+    const candidates: Array<{ minPrice: number; maxPrice: number }> = [];
+    const pushCandidate = (c: { minPrice: number; maxPrice: number } | null) => {
+        if (!c || !Number.isFinite(c.minPrice) || !Number.isFinite(c.maxPrice) || !(c.minPrice < c.maxPrice)) return;
+        if (!candidates.some((e) => e.minPrice === c.minPrice && e.maxPrice === c.maxPrice)) candidates.push(c);
+    };
+
+    if (!outsideAmaBounds) {
+        // Inside: generation may have kept the first-pass geometry
+        // (resolved, possibly guard-held) or retried on the live pool
+        // (short-sided/imbalanced first pass) — all are current.
+        for (const g of guardOf(resolvedMinPrice, resolvedMaxPrice)) pushCandidate(g);
+        if (hasRelativeBound) {
+            pushCandidate(retryBoundsAt(params?.requiredBuyLevels, params?.requiredSellLevels));
+            pushCandidate(retryBoundsAt(0, 0));
+        }
         return {
             amaCenterPrice: ama,
             marketPrice: market,
@@ -1770,11 +1977,31 @@ export function resolveLiveMarketExpectedBounds(params: {
             appliedSplit: false,
             expectedMinPrice: resolvedMinPrice,
             expectedMaxPrice: resolvedMaxPrice,
+            expectedBoundsCandidates: candidates,
         };
     }
 
-    if (minMult !== null && maxMult !== null) {
-        const split = resolveLiveRecenterBounds({
+    if (recenterBlockedByNumeric || !hasRelativeBound) {
+        // Blocked/no-relative: generation keeps the first-pass geometry
+        // (guard may still hold a bound).
+        for (const g of guardOf(resolvedMinPrice, resolvedMaxPrice)) pushCandidate(g);
+        return {
+            amaCenterPrice: ama,
+            marketPrice: market,
+            plainMinPrice,
+            plainMaxPrice,
+            outsideAmaBounds,
+            recenterBlockedByNumeric,
+            appliedSplit: false,
+            expectedMinPrice: resolvedMinPrice,
+            expectedMaxPrice: resolvedMaxPrice,
+            expectedBoundsCandidates: candidates,
+        };
+    }
+
+    // Outside, not blocked: generation retries on the live pool.
+    const splitPrimary = minMult !== null && maxMult !== null
+        ? resolveLiveRecenterBounds({
             marketPrice: market,
             amaCenterPrice: ama,
             minMultiplier: minMult,
@@ -1783,25 +2010,28 @@ export function resolveLiveMarketExpectedBounds(params: {
             incrementPercent: params?.incrementPercent,
             requiredBuyLevels: params?.requiredBuyLevels,
             requiredSellLevels: params?.requiredSellLevels,
-        });
-        if (split) {
-            return {
-                amaCenterPrice: ama,
-                marketPrice: market,
-                plainMinPrice,
-                plainMaxPrice,
-                outsideAmaBounds,
-                recenterBlockedByNumeric,
-                appliedSplit: true,
-                expectedMinPrice: split.minPrice,
-                expectedMaxPrice: split.maxPrice,
-            };
-        }
+        })
+        : null;
+    const expected = splitPrimary
+        ? { minPrice: splitPrimary.minPrice, maxPrice: splitPrimary.maxPrice }
+        : retryBoundsAt(params?.requiredBuyLevels, params?.requiredSellLevels);
+    if (!expected) {
+        return {
+            amaCenterPrice: ama,
+            marketPrice: market,
+            plainMinPrice,
+            plainMaxPrice,
+            outsideAmaBounds,
+            recenterBlockedByNumeric,
+            appliedSplit: false,
+            expectedMinPrice: resolvedMinPrice,
+            expectedMaxPrice: resolvedMaxPrice,
+            expectedBoundsCandidates: candidates,
+        };
     }
-
-    // Mixed bounds (or a split that declined): the retry pass resolves the
-    // relative side against the market price and leaves numerics untouched
-    // — `resolveConfiguredPriceBound` already does exactly that per side.
+    // The unwidened split covers generation required-level estimates the
+    // gate could not reproduce exactly (chain-row counts vs slot counts).
+    pushCandidate(retryBoundsAt(0, 0));
     return {
         amaCenterPrice: ama,
         marketPrice: market,
@@ -1809,9 +2039,10 @@ export function resolveLiveMarketExpectedBounds(params: {
         plainMaxPrice,
         outsideAmaBounds,
         recenterBlockedByNumeric,
-        appliedSplit: false,
-        expectedMinPrice: Number(resolveConfiguredPriceBound(effMin, DEFAULT_CONFIG.minPrice, market, 'min')),
-        expectedMaxPrice: Number(resolveConfiguredPriceBound(effMax, DEFAULT_CONFIG.maxPrice, market, 'max')),
+        appliedSplit: splitPrimary !== null,
+        expectedMinPrice: expected.minPrice,
+        expectedMaxPrice: expected.maxPrice,
+        expectedBoundsCandidates: candidates,
     };
 }
 
@@ -1982,10 +2213,7 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         // operator values the previous successful call consumed; a reload
         // that redefines those keys clears the hint.
         const priorPricing = manager._lastGridPricingContext;
-        if (priorPricing
-            && 'startPriceRaw' in priorPricing
-            && typeof manager.config.startPrice === 'number'
-            && Number(manager.config.startPrice) === Number(priorPricing.startPriceResolved)) {
+        if (priorPricing && pricingHintApplies(priorPricing, manager.config.startPrice)) {
             manager.config.startPrice = priorPricing.startPriceRaw as any;
             manager.config.minPrice = priorPricing.configuredMinPrice as any;
             manager.config.maxPrice = priorPricing.configuredMaxPrice as any;
@@ -2130,71 +2358,46 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
                 && typeof amaSnapshot.asymmetricBounds === 'object'
                 ? amaSnapshot.asymmetricBounds
                 : null;
-            if (dw) {
-                const maxAsymmetryFactor = resolveMaxAsymmetryFactor(
-                    manager.config.asymmetricBounds?.maxAsymmetryFactor,
-                    dw?.maxAsymmetryFactor,
-                    MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR
-                );
-                const adjustment = applyAsymmetricBounds({
-                    centerPrice: gp,
-                    minPrice: minP,
-                    maxPrice: maxP,
-                    trend: dw?.trend,
-                    // Prefer the unrounded offset so the rebuild recomputation
-                    // matches computeAppliedAsymmetryMetrics in the adapter.
-                    slopeOffset: Number.isFinite(dw?.rawSlopeOffset) ? dw.rawSlopeOffset : dw?.slopeOffset,
-                    maxSlopeOffset: dw?.maxSlopeOffset,
-                    maxAsymmetryFactor,
-                });
-                if (Number.isFinite(adjustment.appliedAsymmetryFactor)) {
-                    resolvedMinP = adjustment.resolvedMinPrice;
-                    resolvedMaxP = adjustment.resolvedMaxPrice;
-                    rangeScalingFactor = Number(adjustment.appliedAsymmetryFactor);
-                    appliedTrend = (dw?.trend === 'UP' || dw?.trend === 'DOWN') ? dw.trend : null;
-                    minScaleSlots = resolveMinScaleSlots(manager.config.asymmetricBounds?.minScaleSlots, dw?.minScaleSlots);
+            // Shared tilt application (resolveSnapshotTiltedBounds) — the
+            // startup gate's expected-bounds resolver predicts with the
+            // exact same branches, so predicted and generated bounds
+            // cannot drift apart.
+            const tilt = resolveSnapshotTiltedBounds({
+                centerPrice: gp,
+                minPrice: Number(minP),
+                maxPrice: Number(maxP),
+                dynamicWeights: dw ?? null,
+                rootAsymmetricBounds: rootBounds,
+                configMaxAsymmetryFactor: manager.config.asymmetricBounds?.maxAsymmetryFactor,
+                configMinScaleSlots: manager.config.asymmetricBounds?.minScaleSlots,
+            });
+            if (tilt) {
+                resolvedMinP = tilt.minPrice;
+                resolvedMaxP = tilt.maxPrice;
+                rangeScalingFactor = tilt.appliedAsymmetryFactor;
+                appliedTrend = tilt.trend;
+                minScaleSlots = tilt.minScaleSlots;
+                if (tilt.source === 'dynamicWeights') {
                     manager.logger?.log?.(
-                        `[BOUND-ASYMMETRY] trend=${dw.trend} slopeOffset=${dw.slopeOffset.toFixed(4)} `
-                        + `raw=${((adjustment.rawAsymmetryFactor ?? 0) * 100).toFixed(1)}% `
-                        + `cap=${((maxAsymmetryFactor ?? 0) * 100).toFixed(0)}% `
-                        + `asymmetry=${((adjustment.appliedAsymmetryFactor ?? 0) * 100).toFixed(1)}% `
+                        `[BOUND-ASYMMETRY] trend=${dw?.trend} slopeOffset=${Number(dw?.slopeOffset ?? 0).toFixed(4)} `
+                        + `raw=${(((tilt.rawAsymmetryFactor ?? 0)) * 100).toFixed(1)}% `
+                        + `cap=${(((tilt.maxAsymmetryFactor ?? 0)) * 100).toFixed(0)}% `
+                        + `asymmetry=${((tilt.appliedAsymmetryFactor ?? 0) * 100).toFixed(1)}% `
                         + `min ${(minP ?? 0).toFixed(8)}→${(resolvedMinP ?? 0).toFixed(8)} `
                         + `max ${(maxP ?? 0).toFixed(8)}→${(resolvedMaxP ?? 0).toFixed(8)}`,
                         'info'
                     );
+                } else {
+                    manager.logger?.log?.(
+                        `[BOUND-ASYMMETRY] trend=${tilt.trend} `
+                        + `asymmetry=${((tilt.appliedAsymmetryFactor) * 100).toFixed(1)}% `
+                        + `(root-level) min ${(minP ?? 0).toFixed(8)}→${(resolvedMinP ?? 0).toFixed(8)} `
+                        + `max ${(maxP ?? 0).toFixed(8)}→${(resolvedMaxP ?? 0).toFixed(8)}`,
+                        'info'
+                    );
                 }
-            } else if (rootBounds && Number.isFinite(rootBounds.appliedAsymmetryFactor)
-                && (rootBounds.trend === 'UP' || rootBounds.trend === 'DOWN')) {
-                // Persisted appliedAsymmetryFactor is already the clamped live
-                // value, so feed it back through the canonical function with
-                // neutral caps — same path the UI display uses. This keeps the
-                // geometric safe-clamp active against the rebuild geometry
-                // (the persisted factor was clamped at adapter time, possibly
-                // against a different center).
-                const adjustment = applyAsymmetricBounds({
-                    centerPrice: gp,
-                    minPrice: minP!,
-                    maxPrice: maxP!,
-                    trend: rootBounds.trend,
-                    slopeOffset: Number(rootBounds.appliedAsymmetryFactor),
-                    maxSlopeOffset: 1,
-                    maxAsymmetryFactor: 1,
-                });
-                const asymmetry = Number(adjustment.appliedAsymmetryFactor);
-                const rootTrend = rootBounds.trend;
-                resolvedMinP = Number(adjustment.resolvedMinPrice);
-                resolvedMaxP = Number(adjustment.resolvedMaxPrice);
-                rangeScalingFactor = asymmetry;
-                appliedTrend = rootTrend;
-                minScaleSlots = resolveMinScaleSlots(manager.config.asymmetricBounds?.minScaleSlots, rootBounds.minScaleSlots);
-                manager.logger?.log?.(
-                    `[BOUND-ASYMMETRY] trend=${rootTrend} `
-                    + `asymmetry=${(asymmetry * 100).toFixed(1)}% `
-                    + `(root-level) min ${(minP ?? 0).toFixed(8)}→${(resolvedMinP ?? 0).toFixed(8)} `
-                    + `max ${(maxP ?? 0).toFixed(8)}→${(resolvedMaxP ?? 0).toFixed(8)}`,
-                    'info'
-                );
             }
+
         } else if (gpSource === 'ama' && isGridRangeScalingWhitelisted && isLiveRecenterRetry) {
             manager.logger?.log?.(
                 '[BOUND-ASYMMETRY] range scaling removed on live-market retry: plain/split bounds, no tilt/offset',
@@ -2243,8 +2446,8 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
                 const targetSellCount = Math.max(0, manager.config.coreOrders?.sell ?? 1) + resolveEdgeCount(manager.config, 'sell');
                 const { onChainBuys, onChainSells } = _getOnChainOrders(manager);
                 const openCountsKnown = manager.orders.size > 0;
-                const requiredBuyBase = openCountsKnown ? Math.min(onChainBuys.length, targetBuyCount) : targetBuyCount;
-                const requiredSellBase = openCountsKnown ? Math.min(onChainSells.length, targetSellCount) : targetSellCount;
+                const requiredBuyBase = requiredSlotLevels({ openCount: onChainBuys.length, targetCount: targetBuyCount, openCountsKnown });
+                const requiredSellBase = requiredSlotLevels({ openCount: onChainSells.length, targetCount: targetSellCount, openCountsKnown });
                 const split = resolveLiveRecenterBounds({
                     marketPrice: mp,
                     amaCenterPrice: amaCenter,
@@ -2319,12 +2522,15 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         const rawMaxBound = manager.config.maxPrice ?? DEFAULT_CONFIG.maxPrice;
         const minBound = (rawMinBound === null || rawMinBound === '') ? DEFAULT_CONFIG.minPrice : rawMinBound;
         const maxBound = (rawMaxBound === null || rawMaxBound === '') ? DEFAULT_CONFIG.maxPrice : rawMaxBound;
-        const minRelative = MathUtils.parseRelativeMultiplier(minBound) !== null;
-        const maxRelative = MathUtils.parseRelativeMultiplier(maxBound) !== null;
+        const minMultiplier = MathUtils.parseRelativeMultiplier(minBound);
+        const maxMultiplier = MathUtils.parseRelativeMultiplier(maxBound);
+        const minRelative = minMultiplier !== null;
+        const maxRelative = maxMultiplier !== null;
         const hasRelativeBound = minRelative || maxRelative;
         const outsideResolvedBounds = !(gridStartPrice >= rMinP && gridStartPrice <= rMaxP);
-        const numericMinOk = minRelative || !Number.isFinite(Number(minBound)) || mp >= Number(minBound);
-        const numericMaxOk = maxRelative || !Number.isFinite(Number(maxBound)) || mp <= Number(maxBound);
+        const { minOk: numericMinOk, maxOk: numericMaxOk } = numericBoundAllowsMarket({
+            minMultiplier, maxMultiplier, minBound, maxBound, marketPrice: mp,
+        });
         // One retry path for every live-pool recenter below, three
         // eligibility predicates sharing the same base conditions
         // (AMA-relative bounds, live pool inside any numeric hard bound,
@@ -2638,8 +2844,8 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
             // point: createOrderGrid throws `imbalanced rail` above and that
             // path already retries for an eligible containment/explicit call.)
             const openCountsKnown = manager.orders.size > 0;
-            const requiredBuyCount = openCountsKnown ? Math.min(openBuyCount, targetBuyCount) : targetBuyCount;
-            const requiredSellCount = openCountsKnown ? Math.min(openSellCount, targetSellCount) : targetSellCount;
+            const requiredBuyCount = requiredSlotLevels({ openCount: openBuyCount, targetCount: targetBuyCount, openCountsKnown });
+            const requiredSellCount = requiredSlotLevels({ openCount: openSellCount, targetCount: targetSellCount, openCountsKnown });
             if (generatedBuyCount < requiredBuyCount || generatedSellCount < requiredSellCount) {
                 manager.logger?.log?.(
                     `initializeGrid: AMA-relative generation unusable (buy=${generatedBuyCount} slots vs open=${openBuyCount}/required=${requiredBuyCount}/target=${targetBuyCount}, ` +
@@ -2656,6 +2862,13 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         manager._gapSlots = gapSlots;
         if (genesis) {
             manager._genesis = genesis;
+            // Stamp the generation hash onto the pricing context recorded
+            // above, so a later loadGrid adoption can tell whether the
+            // context describes the adopted generation or a stale one
+            // (see the adoption-side clearing in loadGrid).
+            if (manager._lastGridPricingContext && typeof genesis.priceLevelsHash === 'string' && genesis.priceLevelsHash) {
+                (manager._lastGridPricingContext as { genesisHash?: string }).genesisHash = genesis.priceLevelsHash;
+            }
             // New generation: clear the missing-genesis fault/counter records so
             // the E2 sync-entry assert stops re-reporting a resolved condition
             // and an operator reading the logs sees only live faults.
@@ -2671,17 +2884,24 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         // only after the ladder generated successfully (past the containment
         // retries above): a failed generation must not stamp the new config
         // onto the retained old grid.
-        manager._pricingSignature = buildPricingSignature({
-            startPrice: configuredStartPriceMode,
-            priceMode: manager.config.priceMode,
-            gridPrice: gpRaw,
-            minPrice: configuredMinPrice,
-            maxPrice: configuredMaxPrice,
-            incrementPercent: manager.config.incrementPercent,
-            targetSpreadPercent: manager.config.targetSpreadPercent,
-            coreOrders: manager.config.coreOrders,
-            edgeOrders: manager.config.edgeOrders
-        }, { asymmetricBoundsWhitelisted: isGridRangeScalingWhitelisted });
+        // Write-side UNKNOWN contract (buildLivePricingSignature): when the
+        // whitelist document is unreadable, getWhitelistFlags collapsed to
+        // all-off defaults — stamping `false` from that would manufacture a
+        // known-looking signature a later readable startup mismatches
+        // spuriously. Stamp nothing (null) instead; the gates defer.
+        manager._pricingSignature = isMarketAdapterWhitelistReadable()
+            ? buildPricingSignature({
+                startPrice: configuredStartPriceMode,
+                priceMode: manager.config.priceMode,
+                gridPrice: gpRaw,
+                minPrice: configuredMinPrice,
+                maxPrice: configuredMaxPrice,
+                incrementPercent: manager.config.incrementPercent,
+                targetSpreadPercent: manager.config.targetSpreadPercent,
+                coreOrders: manager.config.coreOrders,
+                edgeOrders: manager.config.edgeOrders
+            }, { asymmetricBoundsWhitelisted: isGridRangeScalingWhitelisted })
+            : null;
 
         // A rebuilt grid is a NEW generation: the boundary below is re-derived
         // absolutely from the fresh price ladder, so owed fill crawls recorded

@@ -143,6 +143,11 @@ async function main() {
       gridPrice: 2.2,
       configuredMinPrice: '1.5x',
       configuredMaxPrice: '1.5x',
+      // Split diagnostics persist alongside the basis (null off-retry).
+      liveRecenterAmaCenterPrice: null,
+      liveRecenterDirection: null,
+      liveRecenterNearSideShare: null,
+      liveRecenterFarSideShare: null,
       rangeScalingFactor: null,
       recenteredOnLiveMarket: true,
     }, 'stored basis loads after restart');
@@ -184,6 +189,18 @@ async function main() {
     assert.strictEqual(basisEntry.debugInputs.config.gridPrice, 9.9, 'generation grid price wins over stored');
     assert.strictEqual(basisEntry.debugInputs.config.configuredMinPrice, '3x', 'undefined configured bounds fill from stored generation');
     assert.strictEqual(basisEntry.debugInputs.config.rangeScalingFactor, 0.25, 'undefined tilt factor fills from stored generation');
+
+    // ...but a PROVEN generation change blocks the fill: a new generation
+    // must not resurrect the previous generation's bounds.
+    (manager as any)._genesis = { priceLevelsHash: 'gen-A', priceLevels: [1, 2] };
+    manager._lastGridPricingContext = { gridPrice: 5.5, configuredMinPrice: '4x', configuredMaxPrice: '4x', rangeScalingFactor: 0.5, recenteredOnLiveMarket: false };
+    await utils.persistGridSnapshot(manager, basisDb);
+    (manager as any)._genesis = { priceLevelsHash: 'gen-B', priceLevels: [3, 4] };
+    manager._lastGridPricingContext = { gridPrice: 6.6 };
+    await utils.persistGridSnapshot(manager, basisDb);
+    basisEntry = basisDb._loadData();
+    assert.strictEqual(basisEntry.debugInputs.config.gridPrice, 6.6, 'new generation grid price wins');
+    assert.strictEqual(basisEntry.debugInputs.config.configuredMinPrice, undefined, 'previous generation bounds are not resurrected across a proven generation change');
   } finally {
     fs.rmSync(tempOrdersDir, { recursive: true, force: true });
   }

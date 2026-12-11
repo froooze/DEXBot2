@@ -43,7 +43,7 @@ const DEFAULT_ER_PERIOD = MARKET_ADAPTER.AMAS[_DEFAULT_AMA_KEY].erPeriod;
  * @param {number}   [opts.maxVolatilityOffset=MARKET_ADAPTER.DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP]  Per-bot cap on volatility shift
  * @param {number[]} [opts.slopePctSeries]              Optional EMA-shaped slope series, index-aligned with amaValues; when set, its last value replaces the raw Huber reading
  * @param {number}   [opts.currentSlopePct]             Explicit current-bar slope %; overrides slopePctSeries. Use this when amaValues is a rolling slice whose indices no longer line up with the full series.
- * @returns {{ slopeOffset, rawSlopeOffset, symmetricDelta, slopePct, clippedSlopePct, confidence, trend, isReady }}
+ * @returns {{ slopeOffset, rawSlopeOffset, symmetricDelta, slopePct, confidence, trend, isReady }}
  */
 interface AmaSlopeOpts {
     lookbackBars?: unknown;
@@ -108,7 +108,6 @@ function computeAmaSlopeWeights(amaValues: unknown, weightVariance: number, opts
         rawSlopeOffset: 0,
         symmetricDelta: 0,
         slopePct: 0,
-        clippedSlopePct: 0,
         confidence: 0,
         trend: 'NEUTRAL',
     };
@@ -189,9 +188,6 @@ function computeAmaSlopeWeights(amaValues: unknown, weightVariance: number, opts
         rawSlopeOffset: slopeOffset,
         symmetricDelta: roundedSymmetricDelta,
         slopePct,
-        // Kept for shape compatibility: there is no percentile clip anywhere
-        // in the pipeline, so the clipped slope is the slope itself.
-        clippedSlopePct: slopePct,
         confidence,
         trend,
         isReady: true,

@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { nowIso, fireStructuralResync, resolveGuardGenerationKey, hasUnsettledFills, resolveGridUpdateBlockers, noteGridUpdateBlockers, expireLastFillGuardReferences, readBotInFlightFlags } from './order/utils/system.js';
 import { withPlacement } from './order/placement_lock.js';
+import { applyPricingKeyReloadToContext } from './order/genesis_policy.js';
 import { resolveTradedSide } from './order/fill_ledger.js';
 import { path } from './path_api.js';
 import * as chainOrders from './chain_orders.js';
@@ -407,15 +408,18 @@ function replaceBotConfigFromEntryPreservingRuntime(bot: BotLike, updatedBot: un
     if (bot.manager?.config) {
         bot.manager.config = { ...bot.manager.config, ...bot.config };
         // A reloaded bots.json is authoritative for the pricing inputs it
-        // actually defines: drop the recovery hint a previous initializeGrid
-        // left on the manager, or a later call could restore the old raw
-        // mode/bounds over the freshly loaded config. An entry that OMITS
-        // those keys keeps the runtime-resolved numerics (the spread above
-        // retains them), so the hint stays valid and must not be cleared.
-        const pricingKeys = ['startPrice', 'minPrice', 'maxPrice'];
-        if (pricingKeys.some((key) => Object.prototype.hasOwnProperty.call(u, key))) {
-            bot.manager._lastGridPricingContext = null;
-        }
+        // actually defines: update the recovery hint PER KEY, or a later call
+        // could restore the old raw mode/bounds over the freshly loaded
+        // config. Keys the entry OMITS keep their context fields (the spread
+        // above retains the runtime-resolved numerics for them, so the hint
+        // stays valid for those keys). Clearing the whole hint when ANY key
+        // is defined would strand omitted keys: e.g. an entry defining only
+        // minPrice left a live-derived ("pool") bot with a derived-numeric
+        // startPrice and no hint, mistaking it for a fixed numeric pin.
+        applyPricingKeyReloadToContext(
+            bot.manager._lastGridPricingContext as Record<string, unknown> | null | undefined,
+            u as Record<string, unknown>
+        );
     }
     // bot.config is a new object now: re-point the credit runtime (its getter
     // reads this.config) so the resync path can't leave it on the stale copy.

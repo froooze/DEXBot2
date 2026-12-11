@@ -68,6 +68,10 @@ import { UPDATER } from './constants.js';
 import { PATHS, isGlobalNpmPackageDir } from './paths.js';
 import { Config } from './config.js';
 import { hasProcess } from './env.js';
+// Pure parser (zero imports) shared with the updater; keep it that way —
+// this module is node-only today, but a browser-safe importer must not
+// pull script-side machinery in through this edge.
+import { parseGitRemoteUrl } from './git_remote_url.js';
 import { getStorage } from './storage/index.js';
 import { writeJsonFileAtomic } from './bots_file_lock.js';
 import { CLI_COLORS } from './cli_colors.js';
@@ -261,10 +265,18 @@ const GITHUB_EXTRACT = (body: unknown): string | null => {
 export function deriveGithubReleaseUrl(repositoryUrl: string | undefined, apiBase: string): string | null {
     const raw = String(repositoryUrl ?? '').trim();
     if (!raw) return null;
-    const m = raw.match(/^https?:\/\/(?:[^@/]+@)?github\.com\/([^/]+)\/([^/#?]+?)(?:\.git)?\/?$/i);
-    if (!m) return null;
+    // Centralized remote parser (modules/git_remote_url.ts) — the same one
+    // the updater uses, so www./port/SCP-like forms resolve identically
+    // instead of drifting behind a second hand-rolled regex.
+    const parsed = parseGitRemoteUrl(raw);
+    if (!parsed || parsed.host !== 'github.com') return null;
+    // GitHub owners are a single path segment; a nested owner path is not
+    // a github.com repository URL shape the API endpoint accepts.
+    if (parsed.owner.includes('/')) return null;
     const base = String(apiBase || 'https://api.github.com').replace(/\/+$/, '');
-    return `${base}/repos/${m[1]}/${m[2]}/releases/latest`;
+    // Percent-encode the decoded segments so a %2F/space-bearing segment
+    // cannot break out of its path slot in the probe URL.
+    return `${base}/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/releases/latest`;
 }
 
 /**

@@ -77,11 +77,13 @@ const storage = require('../modules/storage').getStorage();
 const { setDerivePriceTestHook, persistGridSnapshot } = require('../modules/order/utils/system');
 const { whitelistFile, resetMarketAdapterWhitelistCache } = require('../modules/market_adapter_whitelist');
 const {
+    applyPricingKeyReloadToContext,
     buildPricingSignature,
     buildLivePricingSignature,
     diffPricingSignatures,
     evaluatePricingSignature,
     normalizePricingSignature,
+    pricingHintApplies,
     resolveLivePricingConfigView
 } = require('../modules/order/genesis_policy');
 const { AccountOrders } = require('../modules/account_orders');
@@ -182,6 +184,27 @@ async function run() {
         console.log('✓ SIG-05 passed');
     }
 
+    // SIG-05b: a partial pricing-key reload updates the context PER KEY —
+    // defined keys replace their fields, omitted keys keep the hint (the
+    // whole-hint clear stranded omitted keys as fixed-numeric pins).
+    {
+        const ctx: Record<string, unknown> = {
+            startPriceRaw: 'pool', startPriceResolved: 1100,
+            configuredMinPrice: '2x', configuredMaxPrice: '2x',
+        };
+        applyPricingKeyReloadToContext(ctx, { minPrice: '3x' });
+        assert.strictEqual(ctx.configuredMinPrice, '3x', 'SIG-05b: defined minPrice replaces its context field');
+        assert.strictEqual(ctx.configuredMaxPrice, '2x', 'SIG-05b: omitted maxPrice keeps its context field');
+        assert.strictEqual(pricingHintApplies(ctx, 1100), true, 'SIG-05b: hint still applies to the retained resolved start');
+        applyPricingKeyReloadToContext(ctx, { startPrice: 'book' });
+        assert.strictEqual(ctx.startPriceRaw, 'book', 'SIG-05b: redefined string mode records raw');
+        assert.ok(Number.isNaN(Number(ctx.startPriceResolved)), 'SIG-05b: string mode records no numeric resolved value');
+        assert.strictEqual(pricingHintApplies(ctx, 1100), false, 'SIG-05b: string mode never recovers over a numeric config');
+        applyPricingKeyReloadToContext(ctx, { startPrice: 1200 });
+        assert.strictEqual(pricingHintApplies(ctx, 1200), true, 'SIG-05b: numeric redefinition records itself as resolved');
+        console.log('✓ SIG-05b passed');
+    }
+
     // SIG-06..08: generation stamps, persist roundtrip, loadGrid restore.
     const runId = `pricing-sig-${process.pid}`;
     const wlFile = whitelistFile();
@@ -243,6 +266,30 @@ async function run() {
         assert.strictEqual(sameLive.verdict, 'match', 'SIG-06: same-mode restart (resolved config recovered) matches');
         console.log('✓ SIG-06 passed');
 
+        // SIG-06c: generation under an UNREADABLE whitelist stamps nothing
+        // (null), never a collapsed-defaults `false` a later readable
+        // startup would mismatch spuriously. Unreadability is simulated by
+        // stubbing storage.exists for the whitelist path only (the loader
+        // caches `false` exactly as for an unreadable document) — the
+        // shared whitelist FILE is never touched, so parallel test files
+        // writing it cannot collide with this window.
+        const unreadableKey = `${runId}-unreadable`;
+        writeSnapshot(unreadableKey);
+        const unreadableManager = await makeManager(unreadableKey, 'pool');
+        const originalExists = storage.exists;
+        (storage as any).exists = (p: string) => (String(p) === wlFile ? false : originalExists(p));
+        resetMarketAdapterWhitelistCache();
+        setDerivePriceTestHook(async () => 1100);
+        try {
+            await Grid.initializeGrid(unreadableManager);
+        } finally {
+            setDerivePriceTestHook(null);
+            (storage as any).exists = originalExists;
+            resetMarketAdapterWhitelistCache();
+        }
+        assert.strictEqual((unreadableManager as any)._pricingSignature, null, 'SIG-06c: unreadable whitelist -> no stamp written');
+        console.log('✓ SIG-06c passed');
+
         // SIG-07: persist roundtrip through the snapshot debugInputs blob + clearGrid clears it.
         const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dexbot2-pricing-sig-'));
         try {
@@ -270,6 +317,32 @@ async function run() {
         );
         assert.deepStrictEqual((resumedManager as any)._pricingSignature, liveStamp, 'SIG-08: loadGrid restores stamp');
         console.log('✓ SIG-08 passed');
+
+        // SIG-08b: loadGrid adoption drops a pricing context stamped with a
+        // DIFFERENT generation hash (it would otherwise win the next
+        // persist's basis fields for the adopted generation), and keeps a
+        // context stamped with the adopted generation's own hash.
+        const liveHash = (liveManager as any)._genesis?.priceLevelsHash;
+        assert.ok(typeof liveHash === 'string' && liveHash, 'SIG-08b: generation carries a genesis hash');
+        (resumedManager as any)._lastGridPricingContext = { startPriceRaw: 'pool', startPriceResolved: 1100, genesisHash: 'some-other-generation' };
+        await Grid.loadGrid(
+            resumedManager,
+            [...(liveManager as any).orders.values()],
+            (liveManager as any).boundaryIdx ?? null,
+            (liveManager as any)._genesis,
+            { pricingSignature: liveStamp }
+        );
+        assert.strictEqual((resumedManager as any)._lastGridPricingContext, null, 'SIG-08b: stale-generation context cleared on adoption');
+        (resumedManager as any)._lastGridPricingContext = { startPriceRaw: 'pool', startPriceResolved: 1100, genesisHash: liveHash };
+        await Grid.loadGrid(
+            resumedManager,
+            [...(liveManager as any).orders.values()],
+            (liveManager as any).boundaryIdx ?? null,
+            (liveManager as any)._genesis,
+            { pricingSignature: liveStamp }
+        );
+        assert.ok((resumedManager as any)._lastGridPricingContext, 'SIG-08b: same-generation context retained on adoption');
+        console.log('✓ SIG-08b passed');
     } finally {
         for (const file of snapshotFiles) { try { storage.unlink(file); } catch {} }
         resetMarketAdapterWhitelistCache();

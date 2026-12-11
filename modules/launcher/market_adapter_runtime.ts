@@ -7,6 +7,7 @@ import { PATHS } from '../paths.js';
 import { withTimeout } from '../order/utils/timeout.js';
 import { spawn } from 'node:child_process';
 import { getStorage } from '../storage/index.js';
+import { getErrorCode } from '../utils/errors.js';
 import { isLikelyMarketAdapterProcess } from '../../market_adapter/utils/file_lock.js';
 
 const storage = getStorage();
@@ -15,6 +16,10 @@ import { buildRuntimeScriptPath, SCRIPTS_ROOT as DEFAULT_CODE_ROOT } from './run
 
 const DEFAULT_SCRIPT = buildRuntimeScriptPath(DEFAULT_CODE_ROOT, ['market_adapter', 'market_adapter']);
 
+/**
+ * Display-only lock read (status reporting): collapses every failure to
+ * `{}`. Ownership decisions must use `tryLoadLockInfo` below, never this.
+ */
 function loadLockInfo(lockPath: string): Record<string, unknown> {
     try {
         const parsed = readJSON(lockPath);
@@ -24,14 +29,33 @@ function loadLockInfo(lockPath: string): Record<string, unknown> {
     }
 }
 
+/**
+ * Tri-state lock read for ownership decisions: `ok` (readable payload),
+ * `missing` (ENOENT — verifiably gone), `unreadable` (any other read/parse
+ * failure — UNKNOWN ownership). Only `missing` may be treated like an
+ * empty lock; `unreadable` must preserve the file, since a transient
+ * error must never unlink a live adapter's lock (the lock-verification
+ * rule file_lock applies to its own sites).
+ */
+function tryLoadLockInfo(lockPath: string): { state: 'ok'; info: Record<string, unknown> } | { state: 'missing' | 'unreadable' } {
+    try {
+        const parsed = readJSON(lockPath);
+        return { state: 'ok', info: parsed && typeof parsed === 'object' ? parsed : {} };
+    } catch (err) {
+        return { state: getErrorCode(err) === 'ENOENT' ? 'missing' : 'unreadable' };
+    }
+}
+
 function isLockStale(
     lockPath = PATHS.MARKET_ADAPTER.LOCK_FILE,
     _staleAfterMs?: number,
     isAdapterProcess = isLikelyMarketAdapterProcess
 ): boolean {
     try {
-        const info = loadLockInfo(lockPath);
-        const pid = Number(info.pid);
+        const loaded = tryLoadLockInfo(lockPath);
+        if (loaded.state === 'missing') return true;
+        if (loaded.state !== 'ok') return false;
+        const pid = Number(loaded.info.pid);
         // Runtime startup may remove malformed locks so a new owned process can acquire the file.
         if (!Number.isInteger(pid) || pid <= 0) return true;
         // A lock whose holder is not a live market adapter process is stale,
@@ -45,8 +69,9 @@ function isLockStale(
 
 function isLikelyAdapterRunning(lockPath = PATHS.MARKET_ADAPTER.LOCK_FILE) {
     try {
-        const info = loadLockInfo(lockPath);
-        const pid = Number(info.pid);
+        const loaded = tryLoadLockInfo(lockPath);
+        if (loaded.state !== 'ok') return false;
+        const pid = Number(loaded.info.pid);
         if (!Number.isInteger(pid) || pid <= 0) return false;
         return isLikelyMarketAdapterProcess(pid);
     } catch (_) {

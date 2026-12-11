@@ -18,7 +18,7 @@
  *   - `dexbot_startup_runtime`   (E3, startup gate before the first sync)
  *   - `order/sync_engine`        (E2, defence-in-depth at the sync entry)
  * plus the persisted pricing-row readers (`scripts/analyze-orders` reads
- * the generation basis via `resolvePersistedGridMarketBased`).
+ * the generation basis via `resolvePersistedGridBasis`).
  *
  * See docs/GRID_PRICE_INVARIANT.md for the trigger taxonomy (T1-T4) and the
  * option analysis that produced the fail-closed policy implemented here.
@@ -504,11 +504,11 @@ export function normalizePricingSignature(raw: unknown): PricingSignature | null
  * (factor null by design) from being mislabeled market-based. Callers
  * pass the flag (same pattern as buildLivePricingSignature) so this
  * stays a pure, IO-free predicate over the persisted row.
- * `resolvePersistedGridBasis` is the tri-state form: rows with no usable
- * basis evidence (junk flag, or the pricing fields absent entirely — a
- * restore-persist that never recorded them) are `unknown`, never guessed
- * into the AMA bucket; `resolvePersistedGridMarketBased` is its
- * market-only projection for boolean callers/tests.
+ * `resolvePersistedGridBasis` below is the tri-state form: rows with no
+ * usable basis evidence (junk flag, or the pricing fields absent entirely
+ * — a restore-persist that never recorded them) are `unknown`, never
+ * guessed into the AMA bucket. Boolean callers derive
+ * `basis === 'market'` from the one tri-state result.
  */
 /** Generation basis of a persisted grid snapshot. `unknown` means the row
  * carries no usable basis evidence (e.g. persisted by a restore path that
@@ -538,8 +538,96 @@ export function resolvePersistedGridBasis(persistedConfig: unknown, asymmetricBo
     return asymmetricBoundsWhitelisted === true ? 'market' : 'ama';
 }
 
-export function resolvePersistedGridMarketBased(persistedConfig: unknown, asymmetricBoundsWhitelisted: boolean): boolean {
-    return resolvePersistedGridBasis(persistedConfig, asymmetricBoundsWhitelisted) === 'market';
+/**
+ * Does a recorded pricing context describe the CURRENT config's resolved
+ * startPrice? The one recovery predicate shared by initializeGrid's entry
+ * (grid.ts) and `resolveLivePricingConfigView` below: initializeGrid
+ * replaces config.startPrice with the derived number, so a second call
+ * without a config reload would look fixed-numeric unless the context's
+ * raw operator inputs are restored — but only when the numeric now in
+ * config is exactly the number that context resolved to.
+ */
+export function pricingHintApplies(
+    pricingContext: unknown,
+    currentStartPrice: unknown
+): boolean {
+    if (!pricingContext || typeof pricingContext !== 'object') return false;
+    if (!('startPriceRaw' in pricingContext)) return false;
+    if (typeof currentStartPrice !== 'number') return false;
+    const pricing = pricingContext as { startPriceResolved?: unknown };
+    return Number(currentStartPrice) === Number(pricing.startPriceResolved);
+}
+
+/**
+ * Fold a reloaded bots.json entry into a recorded pricing context, PER
+ * KEY: keys the entry defines replace their context fields; keys it omits
+ * keep theirs (the merged config retains runtime-resolved numerics for
+ * omitted keys, so their hint fields remain the valid recovery source).
+ * Clearing the whole hint when ANY pricing key is present would strand
+ * the omitted ones — a live-derived bot whose entry redefined only
+ * minPrice would read as a fixed numeric pin at its derived startPrice.
+ * For a redefined startPrice the resolved value is recorded only when
+ * the entry value is itself numeric (a string mode never matches the
+ * numeric recovery predicate, by construction).
+ */
+export function applyPricingKeyReloadToContext(
+    pricingContext: Record<string, unknown> | null | undefined,
+    entry: Record<string, unknown> | null | undefined
+): void {
+    if (!pricingContext || !entry || typeof entry !== 'object') return;
+    const has = (key: string) => Object.prototype.hasOwnProperty.call(entry, key);
+    if (has('minPrice')) pricingContext.configuredMinPrice = entry.minPrice;
+    if (has('maxPrice')) pricingContext.configuredMaxPrice = entry.maxPrice;
+    if (has('startPrice')) {
+        pricingContext.startPriceRaw = entry.startPrice;
+        pricingContext.startPriceResolved = typeof entry.startPrice === 'number' ? entry.startPrice : Number.NaN;
+    }
+}
+
+/**
+ * Required slot levels one side of a (re)generation must hold: the OPEN
+ * orders on that side capped by the configured core+edge target (the
+ * window is a ceiling, not a demand), plus any gap-band levels the caller
+ * folds in. When the open-order state is unknown (`openCountsKnown`
+ * false — no grid loaded yet, or an uncertain chain read), the full
+ * configured window is required instead, so a short rail can never
+ * strand orders whose state was merely uncounted.
+ */
+export function requiredSlotLevels(params: {
+    openCount: unknown;
+    targetCount: unknown;
+    openCountsKnown: boolean;
+    gapLevels?: unknown;
+}): number {
+    const target = Math.max(0, Math.floor(Number(params?.targetCount) || 0));
+    const gap = Math.max(0, Math.floor(Number(params?.gapLevels) || 0));
+    if (!params?.openCountsKnown) return target + gap;
+    const open = Math.max(0, Math.floor(Number(params?.openCount) || 0));
+    return Math.min(open, target) + gap;
+}
+
+/**
+ * May a live-market recenter move the relative side(s) to the market
+ * price? A numeric hard bound blocks only when the live market sits
+ * outside it; relative sides and unparseable bounds never block. The one
+ * predicate shared by generation (initializeGrid) and its startup-gate
+ * mirror (resolveLiveMarketExpectedBounds).
+ */
+export function numericBoundAllowsMarket(params: {
+    minMultiplier: unknown;
+    maxMultiplier: unknown;
+    minBound: unknown;
+    maxBound: unknown;
+    marketPrice: unknown;
+}): { minOk: boolean; maxOk: boolean } {
+    const market = Number(params?.marketPrice);
+    const minOk = params?.minMultiplier != null
+        || !Number.isFinite(Number(params?.minBound))
+        || market >= Number(params?.minBound);
+    const maxOk = params?.maxMultiplier != null
+        || !Number.isFinite(Number(params?.maxBound))
+        || market <= Number(params?.maxBound);
+    return { minOk, maxOk };
 }
 
 /** Field names whose canonical values differ between two signatures (for logs). */
@@ -552,9 +640,9 @@ export function diffPricingSignatures(a: PricingSignature, b: PricingSignature):
  * config.startPrice/minPrice/maxPrice with resolved numerics, so on a running
  * manager those fields no longer describe the operator configuration; the
  * recorded pricing context recovers the raw inputs (same recovery rule as
- * the initializeGrid entry, grid.ts). A config reload that redefines the
- * pricing keys clears the context, and the freshly merged raw entry then
- * stands as-is. Used by the startup gate (fresh seeded config, no context)
+ * the initializeGrid entry, grid.ts). A config reload that redefines a
+ * pricing key updates that key's context fields (omitted keys keep the
+ * hint). Used by the startup gate (fresh seeded config, no context)
  * and the recovery reload (running manager, context present).
  */
 export function resolveLivePricingConfigView(
@@ -562,10 +650,7 @@ export function resolveLivePricingConfigView(
 ): Record<string, unknown> {
     const config = (manager?.config ?? {}) as Record<string, unknown>;
     const pricing = manager?._lastGridPricingContext;
-    if (pricing
-        && 'startPriceRaw' in pricing
-        && typeof config.startPrice === 'number'
-        && Number(config.startPrice) === Number(pricing.startPriceResolved)) {
+    if (pricing && pricingHintApplies(pricing, config.startPrice)) {
         return {
             ...config,
             startPrice: pricing.startPriceRaw,
@@ -626,7 +711,8 @@ export function evaluatePricingSignature(
  * regenerates it. This verdict closes that gap for the resume decision:
  *
  *   - STALE when either expected bound sits more than one grid step (in
- *     log space, per side) away from the persisted bound. The per-side
+ *     log space, per side) away from the persisted bound AND no supplied
+ *     candidate geometry (see `expectedBoundsCandidates`) matches. The per-side
  *     step thresholds (up: ln(1+inc), down: -ln(1-inc)) absorb the fact
  *     that a genesis bound is read from its extreme LEVELS, which sit up
  *     to one step inside the resolved bound they were generated from —
@@ -641,6 +727,18 @@ export function evaluateStalePersistedGeometry(params: {
     genesisMaxPrice?: unknown;
     expectedMinPrice?: unknown;
     expectedMaxPrice?: unknown;
+    /**
+     * Alternative bound pairs a generation under the CURRENT inputs could
+     * also have produced (retry-pass split/rebase, narrowing-guard hold,
+     * slot-fit widenings at other required-level estimates). Generation
+     * has several legitimate geometries for the same inputs (first pass
+     * vs live-market retry vs guard); the persisted ladder matching ANY
+     * of them within one step is current, not stale. Without candidates
+     * the verdict would fire on every restart for bots whose last
+     * generation took a retry/guard path the primary prediction does
+     * not mirror exactly — regenerating the identical geometry forever.
+     */
+    expectedBoundsCandidates?: Array<{ minPrice?: unknown; maxPrice?: unknown }> | null;
     incrementPercent?: unknown;
 }): { verdict: 'stale' | 'match' | 'unknown'; fields: string[] } {
     const genesisMin = Number(params?.genesisMinPrice);
@@ -656,10 +754,19 @@ export function evaluateStalePersistedGeometry(params: {
     }
     const upStepLog = Math.log(1 + inc / 100);
     const downStepLog = -Math.log(1 - inc / 100);
-    const fields: string[] = [];
-    if (Math.abs(Math.log(expectedMin / genesisMin)) > downStepLog) fields.push('minPrice');
-    if (Math.abs(Math.log(expectedMax / genesisMax)) > upStepLog) fields.push('maxPrice');
-    return fields.length > 0
-        ? { verdict: 'stale', fields }
-        : { verdict: 'match', fields: [] };
+    const diffFields = (expMin: number, expMax: number): string[] => {
+        const fields: string[] = [];
+        if (Math.abs(Math.log(expMin / genesisMin)) > downStepLog) fields.push('minPrice');
+        if (Math.abs(Math.log(expMax / genesisMax)) > upStepLog) fields.push('maxPrice');
+        return fields;
+    };
+    const primaryFields = diffFields(expectedMin, expectedMax);
+    if (primaryFields.length === 0) return { verdict: 'match', fields: [] };
+    for (const candidate of params?.expectedBoundsCandidates ?? []) {
+        const candMin = Number(candidate?.minPrice);
+        const candMax = Number(candidate?.maxPrice);
+        if (!usable(candMin) || !usable(candMax) || !(candMin < candMax)) continue;
+        if (diffFields(candMin, candMax).length === 0) return { verdict: 'match', fields: [] };
+    }
+    return { verdict: 'stale', fields: primaryFields };
 }

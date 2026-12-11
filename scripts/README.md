@@ -24,6 +24,20 @@ dexbot update
 ```
 *Note: Protects your `profiles/` directory during the update process.*
 
+The updater only reads (fetch + pull --rebase), so its default transport
+is HTTPS: when `origin` names the configured `UPDATER.REPOSITORY_URL`
+repository over SSH/git/http, it switches `origin` to the configured
+HTTPS URL up front — a public repository then updates with no SSH key
+and no token. A remote naming a different repository (fork/mirror) is
+kept verbatim, other/custom transports are never rewritten, and an SSH
+host alias (`git@github-work:...`) never matches (kept as-is). The
+switch is logged with the exact command that restores the previous
+remote (`git remote set-url origin <previous>`); pushing from a
+switched checkout may need HTTPS credentials until restored (a separate
+`pushurl`, if configured, is retained untouched). Remote URLs are
+logged redacted. Decision logic lives in `modules/git_remote_url.ts`
+(`parseGitRemoteUrl`, `shouldSwitchRemoteToHttps`, `redactRemoteUrl`).
+
 ---
 
 ## 🧹 CLEANING & RESET (DANGER ZONE)

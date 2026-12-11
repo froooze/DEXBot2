@@ -25,6 +25,7 @@ import {
     evaluatePricingSignature,
     evaluateStalePersistedGeometry,
     recordMissingGenesisFault,
+    requiredSlotLevels,
     resolveLivePricingConfigView,
     resolvePersistedGenesis
 } from './order/genesis_policy.js';
@@ -399,9 +400,19 @@ async function evaluateStaleGeometryGate(
             manager.config?.gridLimits
         )) || 0);
         const halfGapBuy = Math.floor(gapSlots / 2);
-        const requiredBuyLevels = (openCountsKnown ? Math.min(openBuy, targetBuy) : targetBuy) + halfGapBuy;
-        const requiredSellLevels = (openCountsKnown ? Math.min(openSell, targetSell) : targetSell) + (gapSlots - halfGapBuy);
+        const requiredBuyLevels = requiredSlotLevels({ openCount: openBuy, targetCount: targetBuy, openCountsKnown, gapLevels: halfGapBuy });
+        const requiredSellLevels = requiredSlotLevels({ openCount: openSell, targetCount: targetSell, openCountsKnown, gapLevels: gapSlots - halfGapBuy });
 
+        // Unreadable whitelist: getWhitelistFlags collapsed to all-off
+        // defaults, so neither the tilt inputs below nor any bounds
+        // prediction from them can be trusted — defer (resume), exactly
+        // like the pricing-signature gate's UNKNOWN handling.
+        if (!isMarketAdapterWhitelistReadable()) {
+            bot._log('[STALE-GEOMETRY] market-adapter whitelist unreadable — resuming persisted grid', 'debug');
+            return resume;
+        }
+        const snapshotDynamicWeights = (amaSnapshot?.dynamicWeights ?? null) as { trend?: unknown; minScaleSlots?: unknown } | null;
+        const snapshotRootBounds = (amaSnapshot?.asymmetricBounds ?? null) as { trend?: unknown; minScaleSlots?: unknown } | null;
         const expected = gridModule.resolveLiveMarketExpectedBounds({
             amaCenterPrice: amaCenter,
             marketPrice,
@@ -418,9 +429,21 @@ async function evaluateStaleGeometryGate(
             dynamicWeights: (amaSnapshot?.dynamicWeights ?? null) as never,
             rootAsymmetricBounds: (amaSnapshot?.asymmetricBounds ?? null) as never,
             maxAsymmetryFactor: (manager.config?.asymmetricBounds as { maxAsymmetryFactor?: unknown } | undefined)?.maxAsymmetryFactor,
+            // Guard/offset mirroring so a guard-held or retry generation
+            // is among the resolver's candidates (see
+            // resolveLiveMarketExpectedBounds): snapshot offset + the
+            // trend/min-scale-slots generation records.
+            gridPriceOffsetPct: (amaSnapshot as { gridPriceOffsetPct?: unknown } | null)?.gridPriceOffsetPct,
+            narrowingGuard: snapshotDynamicWeights
+                ? { trend: snapshotDynamicWeights.trend, minScaleSlots: snapshotDynamicWeights.minScaleSlots }
+                : snapshotRootBounds
+                    ? { trend: snapshotRootBounds.trend, minScaleSlots: snapshotRootBounds.minScaleSlots }
+                    : null,
+            configMinScaleSlots: (manager.config?.asymmetricBounds as { minScaleSlots?: unknown } | undefined)?.minScaleSlots,
         }) as {
             expectedMinPrice?: unknown;
             expectedMaxPrice?: unknown;
+            expectedBoundsCandidates?: Array<{ minPrice: number; maxPrice: number }>;
             outsideAmaBounds?: unknown;
             appliedSplit?: unknown;
         } | null;
@@ -451,6 +474,9 @@ async function evaluateStaleGeometryGate(
             genesisMaxPrice: genesisMax,
             expectedMinPrice: expected.expectedMinPrice,
             expectedMaxPrice: expected.expectedMaxPrice,
+            // Retry/guard geometries a generation under current inputs
+            // could also have produced — matching any of them is current.
+            expectedBoundsCandidates: expected.expectedBoundsCandidates,
             incrementPercent: view?.incrementPercent,
         });
         if (verdict.verdict === 'stale') {

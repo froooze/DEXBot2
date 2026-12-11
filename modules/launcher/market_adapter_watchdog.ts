@@ -11,7 +11,7 @@ import { readProcMemMB, readProcUptime } from './status_reporting.js';
 import { getActiveAmaBotFingerprint } from './monolithic_runtime.js';
 
 import { buildRuntimeScriptArgs, SCRIPTS_ROOT as DEFAULT_CODE_ROOT } from './runtime_entry.js';
-import { getErrorMessage } from '../utils/errors.js';
+import { getErrorMessage, getErrorCode } from '../utils/errors.js';
 import { withTimeout } from '../order/utils/timeout.js';
 import { getStorage } from '../storage/index.js';
 const storage = getStorage();
@@ -52,17 +52,24 @@ function createMarketAdapterWatchdog({
         return !!(_child && !_child.killed && _child.exitCode == null && _child.signalCode == null);
     }
 
-    function readLockPid() {
+    /**
+     * Lock pid, tri-state: the pid (0 when the file is missing or its pid
+     * is malformed), or null when the lock cannot be read at all
+     * (UNKNOWN ownership — a transient read error must never be treated
+     * as "holder dead" and unlink a live adapter's lock).
+     */
+    function readLockPid(): number | null {
         try {
             const info = readJSON(lockFile);
             return Number(info.pid) || 0;
-        } catch {
-            return 0;
+        } catch (err) {
+            return getErrorCode(err) === 'ENOENT' ? 0 : null;
         }
     }
 
     function removeLockIfNotLive() {
         const pid = readLockPid();
+        if (pid === null) return false;
         if (!pid || !isLikelyMarketAdapterProcess(pid)) {
             safeUnlink(lockFile)
             return true;

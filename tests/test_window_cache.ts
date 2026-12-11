@@ -3,11 +3,9 @@ const assert = require('assert');
 console.log('Running window_cache pruning tests');
 
 const {
-    unionQueriedRanges,
     canonicalizeQueriedRanges,
     rangesCoveredBy,
     coverageSatisfied,
-    compactCoverage,
     allQueriedRanges,
     verifiedAt,
     shardKeyForTimestamp,
@@ -17,7 +15,6 @@ const {
     buildFetchWindowsFromRange,
     runCachedWindows,
     TAIL_SETTLE_LAG_MS,
-    MAX_COVERAGE_SPANS,
     __test: {
         findMissingBucketRanges,
         findNeededBucketRanges,
@@ -28,10 +25,14 @@ const {
         readCacheChunk,
         loadBucketCache,
         settleCoverage,
+        fetchRangeWithRetry,
         GAP_SETTLE_HORIZON_MS,
         TAIL_REFRESH_HOURS,
     },
 } = require('../market_adapter/inputs/window_cache');
+// Legacy union/compact coverage bookkeeping lives in month_shards (the
+// candle cache above canonicalizes into segments instead).
+const { unionQueriedRanges, compactCoverage, MAX_COVERAGE_SPANS } = require('../market_adapter/utils/month_shards');
 
 const H = 3600 * 1000;
 // Fixed "now" so the settle horizon is deterministic.
@@ -532,6 +533,23 @@ function interiorGapCache(queried: { gte: number; lte: number }[]) {
         2,
         'a not-yet-settled frontier segment is not merged into history',
     );
+    // Decreasing-`at` successor: the later segment verifies near its close
+    // (21H for buckets closing up to 21H — inside the 6h lag for its tail),
+    // while its earlier neighbour was verified at 100H. Merging the
+    // successor under the predecessor's 100H would falsely settle buckets
+    // 15H..20H forever (and persist the false stamp). Both-settled-under-
+    // their-own-`at` is the only merge rule.
+    const decreasing = canonicalizeQueriedRanges([
+        { gte: 0, lte: 10 * H, at: 100 * H },
+        { gte: 11 * H, lte: 20 * H, at: 21 * H },
+    ], H, TAIL_SETTLE_LAG_MS);
+    assert.strictEqual(decreasing.length, 2, 'successor segment keeps its own (unsettled) verification time');
+    assert.strictEqual(decreasing[1].at, 21 * H, 'successor segment is not re-stamped with the predecessor at');
+    const neededAfterDecreasing = findNeededBucketRanges(0, 20 * H, H, [
+        { gte: 0, lte: 10 * H, at: 100 * H },
+        { gte: 11 * H, lte: 20 * H, at: 21 * H },
+    ]);
+    assert.strictEqual(neededAfterDecreasing[0].gte, 15 * H, 'buckets past the successor lag are still needed, not falsely settled');
     // Idempotent on its own output (the flush change-detection relies on it).
     const once = canonicalizeQueriedRanges([
         { gte: 0, lte: 10 * H, at: 100 },
@@ -606,6 +624,45 @@ async function emptySubrangeMaterializes() {
 
         const again = await runCachedWindows(opts(async () => { throw new Error('must not fetch: empty stretch is settled'); }));
         assert.deepStrictEqual(again, first, 'rerun over the materialized stretch is query-free and identical');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+async function monthBoundaryPredecessorSeeds() {
+    // A window starting exactly at a month boundary seeds its leading
+    // empty buckets from the immediately preceding bucket — which lives
+    // in the PREVIOUS month's shard. The scoped load extends one bucket
+    // before the window so that shard is opened; without it the leading
+    // buckets would stay absent-but-settled and never materialize.
+    const os = require('os');
+    const path = require('path');
+    const fs = require('fs');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wc-month-edge-test-'));
+    try {
+        const out = path.join(dir, 'pool_m_1h.json');
+        const isMatch = () => true;
+        const T = (s: string) => Date.parse(s);
+        const gte = T('2026-06-01T00:00:00.000Z');
+        const lte = gte + 72 * H;
+        persistCacheChunk(shardPathFor(out, '2026-05'), {
+            pool: '1.19.77', intervalSeconds: 3600, shard: '2026-05',
+            timeRange: { gte: new Date(gte - 24 * H).toISOString(), lte: new Date(gte).toISOString() },
+            queriedRanges: [],
+            fetchedAt: '2026-09-13T10:00:00.000Z',
+        }, [[gte - H, 7, 7, 7, 7, 3]]);
+        const first = await runCachedWindows({
+            windows: [{ index: 1, gte: new Date(gte).toISOString(), lte: new Date(lte).toISOString() }],
+            outPath: out, requestKey: {}, isMatch,
+            metaForWindow: (w: any) => ({
+                source: 'test', pool: '1.19.77', intervalSeconds: 3600,
+                timeRange: { gte: w.gte, lte: w.lte }, format: '[timestamp_ms, open, high, low, close, volume_A]',
+            }),
+            fetchRange: async () => [],
+            bucketMs: H, allowSubFetch: true, nowMs: T('2026-09-20T10:00:00.000Z'),
+        });
+        assert.strictEqual(first.length, 73, `month-boundary window fully materializes, got ${first.length}`);
+        assert.deepStrictEqual(first[0], [gte, 7, 7, 7, 7, 0], 'leading bucket seeded from the previous month shard predecessor');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -964,7 +1021,63 @@ async function shardFreshFetch() {
     }
 }
 
+async function externalAbortStopsRetries() {
+    // A sibling sub-fetch failure aborts the shared batch signal: the
+    // retry loop must stop at once (no further attempts issued) and a
+    // pre-aborted signal must not invoke the fetcher at all.
+    const controller = new AbortController();
+    let calls = 0;
+    const abortableFetch = (_gte: string, _lte: string, _w: unknown, signal?: AbortSignal) => new Promise((_resolve: any, reject: any) => {
+        calls++;
+        setTimeout(() => controller.abort(new Error('sibling failed')), 1);
+        signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
+    });
+    await assert.rejects(
+        fetchRangeWithRetry(abortableFetch, { gte: 'a', lte: 'b', window: null, label: 'Window 1/1', attempts: 3, signal: controller.signal }),
+        /aborted/,
+    );
+    assert.strictEqual(calls, 1, 'external abort stops the retry loop after the in-flight attempt');
+
+    const preAborted = new AbortController();
+    preAborted.abort(new Error('already dead'));
+    let preCalls = 0;
+    await assert.rejects(
+        fetchRangeWithRetry(async () => { preCalls++; return []; }, { gte: 'a', lte: 'b', window: null, label: 'Window 1/1', attempts: 3, signal: preAborted.signal }),
+        /already dead/,
+    );
+    assert.strictEqual(preCalls, 0, 'pre-aborted signal never invokes the fetcher');
+
+    // Timeout-linked attempts: the external signal reaches the fetcher
+    // through the per-attempt timeout controller (linked, not verbatim).
+    const linkedController = new AbortController();
+    let linkedCalls = 0;
+    let sawLinkedSignal = false;
+    await assert.rejects(
+        fetchRangeWithRetry((_g: string, _l: string, _w: unknown, signal?: AbortSignal) => new Promise((_res: any, reject: any) => {
+            linkedCalls++;
+            sawLinkedSignal = !!signal;
+            setTimeout(() => linkedController.abort(new Error('sibling timed-batch failed')), 1);
+            signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
+        }), { gte: 'a', lte: 'b', window: null, label: 'Window 1/1', attempts: 3, timeoutMs: 60_000, signal: linkedController.signal }),
+        /aborted/,
+    );
+    assert.strictEqual(linkedCalls, 1, 'linked external abort also stops retries');
+    assert.ok(sawLinkedSignal, 'fetcher receives a signal when timeout linking is active');
+
+    // Ordinary failures still retry as before.
+    let flakyCalls = 0;
+    const flaky = await fetchRangeWithRetry(async () => {
+        flakyCalls++;
+        if (flakyCalls === 1) throw new Error('transient');
+        return [[0, 1, 1, 1, 1, 0]];
+    }, { gte: 'a', lte: 'b', window: null, label: 'Window 1/1', attempts: 2 });
+    assert.strictEqual(flakyCalls, 2, 'ordinary failure retries');
+    assert.strictEqual((flaky.candles as any[]).length, 1);
+}
+
 (async () => {
+    await externalAbortStopsRetries();
+    await monthBoundaryPredecessorSeeds();
     await emptySubrangeMaterializes();
     await manyHolesCoarsenNotFullFetch();
     await tailRefreshConverges();

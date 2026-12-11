@@ -26,7 +26,7 @@ import { calculateGapSlots } from '../modules/order/utils/math.js';
 import { parseSlotIndex } from '../modules/order/utils/slot.js';
 import { ORDER_TYPES, ORDER_STATES, MARKET_ADAPTER } from '../modules/constants.js';
 import { applyAsymmetricBounds } from '../market_adapter/core/asymmetric_bounds.js';
-import { resolvePersistedGridBasis, resolvePersistedGridMarketBased } from '../modules/order/genesis_policy.js';
+import { resolvePersistedGridBasis } from '../modules/order/genesis_policy.js';
 import { PATHS } from '../modules/paths.js';
 import { getWhitelistFlags } from '../modules/market_adapter_whitelist.js';
 import { getStorage } from '../modules/storage/index.js';
@@ -716,6 +716,12 @@ function analyzeOrder(botData: GridSnapshot, config: BotConfig, botKey: string):
    */
   const _dynamicWeight = buildDynamicWeightInfo(botKey, config);
   const _ab = computeGridRangeScalingDisplay(config, _dynamicWeight);
+  // Persisted generation basis, resolved once per row (tri-state in
+  // genesis_policy; whitelist flag read once here).
+  const _gridBasis = resolvePersistedGridBasis(
+    botData.debugInputs?.config,
+    getWhitelistFlags(botKey).asymmetricBounds === true
+  );
   let gridPriceValue: unknown = null;
   let gridPriceLabel: unknown = null;
   let gridPriceStale = false;
@@ -800,15 +806,10 @@ function analyzeOrder(botData: GridSnapshot, config: BotConfig, botKey: string):
     // Persisted generation basis: market-based retry vs AMA-based first pass
     // (centralized predicate in genesis_policy; whitelist flag passed in).
     // Tri-state: rows without basis evidence are `unknown`, and
-    // gridMarketBased stays their market-only projection for compat.
-    gridBasis: resolvePersistedGridBasis(
-      botData.debugInputs?.config,
-      getWhitelistFlags(botKey).asymmetricBounds === true
-    ),
-    gridMarketBased: resolvePersistedGridMarketBased(
-      botData.debugInputs?.config,
-      getWhitelistFlags(botKey).asymmetricBounds === true
-    ),
+    // gridMarketBased stays their market-only projection for compat,
+    // derived from the one tri-state result above.
+    gridBasis: _gridBasis,
+    gridMarketBased: _gridBasis === 'market',
   };
 }
 

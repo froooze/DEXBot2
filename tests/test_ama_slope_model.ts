@@ -526,8 +526,8 @@ function testSlopeOffsetIsNotPercentileClipped() {
 
     const legacy = computeAmaSlopeWeights(values, 0, { ...base, clipThreshold: 0.001 } as any);
     assert.strictEqual(legacy.rawSlopeOffset, 0.5, 'legacy clipThreshold opt is ignored');
-    assert.strictEqual(legacy.clippedSlopePct, legacy.slopePct, 'clippedSlopePct now mirrors slopePct');
     assert.strictEqual(legacy.slopeOffset, 0.5);
+    assert.ok(!('clippedSlopePct' in legacy), 'no clipped-slope field remains on the result shape');
 }
 
 // ─── Run ─────────────────────────────────────────────────────────────────────
