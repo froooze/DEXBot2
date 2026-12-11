@@ -1519,16 +1519,16 @@ function formatAnalysis(analysisInput: JsonObj): string {
         : '';
       const boundsCore = `${colors.buy}${minStr}${colors.reset} - ${colors.sell}${maxStr}${colors.reset}${pctStr}`;
       // Generation basis is kept visually separate: market-based
-      // generations (live-pool retry) get bracketed bounds so they cannot
-      // be mistaken for the AMA-based tilted bounds shown here, and rows
+      // generations (live-pool retry) get bracketed, badged bounds so they
+      // cannot be mistaken for the AMA-based tilted bounds shown here, and rows
       // whose persisted snapshot carries no basis evidence are marked
       // unknown instead of silently reading as AMA-based. Analyses built
       // without gridBasis (older callers/tests) fall back to the boolean.
       const gridBasis = analysis.gridBasis ?? (analysis.gridMarketBased ? 'market' : 'ama');
       if (gridBasis === 'market') {
-        lines.push(`   Bounds: [${boundsCore}]`);
+        lines.push(`   Bounds: [${boundsCore}] (market)`);
       } else if (gridBasis === 'unknown') {
-        lines.push(`   Bounds: ${boundsCore} (basis unknown)`);
+        lines.push(`   Bounds: ${boundsCore} (unknown)`);
       } else {
         lines.push(`   Bounds: ${boundsCore}`);
       }

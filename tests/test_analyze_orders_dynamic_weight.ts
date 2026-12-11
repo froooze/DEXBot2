@@ -971,6 +971,7 @@ function testFormatAnalysisBoundsBracketedForMarketBased() {
   assert.ok(marketLine, 'market-based report should render a Bounds line');
   assert.ok(marketLine.includes('Bounds: ['), 'market-based bounds are bracketed');
   assert.ok(marketLine.includes('(-24.6%)]'), 'bracket closes after the asymmetry pct');
+  assert.ok(marketLine.includes('(-24.6%)] (market)'), 'market-based bounds carry the (market) badge after the bracket');
 
   const amaLine = stripColorCodes(formatAnalysis(makeMockAnalysis({
     asymmetricBounds,
@@ -1049,15 +1050,18 @@ function testFormatAnalysisBoundsBasisStates() {
   // Unknown basis is visibly marked and unbracketed.
   const unknownLine = boundsLine({ gridBasis: 'unknown', gridMarketBased: false });
   assert.ok(unknownLine, 'unknown-basis report should render a Bounds line');
-  assert.ok(unknownLine.includes('(basis unknown)'), 'unknown basis is marked on the Bounds line');
+  assert.ok(unknownLine.includes('(unknown)'), 'unknown basis is marked on the Bounds line');
   assert.ok(!unknownLine.includes('['), 'unknown basis is not bracketed like market-based');
+  assert.ok(!unknownLine.includes('(market)'), 'unknown basis carries no market badge');
 
   // The tri-state field wins over the legacy boolean when both are present.
   const marketLine = boundsLine({ gridBasis: 'market', gridMarketBased: false });
   assert.ok(marketLine.includes('Bounds: ['), 'market tri-state brackets even with boolean false');
+  assert.ok(marketLine.includes('] (market)'), 'market tri-state carries the (market) badge');
   const amaLine = boundsLine({ gridBasis: 'ama', gridMarketBased: true });
   assert.ok(!amaLine.includes('['), 'ama tri-state stays unbracketed even with boolean true');
-  assert.ok(!amaLine.includes('basis unknown'), 'ama tri-state carries no unknown marker');
+  assert.ok(!amaLine.includes('(unknown)'), 'ama tri-state carries no unknown marker');
+  assert.ok(!amaLine.includes('(market)'), 'ama tri-state carries no market badge');
 }
 
 async function main() {
