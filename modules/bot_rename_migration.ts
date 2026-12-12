@@ -54,7 +54,7 @@ const storage = getStorage();
 type Obj = UnknownRecord;
 type Lock = ReturnType<typeof acquirePathLockSync>;
 
-export interface BotRenameIdentity {
+interface BotRenameIdentity {
   /** Old sanitized key (source of key-keyed state). */
   oldKey: string;
   /** New sanitized key (target of key-keyed state). */

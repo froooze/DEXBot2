@@ -32,9 +32,9 @@
  */
 
 /** What a timing window means. See the module doc for the definitions. */
-export type TimingClass = 'external' | 'bound' | 'policy' | 'self-healing';
+type TimingClass = 'external' | 'bound' | 'policy' | 'self-healing';
 
-export interface TimingClassification {
+interface TimingClassification {
     /** What kind of thing this window is. */
     kind: TimingClass;
     /** Why it exists, in one line. */

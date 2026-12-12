@@ -19,7 +19,7 @@ function matchUnlockNodeArgs(args: string[]): boolean {
     return matchNodeScriptArgs(args, UNLOCK_SCRIPT_BASENAMES);
 }
 
-export type MonolithicConflictState =
+type MonolithicConflictState =
     | { status: 'absent'; pidFile: string }
     | { status: 'running'; pid: number; pidFile: string }
     | { status: 'unknown'; pidFile: string; reason: string; pid?: number };

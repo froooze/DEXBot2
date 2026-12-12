@@ -35,6 +35,7 @@ modules/
 ├── credit_pricing.ts              credit/debt pricing helpers
 ├── cr_planner.ts                  collateral-ratio planning
 ├── version_notice.ts              passive npm-registry version check + status line
+├── git_remote_url.ts              git remote-URL parse/redact (shared by version notice + updater)
 ├── cli_start_onboarding.ts        first-run setup routing for `dexbot start`
 ├── cli_start_output.ts            launcher notice formatting
 ├── cli_colors.ts                  shared CLI color palette + `colorize()`
@@ -108,6 +109,7 @@ modules/
 │   ├── grid_reconcile.ts          startup grid reconciliation (docs/GRID_RECONCILE.md)
 │   ├── grid_reconcile_internal.ts internal grid reconciliation helpers
 │   ├── placement_lock.ts          exclusive chain-mutating region: FIFO lease, non-reentrant, bounded wait
+│   ├── recovery_broadcast_mutex.ts synchronous fence between COW broadcasts and structural recovery
 │   ├── index.ts                   barrel export
 │   ├── logger.ts                  order-scoped logging
 │   ├── logger_state.ts            logger state management
@@ -139,6 +141,7 @@ modules/
 │   ├── market_adapter_runtime.ts  adapter process lifecycle
 │   ├── market_adapter_watchdog.ts adapter process watchdog
 │   ├── monolithic_runtime.ts      monolithic bot runtime
+│   ├── monolithic_conflict.ts     monolithic-vs-PM2 controller conflict probe (exit 73)
 │   ├── runtime_entry.ts           bot process entry
 │   ├── runtime_mode.ts            runtime mode detection and status routing
 │   ├── status_reporting.ts        process status reporter
@@ -153,8 +156,20 @@ modules/
 │   ├── subscriptions.ts           event subscriptions
 │   ├── resolvers.ts               operation/object resolvers
 │   ├── tx/                        transaction building
+│   │   ├── builder.ts             transaction builder
+│   │   └── tx_cache.ts            builder fee/tx cache
 │   ├── serial/                    serialization
+│   │   ├── index.ts               barrel export
+│   │   ├── chain_constants.ts     chain id / address prefix / precision constants
+│   │   ├── lazy_buffer.ts         lazy Node Buffer accessor (keeps node:buffer out of browser bundles)
+│   │   ├── operations.ts          operation serializers
+│   │   ├── serializer.ts          serializer core
+│   │   └── types.ts               protocol type codecs
 │   └── crypto/                    cryptographic primitives
+│       ├── ecc.ts                 Node ECC (sync, Buffer)
+│       ├── ecc.browser.ts         browser ECC (async, Uint8Array)
+│       ├── ecc_core.ts            platform-neutral ECC core shared by ecc.ts / ecc.browser.ts
+│       └── ecc_selector.ts        platform ECC selector
 │
 └── utils/
     ├── asset_symbols.ts           asset symbol/object-id canonicalization helpers

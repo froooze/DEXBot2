@@ -635,7 +635,7 @@ interface GridHealthResult extends UnknownRecord {
 }
 
 /** Fail-closed bootstrap fund-drift state exposed for monitoring; escalation does not unblock CREATE. */
-export interface BootstrapFundDriftMetrics {
+interface BootstrapFundDriftMetrics {
     reason: string;
     detectedAt: number;
     /** Observed CREATE-blocking checks, not necessarily COW cycles. */

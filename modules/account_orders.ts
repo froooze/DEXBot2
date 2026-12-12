@@ -154,7 +154,7 @@ function cloneForDebug(value: unknown, seen: WeakSet<object> = new WeakSet()): u
  * loadPersistedGridBasis. Null values are meaningful (tilt removed on
  * the market-based retry) and are preserved as-is.
  */
-export const GRID_BASIS_CONFIG_KEYS = [
+const GRID_BASIS_CONFIG_KEYS = [
     'gridPrice',
     'configuredMinPrice',
     'configuredMaxPrice',

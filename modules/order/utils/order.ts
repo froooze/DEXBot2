@@ -3364,7 +3364,7 @@ function validateIndexes(grid: Map<string, ManagedOrder>, indexes: Record<string
 // SECTION 9: ORDER COMPARISON & DELTA
 // ================================================================================
 
-export interface ComparePrecisionHints {
+interface ComparePrecisionHints {
     buyPrecision?: number;
     sellPrecision?: number;
     defaultPrecision?: number;
@@ -3373,7 +3373,7 @@ export interface ComparePrecisionHints {
     sizeRelativeTolerance?: number;
 }
 
-export interface ComparePrecisionHintsWrapper {
+interface ComparePrecisionHintsWrapper {
     precisions?: ComparePrecisionHints;
     comparePrecisions?: ComparePrecisionHints;
 }

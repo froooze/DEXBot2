@@ -23,7 +23,7 @@ import { ORDER_STATES } from './constants.js';
  * bootstrap / post-reset / orphan handoffs have no such read and use the
  * batch order instead (account history is oldest-first).
  */
-export function fillOrderId(value: unknown): string | null {
+function fillOrderId(value: unknown): string | null {
     const op = (value as { op?: unknown[] } | null)?.op?.[1] as { order_id?: unknown } | undefined;
     const id = op?.order_id ?? (value as { orderId?: unknown } | null)?.orderId;
     return id != null ? String(id) : null;
@@ -39,7 +39,7 @@ export function fillOrderCounts(fills: readonly unknown[]): Map<string, number> 
     return counts;
 }
 
-export function partialFillIndexes(fills: readonly unknown[]): Set<number> {
+function partialFillIndexes(fills: readonly unknown[]): Set<number> {
     const lastByOrder = new Map<string, number>();
     for (let i = 0; i < fills.length; i++) {
         const id = fillOrderId(fills[i]);
@@ -102,7 +102,7 @@ const { readOpenOrdersGuarded } = chainOrders;
 
 type ChainOrdersLike = typeof chainOrders;
 
-export interface DrainedFillDecision {
+interface DrainedFillDecision {
     fill: IncomingFill;
     index: number;
     processable: boolean;

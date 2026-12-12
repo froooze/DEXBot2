@@ -572,7 +572,7 @@ function getBotShareSync(account: string | undefined, botName: string | undefine
  * the many callers from drifting on account/bot/asset key resolution.
  * Returns {buy: 1, sell: 1} for unregistered/single-bot accounts.
  */
-export interface BotShareConfigLike {
+interface BotShareConfigLike {
     preferredAccount?: string | null;
     account?: string | null;
     botKey?: string | null;

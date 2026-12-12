@@ -127,10 +127,11 @@ function isServiceApp(app: SupervisedApp | null | undefined): boolean {
     return name === 'dexbot-update' || name === 'dexbot-adapter';
 }
 
+// Canonical launcher log-dir helper (monolithic_runtime re-exports it for
+// unlock.ts). NodeStorageAdapter.ensureDir is mkdirSync(recursive), which is
+// an idempotent no-op when the directory already exists.
 function ensureLogDir() {
-    if (!storage.exists(PATHS.LOGS_DIR)) {
-        ensureDir(PATHS.LOGS_DIR);
-    }
+    ensureDir(PATHS.LOGS_DIR);
 }
 
 function loadActiveBots(explicitBots: BotEntry[] | null | undefined): BotEntry[] {
@@ -1184,5 +1185,5 @@ function createBotSupervisor({
     };
 }
 
-export { createBotSupervisor, SOCKET_PATH, parseCronExpression, getNextCronDate, forwardSignal, isPidAlive, waitForPidExit, candidateRuntimeScriptPaths, pidMatchesScriptCandidates, pidMatchesScriptCandidatesStrict, isNodeProcessWithExactScript, isNodeProcessWithExactScriptStrict, readMarketAdapterLockPid, stopMarketAdapterFromLock, usesAmaGridPrice, waitForChildSpawn, formatUptime }
+export { createBotSupervisor, SOCKET_PATH, parseCronExpression, getNextCronDate, forwardSignal, isPidAlive, waitForPidExit, candidateRuntimeScriptPaths, pidMatchesScriptCandidates, isNodeProcessWithExactScript, isNodeProcessWithExactScriptStrict, readMarketAdapterLockPid, stopMarketAdapterFromLock, usesAmaGridPrice, waitForChildSpawn, formatUptime, ensureLogDir }
 

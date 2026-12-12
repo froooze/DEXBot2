@@ -27,6 +27,7 @@ import { Config } from '../config.js';
 import { loadSettingsFile, resolveRawBotEntries } from '../bot_settings.js';
 import { isSameBotName } from '../utils/sanitize_key.js';
 import { normalizeControlTarget, readLiveMonolithicPid, botNotFoundMessage, statusIgnoresTargetMessage } from './monolithic_runtime.js';
+import { getProcessDiscovery } from '../process_discovery.js';
 
 const storage = getStorage();
 
@@ -112,15 +113,12 @@ export function resolveStatusRoute(info: RuntimeInfo): StatusRoute {
     return 'empty';
 }
 
+// Canonical liveness semantics live in ProcessDiscovery.isAlive (EPERM/EACCES
+// both prove existence; ESRCH proves absence; anything else throws). The sole
+// call site below sits inside try/catch, so an unknown error reads as
+// not-alive for status purposes instead of aborting the probe.
 function isPidAlive(pid: number): boolean {
-    if (!Number.isInteger(pid) || pid <= 0) return false;
-    try {
-        process.kill(pid, 0);
-        return true;
-    } catch (err) {
-        // A live process owned by another user still exists (EACCES).
-        return (err as NodeJS.ErrnoException)?.code === 'EACCES';
-    }
+    return getProcessDiscovery().isAlive(pid);
 }
 
 /**

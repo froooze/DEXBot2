@@ -28,9 +28,9 @@
  * the operator's own SSH setup for that remote).
  */
 
-export type GitRemoteTransport = 'ssh' | 'https' | 'http' | 'git' | 'other';
+type GitRemoteTransport = 'ssh' | 'https' | 'http' | 'git' | 'other';
 
-export interface ParsedGitRemote {
+interface ParsedGitRemote {
     transport: GitRemoteTransport;
     /** Lowercased hostname (`github.com`), `www.` prefix and trailing dot removed. */
     host: string;

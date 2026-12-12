@@ -513,7 +513,7 @@ export function normalizePricingSignature(raw: unknown): PricingSignature | null
 /** Generation basis of a persisted grid snapshot. `unknown` means the row
  * carries no usable basis evidence (e.g. persisted by a restore path that
  * never recorded it) — displays must not present it as AMA-based. */
-export type PersistedGridBasis = 'ama' | 'market' | 'unknown';
+type PersistedGridBasis = 'ama' | 'market' | 'unknown';
 
 export function resolvePersistedGridBasis(persistedConfig: unknown, asymmetricBoundsWhitelisted: boolean): PersistedGridBasis {
     if (!isUnknownRecord(persistedConfig)) return 'unknown';

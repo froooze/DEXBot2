@@ -94,7 +94,7 @@ export function recomputeUnmappedStartupOrderIds(
  * The persisted-grid reload path does NOT reset it; the full reconcile path
  * (`reconcileGridOrders`) does, matching where a conflict is first seen.
  */
-export function publishUnmappedStartupOrderSnapshot(
+function publishUnmappedStartupOrderSnapshot(
     manager: OrderManagerLike | null | undefined,
     unmapped: string[],
     options: { resetPending?: boolean } = {}

@@ -12,7 +12,7 @@
  * - Detects and flags out-of-spread conditions
  *
  * ===============================================================================
- * TABLE OF CONTENTS - Grid Functions (34 exports + internal helpers)
+ * TABLE OF CONTENTS - Grid Functions (37 exports + internal helpers)
  * ===============================================================================
  *
  * CONFIGURATION & CALCULATION (2 functions)
@@ -88,6 +88,11 @@
  * REBUILD FILL ANCHOR (2 functions)
  *  36. anchorRebuildBoundaryToLastFill(...) - Anchor a rebuilt boundary to the last fill
  *  37. applyRebuildFillAnchor(...) - Apply the anchor and re-type the rails for it
+ *
+ * LIVE RECENTER BOUNDS & SPREAD MEASUREMENT (3 functions)
+ *  38. resolveLiveRecenterBounds(...) - 1:2 near/far split bounds for a live-market recenter
+ *  39. resolveLiveMarketExpectedBounds(...) - Expected bounds + generation candidates for the stale-geometry gate
+ *  40. measureSpreadExcess(manager) - Current vs nominal spread excess measurement
  *
  * ===============================================================================
  *

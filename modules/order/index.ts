@@ -42,6 +42,14 @@
  * 10. grid_reconcile.ts - Grid reconciliation against chain (startup + maintenance)
  * 11. strategy.ts - StrategyEngine class (boundary-crawl rebalancing, target grid)
  * 12. sync_engine.ts - Real-time blockchain synchronization
+ * 13. lifecycle.ts - One record per slot: chain existence, phase, evidence, clocks
+ * 14. fill_ledger.ts - Fill identity, traded-side resolution, booked membership
+ * 15. genesis_policy.ts - Missing-ladder refusal + rebuild policy
+ * 16. grid_reconcile_internal.ts - Internal grid reconciliation helpers
+ * 17. placement_lock.ts - Exclusive chain-mutating region (FIFO lease, non-reentrant, bounded wait)
+ * 18. processed_fill_store.ts - Fill deduplication persistence
+ * 19. recovery_broadcast_mutex.ts - Synchronous fence between COW broadcasts and structural recovery
+ * 20. logger_state.ts - Logger state-change detection
  *
  * ===============================================================================
  */

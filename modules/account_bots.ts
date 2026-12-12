@@ -32,7 +32,7 @@
  *   loadBotsConfig, saveBotsConfig, listBots, selectBotIndex,
  *   saveGeneralSettings, isMultiplierString,
  *   colorPriceRangeValue, colorMultiplierInput,
- *   isPercentageString, colorPercentageInput,
+ *   colorPercentageInput,
  *   isDynamicPriceSource, colorStartPriceValue,
  *   colorBooleanFlag,
  *   parseCronToDelta, deltaToCron,
@@ -108,7 +108,7 @@ import { buildRenameIdentity, migrateBotStateOnRename, summarizeRenameMigration 
 import { mergeSettings } from './settings_merge.js';
 import { getErrorMessage, getErrorCode } from './utils/errors.js';
 import { normalizeAssetSymbol } from './utils/asset_symbols.js';
-import { roundToDecimals, parseRelativeMultiplier } from './order/utils/math.js';
+import { roundToDecimals, parseRelativeMultiplier, isPercentageString } from './order/utils/math.js';
 import { CLI_COLORS } from './cli_colors.js';
 import { displayWidth, padDisplay } from './utils/text_width.js';
 const storage = getStorage();
@@ -491,15 +491,6 @@ function colorMultiplierInput(value: string): string {
         return `${COLORS.green}${value}${COLORS.reset}`;
     }
     return `${COLORS.red}${value}${COLORS.reset}`;
-}
-
-/**
- * Checks if a value is a percentage string (e.g. "50%").
- * @param {*} value - The value to check.
- * @returns {boolean} True if it's a percentage string.
- */
-function isPercentageString(value: unknown): boolean {
-    return typeof value === 'string' && /^[-+]?[0-9]+(?:\.[0-9]+)?%$/.test(value.trim());
 }
 
 /**

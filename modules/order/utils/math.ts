@@ -179,13 +179,21 @@ function isExplicitZeroAllocation(value: unknown) {
 }
 
 /**
- * Check if a value is a percentage string (ends with '%').
- * 
+ * Check if a value is a percentage string (canonical — the one implementation;
+ * account_bots previously kept a divergent local copy, now deleted).
+ *
+ * Plain-decimal numeric form only ("50%", "12.5%", ".5%"), trimmed — the
+ * strictest of the former variants (cr_planner already gated on this exact
+ * shape). Non-numeric strings ending in '%' ("abc%") and exotic parseable
+ * forms ("5.%", "5e2%") are NOT percentages; no validated config value uses
+ * those forms, and downstream parsers already rejected the non-numeric ones
+ * with null/false.
+ *
  * @param {*} v - Value to test
- * @returns {boolean} True if v is a string ending with '%'
+ * @returns {boolean} True if v is a string holding a number followed by '%'
  */
 function isPercentageString(v: unknown): v is string {
-    return typeof v === 'string' && v.trim().endsWith('%');
+    return typeof v === 'string' && /^(?:\d+(?:\.\d+)?|\.\d+)%$/.test(v.trim());
 }
 
 /**

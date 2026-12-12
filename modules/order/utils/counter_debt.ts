@@ -41,7 +41,7 @@ function safeWarn(manager: OrderManagerLike, msg: string): void {
     try { manager.logger?.log?.(msg, 'warn'); } catch { /* best-effort */ }
 }
 
-export interface CounterFillInput {
+interface CounterFillInput {
     id?: string;
     type?: string;
     price?: number;
