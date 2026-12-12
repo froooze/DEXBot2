@@ -2267,6 +2267,12 @@ function considerGridPriceInvariantEscalation(bot: BotLike, slotId: unknown, pri
     const lastAt = Number(bot?._lastGridPriceInvariantResyncAt) || 0;
     if (now - lastAt < cooldownMs) return streak;
     bot._lastGridPriceInvariantResyncAt = now;
+    // Attempt stamp is NOT restored on a dropped fire (below): after a
+    // restore, every subsequent rejecting batch would re-enter here, and
+    // the error log must stay throttled to the cooldown cadence even
+    // though the escalation itself retries.
+    const prevAttemptAt = Number((bot as any)._lastGridPriceInvariantResyncAttemptAt) || 0;
+    (bot as any)._lastGridPriceInvariantResyncAttemptAt = now;
 
     const expected = inv?.expected != null ? Number(inv.expected) : NaN;
     const actual = Number(price);
@@ -2275,15 +2281,23 @@ function considerGridPriceInvariantEscalation(bot: BotLike, slotId: unknown, pri
         `${Number.isFinite(actual) ? Format.formatPrice6(actual) : 'n/a'} ` +
         `(genesis ${Number.isFinite(expected) ? Format.formatPrice6(expected) : 'n/a'}); ` +
         `requesting structural resync to repair the slot`,
-        'error'
+        (prevAttemptAt === 0 || now - prevAttemptAt >= cooldownMs) ? 'error' : 'debug'
     );
-    fireStructuralResync(bot, 'grid-price-invariant-violation', {
+    const fired = fireStructuralResync(bot, 'grid-price-invariant-violation', {
         slotId: String(slotId),
         expected: Number.isFinite(expected) ? expected : null,
         actual: Number.isFinite(actual) ? actual : null,
         site,
         streak,
     }, '[GRID-PRICE-INVARIANT] Structural resync request failed');
+    // Same stamp discipline as the deferred-hold escalation: un-consume the
+    // cooldown stamp if the handler dropped the request outright, so the
+    // still-violating slot re-escalates on a later batch.
+    void Promise.resolve(fired as unknown).then((result: any) => {
+        if (result?.skipped && !result?.requeued && (bot as any)._lastGridPriceInvariantResyncAt === now) {
+            (bot as any)._lastGridPriceInvariantResyncAt = lastAt;
+        }
+    }).catch(() => { /* fireStructuralResync already logs scheduling failures */ });
     return streak;
 }
 

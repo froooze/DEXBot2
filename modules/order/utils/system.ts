@@ -3919,12 +3919,17 @@ export function fireStructuralResync(
     details: Record<string, unknown>,
     errorLabel: string,
     level: string = 'error',
-): void {
+) {
     try {
         const res = bot.manager?.requestStructuralGridResync?.(reason, details);
         res?.catch?.((err: unknown) => bot.manager?.logger?.log?.(`${errorLabel}: ${getErrorMessage(err)}`, level));
+        // Returned for callers that stamp a cooldown BEFORE firing: they can
+        // observe a `{skipped, requeued:false}` outcome and un-consume the
+        // stamp instead of losing the escalation for the whole cooldown.
+        return res;
     } catch (err) {
         bot.manager?.logger?.log?.(`${errorLabel}: ${getErrorMessage(err)}`, level);
+        return undefined;
     }
 }
 

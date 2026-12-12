@@ -178,6 +178,9 @@ class DEXBot implements BotLike {
     _triggerDebounceTimer: ReturnType<typeof setTimeout> | null;
     _deferredGridResyncTimer: ReturnType<typeof setTimeout> | null;
     _maintenanceIdleTimer: ReturnType<typeof setTimeout> | null;
+    _deferredGridResyncPendingOptions: Record<string, unknown> | null;
+    _deferredGridResyncPendingTrigger: boolean;
+    _maintenanceIdlePending: { context: string; options: Record<string, unknown> } | null;
     _mainLoopActive: boolean;
     _mainLoopPromise: Promise<unknown> | null;
     _creditRuntime: CreditRuntimeLike | null;
@@ -211,6 +214,9 @@ class DEXBot implements BotLike {
     _credentialRecoveryDeferredTimer!: ReturnType<typeof setTimeout> | null;
     _structuralGridResyncTimer!: ReturnType<typeof setTimeout> | null;
     _structuralGridResyncRunning: number = 0;
+    _structuralGridResyncActiveReason: string | null = null;
+    _structuralGridResyncFollowUp: { reason: string; details: Record<string, unknown> } | null = null;
+    _structuralGridResyncFollowUpChain: number = 0;
     _dustHealthCheckTimer: ReturnType<typeof setInterval> | null;
     _lastBroadcastHeartbeatAt: number | undefined;
     _lastDeferredDustCount: number;
@@ -230,6 +236,7 @@ class DEXBot implements BotLike {
     _gridReconcileModule: unknown;
     _lastDeferredHoldResyncAt!: number;
     _lastGridPriceInvariantResyncAt!: number;
+    _lastGridPriceInvariantResyncAttemptAt!: number;
     _lastHeldChainOrderSignature!: string | null;
     _lastHeldChainOrderSignatureSince!: number;
     _lastHeldChainOrderWarnAt!: number;
@@ -378,6 +385,9 @@ class DEXBot implements BotLike {
         this._triggerDebounceTimer = null;
         this._deferredGridResyncTimer = null;
         this._maintenanceIdleTimer = null;
+        this._deferredGridResyncPendingOptions = null;
+        this._deferredGridResyncPendingTrigger = false;
+        this._maintenanceIdlePending = null;
         this._mainLoopActive = false;
         this._mainLoopPromise = null;
         this._creditRuntime = null;
@@ -2288,11 +2298,17 @@ class DEXBot implements BotLike {
             clearTimeout(this._deferredGridResyncTimer);
             this._deferredGridResyncTimer = null;
         }
+        this._deferredGridResyncPendingOptions = null;
+        this._deferredGridResyncPendingTrigger = false;
 
         if (this._maintenanceIdleTimer) {
             clearTimeout(this._maintenanceIdleTimer);
             this._maintenanceIdleTimer = null;
         }
+        this._maintenanceIdlePending = null;
+        this._structuralGridResyncFollowUp = null;
+        this._structuralGridResyncActiveReason = null;
+        this._structuralGridResyncFollowUpChain = 0;
 
         if (this._spreadRecheckTimer) {
             clearTimeout(this._spreadRecheckTimer);

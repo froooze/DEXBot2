@@ -262,6 +262,282 @@ async function testRunningResyncRearmsOneOwnershipFollowup() {
 }
 
 // ---------------------------------------------------------------------------
+// 2c. A DISTINCT request made during a running resync queues one bounded
+// follow-up instead of being dropped; a same-reason repeat of the follow-up
+// itself does not chain a third run.
+// ---------------------------------------------------------------------------
+async function testDistinctRequestDuringRunQueuesFollowup() {
+    console.log('\n[2c] a distinct request during a running resync queues one follow-up');
+    const { bot, calls } = makeBot('test_structural_resync_distinct_followup');
+    bot._wireStructuralGridResyncRequest();
+    let innerResult: any = null;
+    let innerRepeatResult: any = null;
+    let innerDistinctResult: any = null;
+    let reloadCount = 0;
+    bot._recoverFromPersistedGrid = async () => {
+        calls.push('reload');
+        reloadCount += 1;
+        if (reloadCount === 1) {
+            innerResult = await bot.manager.requestStructuralGridResync('deferred-hold-stale', { heldCount: 3 });
+        } else if (reloadCount === 2) {
+            innerRepeatResult = await bot.manager.requestStructuralGridResync('deferred-hold-stale', { heldCount: 3 });
+            // Distinct reason during the FOLLOW-UP run: the one-per-episode
+            // chain budget is already consumed, so this must not chain.
+            innerDistinctResult = await bot.manager.requestStructuralGridResync('boundary-at-rail-edge', {});
+        }
+        return { success: true };
+    };
+
+    await bot.manager.requestStructuralGridResync('fund invariant drift', {});
+    await waitFor(() => calls.length >= 2, 'the coalesced distinct follow-up');
+    await sleep(50);
+    check('distinct during-run request reports requeued', Boolean(innerResult?.requeued), true);
+    check('exactly one follow-up ran', calls, ['reload', 'reload']);
+    check('same-reason repeat during the follow-up is not requeued', Boolean(innerRepeatResult?.requeued), false);
+    check('distinct request during the follow-up exceeds the chain budget', Boolean(innerDistinctResult?.requeued), false);
+    check('no third resync chained', Boolean(bot._structuralGridResyncTimer), false);
+    check('follow-up slot cleared', bot._structuralGridResyncFollowUp ?? null, null);
+}
+
+// ---------------------------------------------------------------------------
+// 2d. A same-reason repeat during a running resync stays dropped: the active
+// resync already carries that exact condition.
+// ---------------------------------------------------------------------------
+async function testSameReasonDuplicateDuringRunNotQueued() {
+    console.log('\n[2d] a same-reason repeat during a running resync stays dropped');
+    const { bot, calls } = makeBot('test_structural_resync_same_reason');
+    bot._wireStructuralGridResyncRequest();
+    let innerResult: any = null;
+    bot._recoverFromPersistedGrid = async () => {
+        calls.push('reload');
+        innerResult = await bot.manager.requestStructuralGridResync('fund invariant drift', {});
+        return { success: true };
+    };
+
+    await bot.manager.requestStructuralGridResync('fund invariant drift', {});
+    await waitFor(() => calls.length >= 1, 'the first reload');
+    await sleep(50);
+    check('same-reason repeat is skipped', Boolean(innerResult?.skipped), true);
+    check('same-reason repeat is not requeued', Boolean(innerResult?.requeued), false);
+    check('no follow-up reload ran', calls, ['reload']);
+}
+
+// ---------------------------------------------------------------------------
+// 2e. The deferred-hold escalation stamps its cooldown BEFORE firing; fired
+// mid-resync it must land in the follow-up slot, not vanish with the stamp.
+// ---------------------------------------------------------------------------
+async function testDeferredHoldEscalationDuringRunIsQueued() {
+    console.log('\n[2e] a deferred-hold escalation fired mid-resync is queued, not lost with its stamp');
+    const { bot, calls } = makeBot('test_structural_resync_deferred_hold_followup');
+    bot._wireStructuralGridResyncRequest();
+    const { considerDeferredHoldEscalation } = require('../modules/dexbot_maintenance_runtime').default._internalDeferredHold;
+    let escalated = false;
+    bot._recoverFromPersistedGrid = async () => {
+        calls.push('reload');
+        if (!escalated) {
+            escalated = true;
+            considerDeferredHoldEscalation(
+                bot,
+                [{ type: 'sell', price: 1.5, size: 2, reason: 'out-of-grid-deferred' }],
+                25 * 3600 * 1000
+            );
+        }
+        return { success: true };
+    };
+
+    await bot.manager.requestStructuralGridResync('fund invariant drift', {});
+    await waitFor(() => calls.length >= 2, 'the deferred-hold follow-up');
+    await sleep(50);
+    check('cooldown stamp was consumed at fire time', Number(bot._lastDeferredHoldResyncAt) > 0, true);
+    check('queued deferred-hold follow-up still ran', calls, ['reload', 'reload']);
+}
+
+// ---------------------------------------------------------------------------
+// 4. Idle-defer schedulers coalesce into the pending run: a second caller's
+// options merge (latest wins per key) instead of being dropped with the
+// already-scheduled timer.
+// ---------------------------------------------------------------------------
+function makeSchedulerCtx() {
+    const maintenanceCalls: any[] = [];
+    const resyncCalls: any[] = [];
+    const ctx: any = {
+        _shuttingDown: false,
+        _incomingFillQueue: [],
+        _lastGridActivityAt: Date.now(),
+        _maintenanceIdleTimer: null,
+        _deferredGridResyncTimer: null,
+        _maintenanceIdlePending: null,
+        _deferredGridResyncPendingOptions: null,
+        _deferredGridResyncPendingTrigger: false,
+        manager: {
+            _recoveryState: {},
+            _fillProcessingLock: { acquire: async (fn: any) => fn() },
+        },
+        _runGridMaintenance: async (context: string, options: any) => { maintenanceCalls.push({ context, options }); },
+        _performGridResync: async (options: any) => { resyncCalls.push(options); return true; },
+        _warn: () => {},
+    };
+    return { ctx, maintenanceCalls, resyncCalls };
+}
+
+async function testIdleSchedulersMergePendingOptions() {
+    console.log('\n[4] idle-defer schedulers merge options into the pending run');
+    const { scheduleDeferredGridResync, scheduleMaintenanceAfterIdle } = require('../modules/dexbot_maintenance_runtime');
+    const { ctx, maintenanceCalls, resyncCalls } = makeSchedulerCtx();
+
+    scheduleMaintenanceAfterIdle(ctx, 'first-context', { alpha: 1 });
+    scheduleMaintenanceAfterIdle(ctx, 'second-context', { beta: 2 });
+    scheduleDeferredGridResync(ctx, { refreshCenterPrice: false });
+    scheduleDeferredGridResync(ctx, { clearLastFillGuards: true });
+
+    await sleep(6000);
+    check('maintenance ran once with merged options and latest context', maintenanceCalls, [
+        { context: 'second-context', options: { alpha: 1, beta: 2 } },
+    ]);
+
+    await sleep(6000);
+    check('resync ran once with merged options (clean-slate not dropped)', resyncCalls, [
+        { refreshCenterPrice: false, clearLastFillGuards: true },
+    ]);
+    check('maintenance pending cleared after fire', ctx._maintenanceIdlePending, null);
+    check('resync pending cleared after fire', ctx._deferredGridResyncPendingOptions, null);
+}
+
+// ---------------------------------------------------------------------------
+// 2f. Ownership retry AND generic follow-up pending in the same episode:
+// the ownership run claims the slot first; the generic request must be
+// restored behind it, not dropped (round-1 review regression).
+// ---------------------------------------------------------------------------
+async function testOwnershipAndGenericFollowupsBothRun() {
+    console.log('\n[2f] ownership + generic follow-ups pending together both run');
+    const { bot, calls } = makeBot('test_structural_resync_both_followups');
+    bot.manager._unmappedStartupOrderIds = ['live-unmapped'];
+    bot._wireStructuralGridResyncRequest();
+    let reloadCount = 0;
+    bot._recoverFromPersistedGrid = async () => {
+        calls.push('reload');
+        reloadCount += 1;
+        if (reloadCount === 1) {
+            await bot.manager.requestStructuralGridResync('startup reconcile left live chain orders unmapped', { source: 'startup-reconcile-ownership-conflict' });
+            await bot.manager.requestStructuralGridResync('deferred-hold-stale', { heldCount: 2 });
+        }
+        return { success: true };
+    };
+
+    await bot.manager.requestStructuralGridResync('fund invariant drift', {});
+    await waitFor(() => calls.length >= 3, 'ownership run plus restored generic follow-up');
+    await sleep(50);
+    check('primary + ownership + generic all ran', calls, ['reload', 'reload', 'reload']);
+    check('ownership retry budget consumed', bot.manager._startupOwnershipResyncRetryUsed, true);
+    check('follow-up slot cleared at the end', bot._structuralGridResyncFollowUp ?? null, null);
+    check('no resync left scheduled', Boolean(bot._structuralGridResyncTimer), false);
+}
+
+// ---------------------------------------------------------------------------
+// 2g. Deferred-hold escalation landing in the scheduled-only window (run
+// scheduled but episode not begun): dropped WITHOUT requeue, so the caller
+// must un-consume its cooldown stamp and retry next cycle.
+// ---------------------------------------------------------------------------
+async function testDeferredHoldStampRestoredOnScheduledOnlyDrop() {
+    console.log('\n[2g] deferred-hold stamp is un-consumed when dropped in the scheduled-only window');
+    const { bot, calls } = makeBot('test_structural_resync_deferred_hold_stamp');
+    bot._wireStructuralGridResyncRequest();
+    const { considerDeferredHoldEscalation } = require('../modules/dexbot_maintenance_runtime').default._internalDeferredHold;
+
+    await bot.manager.requestStructuralGridResync('fund invariant drift', {});
+    // Same tick: the 0ms timer has not fired (virtual clock), so the episode
+    // has not begun and this request is deduped without requeue.
+    considerDeferredHoldEscalation(
+        bot,
+        [{ type: 'sell', price: 1.5, size: 2, reason: 'out-of-grid-deferred' }],
+        25 * 3600 * 1000
+    );
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    check('cooldown stamp un-consumed after drop', Number(bot._lastDeferredHoldResyncAt) || 0, 0);
+
+    await sleep(50);
+    check('only the primary reload ran', calls, ['reload']);
+}
+
+// ---------------------------------------------------------------------------
+// 2h. A pre-try failure (manager callback throws before the try/finally
+// region) must release the accounting latch and clear the episode stamps
+// instead of stranding them.
+// ---------------------------------------------------------------------------
+async function testPreTryFailureReleasesLatch() {
+    console.log('\n[2h] a pre-try run failure releases latch and episode stamps');
+    const { bot, calls } = makeBot('test_structural_resync_pretry_failure');
+    bot._wireStructuralGridResyncRequest();
+    bot.manager.isPlacementActive = () => { throw new Error('placement probe boom'); };
+    bot.manager._recoveryState.structuralResyncRequested = true;
+
+    await bot.manager.requestStructuralGridResync('fund invariant drift', {});
+    await sleep(50);
+    check('no reload attempted', calls, []);
+    check('active reason cleared', bot._structuralGridResyncActiveReason ?? null, null);
+    check('accounting latch released', bot.manager._recoveryState.structuralResyncRequested, false);
+    check('no timer stranded', Boolean(bot._structuralGridResyncTimer), false);
+}
+
+// ---------------------------------------------------------------------------
+// 2i. A follow-up queued during a defer episode must FIRE (not drop) when
+// the deferred run then fails pre-try: its caller was told requeued:true
+// and stamped callers cannot un-consume after the fact.
+// ---------------------------------------------------------------------------
+async function testFollowupFiresAfterDeferEpisodeFailure() {
+    console.log('\n[2i] a follow-up queued mid-defer fires after the deferred run fails pre-try');
+    const { bot, calls } = makeBot('test_structural_resync_defer_failure_followup');
+    bot._wireStructuralGridResyncRequest();
+    bot._incomingFillQueue.push({ op: { order_id: '1.7.901' }, block_num: 1, id: '1.1.2' });
+    let probeCalls = 0;
+    bot.manager.isPlacementActive = () => {
+        probeCalls += 1;
+        if (probeCalls === 2) throw new Error('placement probe boom');
+        return false;
+    };
+
+    await bot.manager.requestStructuralGridResync('fund invariant drift', {});
+    await sleep(100); // first tick defers (unsettled fill), episode begun; re-arm is at +250ms
+    const inner = await bot.manager.requestStructuralGridResync('deferred-hold-stale', { heldCount: 1 });
+    check('mid-defer distinct request requeued', Boolean(inner?.requeued), true);
+
+    await sleep(300); // second tick throws pre-try -> failure guard fires the slot
+    bot._incomingFillQueue.length = 0;
+    await waitFor(() => calls.length >= 1, 'the stranded follow-up reload');
+    await sleep(50);
+    check('only the follow-up ever reloaded', calls, ['reload']);
+    check('active reason cleared at the end', bot._structuralGridResyncActiveReason ?? null, null);
+    check('follow-up slot cleared at the end', bot._structuralGridResyncFollowUp ?? null, null);
+}
+
+// ---------------------------------------------------------------------------
+// 2j. Repeat skip warns for the same reason are throttled to one per minute
+// (stamp-restoring callers re-fire per batch while an episode runs); a
+// different reason warns again immediately.
+// ---------------------------------------------------------------------------
+async function testSkipWarnThrottledPerReason() {
+    console.log('\n[2j] structural-resync skip warns are throttled per reason');
+    const { bot, calls } = makeBot('test_structural_resync_skip_warn');
+    bot._wireStructuralGridResyncRequest();
+    const warns: string[] = [];
+    bot._warn = (msg: string) => { warns.push(String(msg)); };
+
+    await bot.manager.requestStructuralGridResync('fund invariant drift', {});
+    await bot.manager.requestStructuralGridResync('boundary-at-rail-edge', {});
+    await bot.manager.requestStructuralGridResync('boundary-at-rail-edge', {});
+    await bot.manager.requestStructuralGridResync('boundary-at-rail-edge', {});
+    await bot.manager.requestStructuralGridResync('spread-stale-persistent', {});
+
+    const boundaryWarns = warns.filter((w) => w.includes('boundary-at-rail-edge'));
+    const spreadWarns = warns.filter((w) => w.includes('spread-stale-persistent'));
+    check('same-reason repeat warns once within the window', boundaryWarns.length, 1);
+    check('a different reason warns again', spreadWarns.length, 1);
+
+    await sleep(50);
+    check('primary reload still ran once', calls, ['reload']);
+}
+
+// ---------------------------------------------------------------------------
 // 3. An unsettled fill pipeline gets a dedicated max-defer cap
 // ---------------------------------------------------------------------------
 async function testUnsettledFillHasLongerCap() {
@@ -377,6 +653,15 @@ async function run() {
     await testOtherInFlightFlagsDeferReload();
     await testDeferredDrainDefersReload();
     await testRunningResyncRearmsOneOwnershipFollowup();
+    await testDistinctRequestDuringRunQueuesFollowup();
+    await testSameReasonDuplicateDuringRunNotQueued();
+    await testDeferredHoldEscalationDuringRunIsQueued();
+    await testOwnershipAndGenericFollowupsBothRun();
+    await testDeferredHoldStampRestoredOnScheduledOnlyDrop();
+    await testPreTryFailureReleasesLatch();
+    await testFollowupFiresAfterDeferEpisodeFailure();
+    await testSkipWarnThrottledPerReason();
+    await testIdleSchedulersMergePendingOptions();
     await testUnsettledFillHasLongerCap();
     await testDeferClassChangeRestoresClock();
     await testAlternatingCauseStillForces();

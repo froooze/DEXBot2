@@ -77,6 +77,9 @@ interface MaintenanceCtx {
     _shuttingDown?: unknown;
     _maintenanceIdleTimer?: unknown;
     _deferredGridResyncTimer?: unknown;
+    _deferredGridResyncPendingOptions?: JsonObj | null;
+    _deferredGridResyncPendingTrigger?: boolean;
+    _maintenanceIdlePending?: { context: string; options: JsonObj } | null;
     _incomingFillQueue?: unknown[];
     _lastGridActivityAt?: unknown;
     _runGridMaintenance?: (context: string, options: JsonObj) => Promise<unknown>;
@@ -2126,11 +2129,20 @@ function considerDeferredHoldEscalation(bot: BotLike, strandedOrders: HeldChainO
         `${describeDeferredHolds(bot, strandedOrders)}`,
         'error'
     );
-    fireStructuralResync(bot, 'deferred-hold-stale', {
+    const fired = fireStructuralResync(bot, 'deferred-hold-stale', {
         reason: `${held} deferred chain order(s) held unchanged for ~${heldHours}h`,
         heldCount: held,
         heldMs,
     }, '[HOLD] Structural resync for stale hold failed');
+    // The cooldown stamp above is consumed at fire time; if the handler
+    // dropped the request outright (skipped, not requeued into a follow-up),
+    // un-consume it so the next maintenance cycle retries instead of
+    // stranding the holds for the whole cooldown.
+    void Promise.resolve(fired as unknown).then((result: any) => {
+        if (result?.skipped && !result?.requeued && bot._lastDeferredHoldResyncAt === now) {
+            bot._lastDeferredHoldResyncAt = lastAt;
+        }
+    }).catch(() => { /* fireStructuralResync already logs scheduling failures */ });
 }
 
 /**
@@ -2668,21 +2680,37 @@ function getMaintenanceIdleDelayMs(ctx: MaintenanceCtx | null | undefined) {
  * @param {Object} [options] - Maintenance options forwarded to runGridMaintenance
  */
 function scheduleMaintenanceAfterIdle(ctx: MaintenanceCtx, context: string, options: JsonObj = {}) {
-    if (!ctx || ctx._shuttingDown || ctx._maintenanceIdleTimer || !ctx.manager?._fillProcessingLock) return;
+    if (!ctx || ctx._shuttingDown || !ctx.manager?._fillProcessingLock) return;
+
+    if (ctx._maintenanceIdleTimer) {
+        // Coalesce into the pending run instead of dropping this call: merge
+        // options (latest wins per key) and adopt the latest context label,
+        // so a second caller's options are never silently lost.
+        ctx._maintenanceIdlePending = {
+            context,
+            options: { ...(ctx._maintenanceIdlePending?.options || {}), ...(options || {}) },
+        };
+        return;
+    }
 
     const delayMs = getMaintenanceIdleDelayMs(ctx);
     if (!(delayMs > 0)) return;
 
-    const timerOptions = {
-        ...(options || {}),
+    ctx._maintenanceIdlePending = {
+        context,
+        options: { ...(options || {}) },
     };
 
     ctx._maintenanceIdleTimer = setTimeout(() => {
         ctx._maintenanceIdleTimer = null;
+        const pending = ctx._maintenanceIdlePending;
+        ctx._maintenanceIdlePending = null;
         if (ctx._shuttingDown) return;
-        ctx._runGridMaintenance?.(context, timerOptions)
+        const pendingContext = pending?.context || context;
+        const pendingOptions = pending?.options || {};
+        ctx._runGridMaintenance?.(pendingContext, pendingOptions)
             ?.catch((err: unknown) => {
-                ctx._warn?.(`Deferred ${context} grid maintenance failed: ${getErrorMessage(err)}`);
+                ctx._warn?.(`Deferred ${pendingContext} grid maintenance failed: ${getErrorMessage(err)}`);
                 if (ctx.manager) {
                     ctx.manager._recoveryState = { ...ctx.manager._recoveryState, lastFailureAt: Date.now() };
                 }
@@ -2699,27 +2727,50 @@ function scheduleDeferredGridResync(ctx: MaintenanceCtx, options: JsonObj = {}) 
     if (
         !ctx ||
         ctx._shuttingDown ||
-        ctx._deferredGridResyncTimer ||
         !ctx.manager?._fillProcessingLock
     ) {
         return;
     }
 
-    const idleDelayMs = getMaintenanceIdleDelayMs(ctx);
     const triggerFileWasPresent = !!(ctx.triggerFile && storage.exists(ctx.triggerFile));
+
+    if (ctx._deferredGridResyncTimer) {
+        // Coalesce into the pending run instead of dropping this call: merge
+        // options (latest wins per key) so e.g. a manual clean-slate reset
+        // cannot degrade into the earlier plain resync, and keep the
+        // trigger-file presence sticky across the merged calls.
+        ctx._deferredGridResyncPendingOptions = {
+            ...(ctx._deferredGridResyncPendingOptions || {}),
+            ...(options || {}),
+        };
+        ctx._deferredGridResyncPendingTrigger = ctx._deferredGridResyncPendingTrigger === true || triggerFileWasPresent;
+        return;
+    }
+
+    const idleDelayMs = getMaintenanceIdleDelayMs(ctx);
     const settleDelayMs = Number.isFinite(TIMING.BLOCKCHAIN_SETTLE_DELAY_MS)
         ? Math.max(0, TIMING.BLOCKCHAIN_SETTLE_DELAY_MS)
         : TIMING.BLOCKCHAIN_SETTLE_DELAY_MS;
     const delayMs = idleDelayMs + settleDelayMs;
     if (!(delayMs > 0)) return;
 
+    ctx._deferredGridResyncPendingOptions = { ...(options || {}) };
+    ctx._deferredGridResyncPendingTrigger = triggerFileWasPresent;
+
     ctx._deferredGridResyncTimer = setTimeout(() => {
         ctx._deferredGridResyncTimer = null;
+        const pendingOptions = ctx._deferredGridResyncPendingOptions || {};
+        const pendingTrigger = ctx._deferredGridResyncPendingTrigger === true;
+        ctx._deferredGridResyncPendingOptions = null;
+        ctx._deferredGridResyncPendingTrigger = false;
         if (ctx._shuttingDown) return;
-        if (triggerFileWasPresent && !storage.exists(ctx.triggerFile as string)) return;
+        if (pendingTrigger && ctx.triggerFile && !storage.exists(ctx.triggerFile as string)) {
+            ctx._warn?.(`[MAINT-IDLE] Deferred grid resync cancelled: trigger file already consumed; merged options dropped (${Object.keys(pendingOptions).join(', ') || 'none'})`);
+            return;
+        }
 
         ctx.manager?._fillProcessingLock?.acquire?.(async () => {
-            const ok = await ctx._performGridResync?.(options);
+            const ok = await ctx._performGridResync?.(pendingOptions);
             if (!ok && !ctx._shuttingDown) {
                 const curIdleMs = getMaintenanceIdleDelayMs(ctx);
                 const reason = curIdleMs > 0
@@ -4193,6 +4244,7 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                 && bot.manager._unmappedStartupOrderIds.length > 0
                 && bot.manager._startupOwnershipResyncRetryUsed !== true
                 && bot.manager._startupOwnershipResyncRetryPending !== true;
+            let followUpQueued = false;
             if (ownershipRetry) {
                 // The current structural resync may itself have discovered the
                 // ownership conflict. Queue exactly one follow-up so the request
@@ -4207,9 +4259,58 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                 // `runStructuralResync`'s finally). `_startupOwnershipResyncRetryPending`
                 // blocks a second queue while this one is outstanding.
                 bot.manager._startupOwnershipResyncRetryPending = true;
+            } else if (!isOwnershipResyncRequest && reason !== bot._structuralGridResyncActiveReason
+                && (bot._structuralGridResyncFollowUpChain || 0) < 1
+                && (bot._structuralGridResyncRunning > 0
+                    || (bot._structuralGridResyncDeferCount || 0) > 0
+                    || (bot._structuralGridResyncFenceRetryCount || 0) > 0)) {
+                // Distinct request swallowed by a resync episode that has
+                // actually begun (running, or parked in a defer/fence retry
+                // loop): queue ONE bounded follow-up (latest request wins
+                // the slot) so condition-specific work — the post-reload
+                // unhealed checks keyed on `reason`, the deferred-hold
+                // escalation, fund-drift details — is not lost merely
+                // because another resync owned the slot for minutes. The
+                // follow-up fires from `runStructuralResync`'s finally,
+                // after the running count drops, mirroring the ownership
+                // retry above. Same-reason repeats stay dropped: the active
+                // resync already carries that exact condition. A request
+                // landing in the same tick that merely SCHEDULED the run
+                // (0ms timer not yet fired, no episode begun) also stays
+                // dropped — simultaneous triggers are one event, and the
+                // imminent run covers them. (Begun-episode requests land in
+                // this slot; the remaining scheduled-only window stays
+                // deduped, and cooldown-stamping callers — deferred-hold,
+                // grid-price-invariant — un-consume their stamp when the
+                // outcome is skipped-not-requeued. The chain counter above
+                // bounds this to ONE generic follow-up per episode,
+                // mirroring the ownership retry budget, so alternating
+                // periodic callers cannot ping-pong rebuilds indefinitely.)
+                const superseded = bot._structuralGridResyncFollowUp;
+                bot._structuralGridResyncFollowUp = { reason, details: { ...(details || {}) } };
+                followUpQueued = true;
+                if (superseded && superseded.reason !== reason) {
+                    bot.manager?.logger?.log?.(
+                        `[RECOVERY] Structural resync follow-up superseded (${superseded.reason} -> ${reason}); latest request wins the single follow-up slot`,
+                        'debug'
+                    );
+                }
             }
-            bot._warn(`[RECOVERY] Structural resync skip (${why}): ${reason}${ownershipRetry ? ' — one ownership follow-up queued' : ''}`);
-            return { skipped: true, reason: `structural grid resync ${why}`, requeued: ownershipRetry };
+            // Throttle repeat skip warns per reason: stamp-restoring callers
+            // (grid-price-invariant) legitimately re-fire on every rejecting
+            // batch while a resync episode runs, and the first warn per
+            // reason per minute carries the signal; repeats go to debug.
+            const skipWarnMsg = `[RECOVERY] Structural resync skip (${why}): ${reason}${ownershipRetry ? ' — one ownership follow-up queued' : ''}${followUpQueued ? ' — follow-up queued' : ''}`;
+            const skipWarnNow = Date.now();
+            if (bot._structuralGridResyncSkipWarnReason === reason
+                && skipWarnNow - (bot._structuralGridResyncSkipWarnAt || 0) < 60_000) {
+                bot.manager?.logger?.log?.(`${skipWarnMsg} (duplicate warn suppressed)`, 'debug');
+            } else {
+                bot._structuralGridResyncSkipWarnReason = reason;
+                bot._structuralGridResyncSkipWarnAt = skipWarnNow;
+                bot._warn(skipWarnMsg);
+            }
+            return { skipped: true, reason: `structural grid resync ${why}`, requeued: ownershipRetry || followUpQueued };
         }
 
         const unmatchedCount = Array.isArray(details?.unmatchedChainOrders)
@@ -4225,9 +4326,69 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
         // defers). Give that cause its own longer bound; it still cannot park
         // the resync forever, and every other cause keeps the 30 s cap.
         const UNSETTLED_FILL_DEFER_MAX_MS = 5 * 60 * 1000;
+        // Fire a request coalesced into the follow-up slot during a begun
+        // episode. Consumes the one-follow-up chain budget for the episode;
+        // the `_followUpResync` marker keeps the schedule path from resetting
+        // that budget. Scheduled via a microtask so the handler observes the
+        // released running count; if another retry claimed the slot first,
+        // the handler drops this call (nothing has begun yet) and the slot
+        // is restored below so the active run's finally fires it instead of
+        // silently losing a request already reported as requeued.
+        const scheduleFollowUp = (followUp: { reason: string; details: Record<string, unknown> }) => {
+            bot._structuralGridResyncFollowUpChain = (bot._structuralGridResyncFollowUpChain || 0) + 1;
+            void Promise.resolve().then(() => bot.manager!.requestStructuralGridResync!(
+                followUp.reason,
+                { ...followUp.details, _followUpResync: true }
+            )).then((result) => {
+                if (result?.skipped && !result?.requeued) {
+                    if (!bot._shuttingDown && !bot._structuralGridResyncFollowUp) {
+                        bot._structuralGridResyncFollowUp = followUp;
+                        bot._warn(`[RECOVERY] Structural follow-up resync deferred behind the active resync; it will fire when that completes: ${followUp.reason}`);
+                    } else {
+                        bot._warn(`[RECOVERY] Structural follow-up resync was not scheduled (${result.reason || 'request skipped'}): ${followUp.reason}`);
+                    }
+                }
+            }).catch((retryErr) => {
+                bot._warn(`[RECOVERY] Structural follow-up resync scheduling failed: ${getErrorMessage(retryErr)}: ${followUp.reason}`);
+            });
+        };
+
+        // Guard for failures BEFORE the try/finally region of
+        // runStructuralResync (pipeline reads, manager callbacks, fence
+        // acquire): without this the rejection escapes the timer callback
+        // and strands the active-reason stamp plus any queued follow-up.
+        // The identity check keeps a late failure from disturbing a newer
+        // episode that already replaced this one. Inside the guard we also
+        // mirror the finally's accounting-latch release (a stuck latch
+        // would suppress accounting's re-fire while drift persists) and
+        // fire — not drop — a follow-up stranded by the failure: its caller
+        // was already told `requeued:true`, and stamped callers (deferred-
+        // hold) cannot un-consume their stamp after the fact.
+        const handleRunFailure = (err: unknown) => {
+            bot._warn(`[RECOVERY] Structural resync run failed before completion (${reason}): ${getErrorMessage(err)}`);
+            if (bot._structuralGridResyncActiveReason === reason) {
+                bot._structuralGridResyncActiveReason = null;
+                if (bot.manager?._recoveryState) {
+                    bot.manager._recoveryState = { ...bot.manager._recoveryState, structuralResyncRequested: false };
+                }
+                const stranded = bot._structuralGridResyncFollowUp;
+                bot._structuralGridResyncFollowUp = null;
+                if (stranded && !bot._shuttingDown && typeof bot.manager?.requestStructuralGridResync === 'function') {
+                    bot._warn(`[RECOVERY] Scheduling coalesced follow-up after run failure: ${stranded.reason}`);
+                    scheduleFollowUp(stranded);
+                } else if (stranded) {
+                    bot._warn(`[RECOVERY] Dropping coalesced structural follow-up after run failure: ${stranded.reason}`);
+                }
+            }
+        };
+
         const runStructuralResync = async () => {
             bot._structuralGridResyncTimer = null;
-            if (bot._shuttingDown) return;
+            if (bot._shuttingDown) {
+                if (bot._structuralGridResyncActiveReason === reason) bot._structuralGridResyncActiveReason = null;
+                bot._structuralGridResyncFollowUp = null;
+                return;
+            }
 
             // A COW batch can be mid-broadcast (its broadcast phase holds no
             // grid lock, only the commit does). Reloading the persisted grid
@@ -4355,7 +4516,7 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                             'debug'
                         );
                     }
-                    bot._structuralGridResyncTimer = setTimeout(runStructuralResync, TIMING.LOCK_REFRESH_MIN_MS);
+                    bot._structuralGridResyncTimer = setTimeout(() => { void runStructuralResync().catch(handleRunFailure); }, TIMING.LOCK_REFRESH_MIN_MS);
                     return;
                 }
             } else {
@@ -4400,7 +4561,7 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                         `still retrying; operator inspection of fence holder is advised: ${reason}`
                     );
                 } else bot.manager?.logger?.log?.(fenceMsg, 'debug');
-                bot._structuralGridResyncTimer = setTimeout(runStructuralResync, TIMING.LOCK_REFRESH_MIN_MS);
+                bot._structuralGridResyncTimer = setTimeout(() => { void runStructuralResync().catch(handleRunFailure); }, TIMING.LOCK_REFRESH_MIN_MS);
                 return;
             }
             // Fence acquired: clear fence-loss retry bookkeeping.
@@ -4608,6 +4769,12 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                 bot._warn(`[RECOVERY] Structural full grid resync failed: ${getErrorMessage(err)}`);
             } finally {
                 bot._structuralGridResyncRunning--;
+                // Capture/clear the coalesced follow-up before any retry
+                // scheduling below re-enters the handler (which would
+                // otherwise see this run's stale slot state).
+                const followUpResync = !bot._shuttingDown ? bot._structuralGridResyncFollowUp : null;
+                bot._structuralGridResyncFollowUp = null;
+                if (bot._structuralGridResyncActiveReason === reason) bot._structuralGridResyncActiveReason = null;
                 recoveryBroadcastMutex?.release(recoveryBroadcastToken);
                 if (bot.manager?._recoveryState) {
                     bot.manager._recoveryState = { ...bot.manager._recoveryState, structuralResyncRequested: false };
@@ -4633,9 +4800,24 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                         bot._warn(`[RECOVERY] Ownership follow-up resync scheduling failed: ${getErrorMessage(retryErr)}; CREATEs remain gated.`);
                     });
                 }
+                if (followUpResync && typeof bot.manager?.requestStructuralGridResync === 'function') {
+                    scheduleFollowUp(followUpResync);
+                }
             }
         };
-        bot._structuralGridResyncTimer = setTimeout(runStructuralResync, 0);
+        // A fresh primary schedule resets the follow-up chain budget; a
+        // follow-up schedule (generic marker, or the ownership follow-up's
+        // source) does not — preserving the budget across the ownership run
+        // also protects a restored generic slot from being overwritten by a
+        // newer distinct request during that run. Timer first, then the
+        // active-reason stamp, so a throwing setTimeout cannot strand a
+        // stale stamp.
+        if ((details as Record<string, unknown>)?._followUpResync !== true
+            && String(details?.source ?? '') !== 'startup-ownership-follow-up') {
+            bot._structuralGridResyncFollowUpChain = 0;
+        }
+        bot._structuralGridResyncTimer = setTimeout(() => { void runStructuralResync().catch(handleRunFailure); }, 0);
+        bot._structuralGridResyncActiveReason = reason;
 
         return { scheduled: true };
     };
@@ -4832,7 +5014,7 @@ async function syncOpenOrdersAndProcessFillsImpl(bot: BotLike, tag: string) {
         return { syncResult: null, aborted: true, hasUnmatched: -1, openOrders: null };
     }
 }
-export { loadBotsConfigSnapshot, isWrapperAdapterOwner, checkAndApplyBotConfigChanges, buildBotConfigFingerprint, refreshDynamicWeightDistribution, performGridResync, updateBotGridResetMetadata, handlePendingTriggerReset, setupTriggerFileDetection, performPeriodicGridChecks, isOpenOrdersSyncLoopEnabled, startOpenOrdersSyncLoop, stopOpenOrdersSyncLoop, setupBlockchainFetchInterval, stopBlockchainFetchInterval, setupBotsConfigPollInterval, stopBotsConfigPollInterval, executeMaintenanceLogic, getTargetedSyncReason, maybeRunTargetedDriftReconciliation, countLiveEdgeOrders, cancelDustOrders, isOrderDoesNotExistError, runGridMaintenance, releaseMarketAdapterRuntime, syncMarketAdapterOnPeriodicConfigCheck, usesAmaGridPrice, runDustHealthCheck, setupDustHealthCheckInterval, requestGridReset, wireStructuralGridResyncRequest, getPipelineSignals, markGridActivity, getMetrics, syncOpenOrdersAndProcessFills, shouldDeferMaintenanceForBroadcast, checkGridLockHoldDuration, checkPipelineInFlightWatchdogs };
+export { loadBotsConfigSnapshot, isWrapperAdapterOwner, checkAndApplyBotConfigChanges, buildBotConfigFingerprint, refreshDynamicWeightDistribution, performGridResync, scheduleDeferredGridResync, scheduleMaintenanceAfterIdle, updateBotGridResetMetadata, handlePendingTriggerReset, setupTriggerFileDetection, performPeriodicGridChecks, isOpenOrdersSyncLoopEnabled, startOpenOrdersSyncLoop, stopOpenOrdersSyncLoop, setupBlockchainFetchInterval, stopBlockchainFetchInterval, setupBotsConfigPollInterval, stopBotsConfigPollInterval, executeMaintenanceLogic, getTargetedSyncReason, maybeRunTargetedDriftReconciliation, countLiveEdgeOrders, cancelDustOrders, isOrderDoesNotExistError, runGridMaintenance, releaseMarketAdapterRuntime, syncMarketAdapterOnPeriodicConfigCheck, usesAmaGridPrice, runDustHealthCheck, setupDustHealthCheckInterval, requestGridReset, wireStructuralGridResyncRequest, getPipelineSignals, markGridActivity, getMetrics, syncOpenOrdersAndProcessFills, shouldDeferMaintenanceForBroadcast, checkGridLockHoldDuration, checkPipelineInFlightWatchdogs };
 
 
 export default {

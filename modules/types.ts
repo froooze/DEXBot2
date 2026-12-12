@@ -225,6 +225,15 @@ export interface BotLike {
   _fillTotalsRetryAttempt: number;
   _gridPriceInvariantRejectStreak: Map<string, number>;
   _structuralGridResyncRunning: number;
+  // Reason of the scheduled/running structural resync (duplicate detection
+  // for the bounded follow-up queue) and the one coalesced follow-up request
+  // queued while a begun resync episode (running/deferring) is in progress.
+  // The chain counter bounds generic follow-ups to one per episode.
+  _structuralGridResyncActiveReason?: string | null;
+  _structuralGridResyncFollowUp?: { reason: string; details: Record<string, unknown> } | null;
+  _structuralGridResyncFollowUpChain?: number;
+  _structuralGridResyncSkipWarnAt?: number;
+  _structuralGridResyncSkipWarnReason?: string;
   _structuralGridResyncDeferCount: number;
   _structuralGridResyncDeferStartedAt: number | null;
   // Per-cause-class defer windows plus one global ceiling for a resync episode.
@@ -264,6 +273,7 @@ export interface BotLike {
   _lastHeldChainOrderWarnAt: number;
   _lastDeferredHoldResyncAt: number;
   _lastGridPriceInvariantResyncAt: number;
+  _lastGridPriceInvariantResyncAttemptAt?: number;
   _lastSpreadStaleResyncAt: number;
   /**
    * Fill pivot (`price|type`) the geometry-bind (`last-fill-blocked`) escalation
@@ -330,6 +340,12 @@ export interface BotLike {
   _deferredFillRetryTimer: ReturnType<typeof setTimeout> | null;
   _postRecoveryRebalanceTimer: ReturnType<typeof setTimeout> | null;
   _structuralGridResyncTimer: ReturnType<typeof setTimeout> | null;
+  // Options coalesced into a pending deferred grid resync / idle maintenance
+  // run (read and cleared when the timer fires), so a second schedule call
+  // merges instead of silently dropping its options.
+  _deferredGridResyncPendingOptions?: Record<string, unknown> | null;
+  _deferredGridResyncPendingTrigger?: boolean;
+  _maintenanceIdlePending?: { context: string; options: Record<string, unknown> } | null;
   _triggerDebounceTimer: ReturnType<typeof setTimeout> | null;
   _fillsUnsubscribe: (() => Promise<unknown>) | null;
   _reconnectUnregister: (() => void) | null;

@@ -1611,7 +1611,16 @@ class Accountant {
                                   unmatchedChainOrders: validation.unmatchedChainOrders || [],
                                   source: 'fund-invariant-recovery'
                               });
-                              if (scheduleResult?.skipped) {
+                              if (scheduleResult?.requeued) {
+                                  // Coalesced into a bounded follow-up: the work
+                                  // WILL run, so keep the latch set (the run's
+                                  // finally clears it) instead of re-arming a
+                                  // duplicate request on the next failure cycle.
+                                  mgr.logger?.log?.(
+                                      `[RECOVERY] Structural grid resync coalesced into a follow-up: ${scheduleResult.reason || 'busy'}`,
+                                      'warn'
+                                  );
+                              } else if (scheduleResult?.skipped) {
                                   state.structuralResyncRequested = false;
                                   mgr.logger?.log?.(
                                       `[RECOVERY] Structural grid resync not scheduled: ${scheduleResult.reason || 'request skipped'}`,
