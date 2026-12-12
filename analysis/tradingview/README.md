@@ -48,7 +48,7 @@ The sections below cover manual usage (explicit candle files, direct runner flag
 - Bot-grid range highlight, off by default (the bot's min/max around AMA with live asymmetric tilt; red above AMA, green below). `Range` and `Scale` are AMA-derived, so turning one on opts into what it needs: `Range` → `AMA`, `Scale` → `Range` + `AMA`; turning `AMA` off takes `Range` and `Scale` back down with it, so the toggles never sit in a dead state. One-way opt-in is re-applied on load, so a chart saved with `Scale` on renders its band.
 - Grid-reset simulation (AMA bots, off by default — enable with the `Resets` toggle): replays the market adapter's two recentering triggers over the candle history — the accepted grid center as a step line, the simulated grid range around it, and a marker per reset (`init` = first AMA snapshot, `Δ1` = AMA-price Δ, `Δs` = AMA-slope Δ). Thresholds come from the live config chain; a bottom-left panel shows the values, where they came from, and the reset counts (see [Grid-Reset Simulation](#grid-reset-simulation))
 - Range-scale switch: fit the price axis to the range band. Toggling `Range` / `Scale` (or dragging the grid-span slider) keeps the current view — the price axis is not refitted under the cursor; the band-fit applies on the next autofit (reload, timeframe switch, x pan) or immediately on a double-click of the price axis. Opting into `Scale`/`Range` also opts into the indicators they need (see above)
-- VWMA overlay
+- EMA overlay
 - Order overlay for bot charts (active grid buys/sells as dashed levels, reserve line at the lowest grid buy, ceiling line at the highest grid sell, spread label; pair-aware, toggle in-chart)
 - Market panel (top-right): `SELL` / `Market` / `BUY` rows with distance-to-market %
 - Range panel (bottom-right, smaller type): visible-window candle High/Low (red/green, mirroring the SELL/BUY badge)
@@ -184,7 +184,7 @@ market_adapter/data/lp/<pair>/lp_pool_<id>_<interval>.json
 
 ## CLI Flags
 
-Indicator on/off state is not a generation-time flag: `SMA`, `VWMA`, `AMA`, `Range` and `Scale` are in-chart toolbar toggles, persisted per chart in `localStorage`, and `Range` / `Scale` opt into the AMA they are derived from. The `--range`, `--no-range`, `--range-scale`, `--no-ama`, `--no-sma`, `--no-vwap`, `--grid-reset` and `--no-grid-reset` flags were removed — they duplicated the toolbar and could disagree with it (`--no-ama` on a chart with a range band produced a dead band), or only restated the generation default (`--no-sma`/`--no-vwap` off, grid-reset simulation off). Nothing in this table sets an indicator on or off; only `--range-span` sizes the band.
+Indicator on/off state is not a generation-time flag: `SMA`, `EMA`, `AMA`, `Range` and `Scale` are in-chart toolbar toggles, persisted per chart in `localStorage`, and `Range` / `Scale` opt into the AMA they are derived from. The `--range`, `--no-range`, `--range-scale`, `--no-ama`, `--no-sma`, `--no-ema`, `--grid-reset` and `--no-grid-reset` flags were removed — they duplicated the toolbar and could disagree with it (`--no-ama` on a chart with a range band produced a dead band), or only restated the generation default (`--no-sma`/`--no-ema` off, grid-reset simulation off). Nothing in this table sets an indicator on or off; only `--range-span` sizes the band.
 
 | Flag | Description | Default |
 |------|-------------|---------|
@@ -198,7 +198,7 @@ Indicator on/off state is not a generation-time flag: `SMA`, `VWMA`, `AMA`, `Ran
 | `--ama-er-period <n>` | AMA ER period | `781` |
 | `--ama-fast-period <n>` | AMA fast period | `5.2` |
 | `--ama-slow-period <n>` | AMA slow period | `83.5` |
-| `--vwap-bars <n>` | Rolling VWMA window | `500` |
+| `--ema-period <n>` | EMA period | `500` |
 | `--grid-delta-pct <n>` | Override the AMA-price Δ threshold for the simulation (skips config resolution) | config |
 | `--grid-slope-delta-pct <n>` | Override the AMA-slope Δ threshold for the simulation, in %/bar | config |
 | `--grid-warmup <bars>` | Override the simulation start bar (skipped before the first accepted center) | AMA warmup |
@@ -299,9 +299,9 @@ canonical `simulateGridResetSeries()` from
 - **Slope averaging.** The AMA slope is a **Huber-robust linear regression of `ln(AMA)` over the lookback window** — `computeHuberWindowSlopePct` in `market_adapter/core/strategies/dynamic_weight_series.ts`, which is the live adapter's own definition and is embedded here verbatim, so the chart and the bot run one logic path. The live adapter (and this chart) then apply a recursive EMA to those per-bar slopes via `computeAmaSlopeEmaSeries` (default alpha `0.077`, `amaSlope.emaAlpha`; `1` = off), adding ~12 bars of lag to flatten sparse-trade spikes. The displayed `Δs` panel prints the applied `ema` value. Its tuning (`C`, `ITERATIONS`, `SCALE_FLOOR`, `ZERO_EPSILON`) is centralized in `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_HUBER` and injected into the page as `const AMA_SLOPE_HUBER`, so a constant change flows to both. The output is in %/bar over the same window, so the tilt scale (`clamp(slope/maxSlopePct) * maxSlopeOffset`) and the `Δs` gate (`|Δslope| >= 8% of maxSlopePct`) keep their existing units. Measured on the repo's 1h pools with the shipped AMA preset at the historical shipped 16-bar window (current shipped `lookbackBars=1`): a single-bar AMA impulse is **strongly bounded** (a 1%/3%/5%/10% one-bar spike shifts the two-point endpoint reading by ≈ `spike/lookbackBars` %/bar ≈ 0.06/0.19/0.31/0.63 — 8x to 80x the reset gate — while the robust fit barely moves), and the fit is the smoothest robust option measured (second-difference energy ~25x lower than the old median's). Set `CHART_SLOPE_ESTIMATOR = 'endpoint'` in the page to render the reference two-point definition instead (kept in the core for comparison); the live adapter does not use it. The EMA applies to whichever estimator is selected, so endpoint mode shows the *smoothed* two-point reference.
 - The chart embeds the vendored `uPlot` runtime inline (no CDN, no sibling `uplot/` dir, no DEXBot2 install needed). Each export is a single self-contained HTML file that renders anywhere, even after being copied or mailed to a machine without DEXBot2.
 - The displayed indicators are computed from the 1h base candles and then sampled onto the selected timeframe.
-- The current volume-weighted overlay is a rolling `VWMA`, not a session-reset VWAP.
+- EMA is over closes, SMA-seeded over its first `period` bars (α = 2/(period+1)), and `null` until seeded — like SMA and AMA.
 - SMA is disabled by default.
-- VWMA is disabled by default.
+- EMA is disabled by default.
 - AMA is auto-enabled when the bot has `gridPrice: "ama"` (or ama1-4), otherwise disabled by default.
 - The AMA controls start with the bot-specific AMA, then pair-specific entry from `profiles/market_profiles.json` when available, falling back to AMA3 values from `modules/constants.ts`.
 - The AMA preset buttons `1–4` select the AMA1–4 defaults (active preset highlighted); numeric inputs remain for fine-tuning.

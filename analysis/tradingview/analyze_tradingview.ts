@@ -42,8 +42,8 @@ function parseArgs() {
         amaFastPeriod: number | undefined;
         amaSlowPeriod: number | undefined;
         smaEnabled: boolean;
-        vwapEnabled: boolean;
-        vwapBars: number;
+        emaEnabled: boolean;
+        emaPeriod: number;
         rangeSpan: number | undefined;
         ordersFile: string | null;
         noOrders: boolean;
@@ -66,8 +66,8 @@ function parseArgs() {
         amaFastPeriod: undefined,
         amaSlowPeriod: undefined,
         smaEnabled: false,
-        vwapEnabled: false,
-        vwapBars: 500,
+        emaEnabled: false,
+        emaPeriod: 500,
         rangeSpan: undefined,
         ordersFile: null,
         noOrders: false,
@@ -97,7 +97,7 @@ function parseArgs() {
         else if (arg === '--ama-er-period') config.amaErPeriod = Math.max(1, parseInt(args[++i], 10) || DEFAULT_AMA.erPeriod);
         else if (arg === '--ama-fast-period') config.amaFastPeriod = Math.max(0.1, parseFloat(args[++i]) || DEFAULT_AMA.fastPeriod);
         else if (arg === '--ama-slow-period') config.amaSlowPeriod = Math.max(0.1, parseFloat(args[++i]) || DEFAULT_AMA.slowPeriod);
-        else if (arg === '--vwap-bars') config.vwapBars = Math.max(5, parseInt(args[++i], 10) || 500);
+        else if (arg === '--ema-period') config.emaPeriod = Math.max(5, parseInt(args[++i], 10) || 500);
         else if (arg === '--range-span') config.rangeSpan = parseFloat(args[++i]);
         else if (arg === '--orders-file') config.ordersFile = String(args[++i] || '');
         else if (arg === '--no-orders') config.noOrders = true;
@@ -302,8 +302,8 @@ async function main() {
             },
             smaEnabled: config.smaEnabled,
             amaEnabled,
-            vwapEnabled: config.vwapEnabled,
-            vwapBars: config.vwapBars,
+            emaEnabled: config.emaEnabled,
+            emaPeriod: config.emaPeriod,
             rangeSpan: config.rangeSpan,
             grid,
             gridSim,

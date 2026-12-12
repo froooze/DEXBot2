@@ -209,7 +209,7 @@ test.beforeAll(async () => {
             meta: { assetA: { symbol: 'BASE' }, assetB: { symbol: 'QUOTE' }, intervalSeconds: 3600 },
             amaEnabled: true,
             smaEnabled: true,
-            vwapEnabled: true,
+            emaEnabled: true,
             grid: { minPrice: 1.2, maxPrice: 1.5, incrementPercent: 0.5 },
             gridBounds: { low: 0.09, high: 0.12 },
             orders: { buys: [0.095, 0.096, 0.097, 0.098], sells: [0.101, 0.102, 0.103, 0.104] },

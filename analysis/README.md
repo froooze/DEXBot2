@@ -39,7 +39,7 @@ Tools that inspect DEXBot trading behavior and the market data it operates on. O
 
 ## Key Terms
 
-Common abbreviations used throughout: OHLC, AMA, ER, ATR, Kalman, Hurst, PE, R, LIFO, FIFO, PnL, SMA, VWMA. Full definitions below.
+Common abbreviations used throughout: OHLC, AMA, ER, ATR, Kalman, Hurst, PE, R, LIFO, FIFO, PnL, SMA, EMA. Full definitions below.
 
 <details><summary><mark>Abbreviation glossary (click to expand)</mark></summary>
 
@@ -57,7 +57,7 @@ Common abbreviations used throughout: OHLC, AMA, ER, ATR, Kalman, Hurst, PE, R, 
 | **FIFO** | First In, First Out | Sell the oldest purchased asset first (conservative, reflects holding cost) |
 | **PnL** | Profit and Loss | Net earnings from trading |
 | **SMA** | Simple Moving Average | Average price over N bars — the basic trend line |
-| **VWMA** | Volume-Weighted Moving Average | Like SMA but gives more weight to bars with higher volume |
+| **EMA** | Exponential Moving Average | Like SMA but weights recent bars exponentially more (α = 2/(period+1), SMA-seeded) |
 
 </details>
 
@@ -446,7 +446,7 @@ node dist/analysis/analyze_trade_heatmap.js \
 
 ### TradingView Chart (`tradingview/analyze_tradingview.ts`)
 
-Generates a standalone TradingView-style HTML chart with candle OHLC, SMA, AMA, VWMA, and volume panel. For AMA-grid bots it also replays the market adapter's grid resets (AMA-price Δ / AMA-slope Δ) using the thresholds resolved from `general.settings` / `market_adapter_settings` — see [tradingview/README.md](tradingview/README.md#grid-reset-simulation) and [docs/GRID_RECALCULATION.md](../docs/GRID_RECALCULATION.md). Indicator state is set in the chart toolbar, not on the command line (`SMA`, `AMA`, `VWMA`, `Range`, `Scale` checkboxes; `Range` / `Scale` opt into the AMA they are derived from), and the toolbar choice is remembered per chart in the browser. See [tradingview/README.md](tradingview/README.md) for full documentation.
+Generates a standalone TradingView-style HTML chart with candle OHLC, SMA, AMA, EMA, and volume panel. For AMA-grid bots it also replays the market adapter's grid resets (AMA-price Δ / AMA-slope Δ) using the thresholds resolved from `general.settings` / `market_adapter_settings` — see [tradingview/README.md](tradingview/README.md#grid-reset-simulation) and [docs/GRID_RECALCULATION.md](../docs/GRID_RECALCULATION.md). Indicator state is set in the chart toolbar, not on the command line (`SMA`, `AMA`, `EMA`, `Range`, `Scale` checkboxes; `Range` / `Scale` opt into the AMA they are derived from), and the toolbar choice is remembered per chart in the browser. See [tradingview/README.md](tradingview/README.md) for full documentation.
 
 # Recommended one-step: bot, pool, or pair (fetches candles + renders, default 3 months)
 dexbot tv <bot-key>

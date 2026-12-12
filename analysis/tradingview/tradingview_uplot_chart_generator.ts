@@ -140,8 +140,8 @@ interface TvChartInput extends AmaDefaultsInput {
     smaPeriod?: number;
     smaEnabled?: boolean;
     amaEnabled?: boolean;
-    vwapEnabled?: boolean;
-    vwapBars?: number;
+    emaEnabled?: boolean;
+    emaPeriod?: number;
     priceScale?: string;
     rangeWidthPct?: number;
     rangeSpan?: number;
@@ -276,8 +276,8 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         amaDefaults: defaultAmaConfig,
         smaEnabled: data.smaEnabled === true,
         amaEnabled: data.amaEnabled === true,
-        vwapEnabled: data.vwapEnabled === true,
-        vwapBars: Math.max(5, Math.round(data.vwapBars ?? 500)),
+        emaEnabled: data.emaEnabled === true,
+        emaPeriod: Math.max(5, Math.round(data.emaPeriod ?? 500)),
         priceScale: data.priceScale === 'linear' ? 'linear' : 'log',
         // Range / Scale always start off: they are AMA-derived in-chart toggles
         // with an auto opt-in chain, and the user's choice is persisted per
@@ -351,8 +351,8 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         amaDefaults: defaultAmaConfig,
         smaEnabled: defaults.smaEnabled,
         amaEnabled: defaults.amaEnabled,
-        vwapEnabled: defaults.vwapEnabled,
-        vwapBars: defaults.vwapBars,
+        emaEnabled: defaults.emaEnabled,
+        emaPeriod: defaults.emaPeriod,
         priceScale: defaults.priceScale,
         rangeEnabled: defaults.rangeEnabled,
         rangeScaleEnabled: defaults.rangeScaleEnabled,
@@ -730,11 +730,11 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                         </span>
                     </div>
                     <div class="indicator">
-                        <label><input type="checkbox" id="vwap-toggle"${defaults.vwapEnabled ? ' checked' : ''}> VWMA</label>
-                        <input type="text" inputmode="numeric" id="vwap-bars" value="${defaults.vwapBars}">
+                        <label><input type="checkbox" id="ema-toggle"${defaults.emaEnabled ? ' checked' : ''}> EMA</label>
+                        <input type="text" inputmode="numeric" id="ema-period" value="${defaults.emaPeriod}">
                         <span class="step-stack">
-                            <button type="button" class="step-btn" id="vwap-bars-inc">▲</button>
-                            <button type="button" class="step-btn" id="vwap-bars-dec">▼</button>
+                            <button type="button" class="step-btn" id="ema-period-inc">▲</button>
+                            <button type="button" class="step-btn" id="ema-period-dec">▼</button>
                         </span>
                     </div>
                     ${(((payload.orderBuys?.length || 0) + (payload.orderSells?.length || 0) > 0 || payload.gridBounds?.low != null || payload.gridBounds?.high != null) ? '<div class="indicator"><label><input type="checkbox" id="orders-toggle" checked> Orders</label></div>' : '')}
@@ -841,10 +841,10 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                     <span class="legend-item"><span class="legend-label">Vol</span> <span class="legend-value" id="legend-volume" title="${payload.volumeIsCount ? 'Volume: feed publish count per bucket' : 'Volume units — click to switch base/quote'}" style="cursor:${payload.volumeIsCount ? 'default' : 'pointer'}">-</span></span>
                 </div>
                 <div class="legend-line">
-                    <span class="legend-item"><span class="legend-dot" style="background:#f59e0b"></span><span class="legend-label">SMA</span> <span class="legend-value" id="legend-sma">-</span></span>
-                    <span class="legend-item"><span class="legend-dot" style="background:#93c5fd"></span><span class="legend-label">VWMA</span> <span class="legend-value" id="legend-vwap">-</span></span>
+                    <span class="legend-item"><span class="legend-dot" style="background:#f472b6"></span><span class="legend-label">SMA</span> <span class="legend-value" id="legend-sma">-</span></span>
+                    <span class="legend-item"><span class="legend-dot" style="background:#38bdf8"></span><span class="legend-label">EMA</span> <span class="legend-value" id="legend-ema">-</span></span>
                     <span class="legend-item"><span class="legend-dot" style="background:#22c55e"></span><span class="legend-label">AMA Init</span> <span class="legend-value" id="legend-sma-init">-</span></span>
-                    <span class="legend-item"><span class="legend-dot" style="background:#2dd4bf"></span><span class="legend-label">AMA</span> <span class="legend-value" id="legend-ama">-</span></span>
+                    <span class="legend-item"><span class="legend-dot" style="background:#facc15"></span><span class="legend-label">AMA</span> <span class="legend-value" id="legend-ama">-</span></span>
                     ${defaults.gridSim ? `<span class="legend-item"><span class="legend-dot" style="background:#c084fc"></span><span class="legend-label" title="Grid center the bot would be running right now (step line)">Grid</span> <span class="legend-value" id="legend-grid-center">-</span><span class="legend-value" id="legend-grid-reason"></span></span>` : ''}
                 </div>
             </div>
@@ -1008,8 +1008,8 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         let currentAmaSlowPeriod = Number.isFinite(state.amaSlowPeriod)
             ? Number(state.amaSlowPeriod)
             : Number(payload.amaDefaults?.slowPeriod || ${MARKET_ADAPTER.AMAS.AMA3.slowPeriod});
-        let currentVwapEnabled = state.vwapEnabled ?? !!payload.vwapEnabled;
-        let currentVwapBars = Number.isFinite(state.vwapBars) ? state.vwapBars : Number(payload.vwapBars || 500);
+        let currentEmaEnabled = state.emaEnabled ?? !!payload.emaEnabled;
+        let currentEmaPeriod = Number.isFinite(state.emaPeriod) ? state.emaPeriod : Number(payload.emaPeriod || 500);
         let currentRangeEnabled = state.rangeEnabled ?? !!payload.rangeEnabled;
         let currentRangeScaleEnabled = state.rangeScaleEnabled ?? !!payload.rangeScaleEnabled;
         // Dependency chain: the band is built from the AMA price, and Scale sizes
@@ -1096,7 +1096,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         let currentVolumeData = [];
         let currentSma = [];
         let currentAma = [];
-        let currentVwap = [];
+        let currentEma = [];
         let currentSmaInit = [];
         let currentSmaInitOff = [];
         let currentAmaOff = [];
@@ -1133,7 +1133,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         const aggregateCache = new Map();
         const smaCache = new Map();
         const amaCache = new Map();
-        const vwapCache = new Map();
+        const emaCache = new Map();
         const seriesCache = new Map();
 
         ${UPLOT_SHARED_SCRIPT}
@@ -1421,8 +1421,8 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                     amaErPeriod: currentAmaErPeriod,
                     amaFastPeriod: currentAmaFastPeriod,
                     amaSlowPeriod: currentAmaSlowPeriod,
-                    vwapEnabled: currentVwapEnabled,
-                    vwapBars: currentVwapBars,
+                    emaEnabled: currentEmaEnabled,
+                    emaPeriod: currentEmaPeriod,
                     rangeEnabled: currentRangeEnabled,
                     rangeScaleEnabled: currentRangeScaleEnabled,
                     rangeWidthPct: currentRangeWidthPct,
@@ -1452,7 +1452,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 : (payload.pairLabelNormal || (payload.assetLabelA + '/' + payload.assetLabelB));
         }
         // Volume units: base = displayed pair's base asset (TradingView
-        // standard, VWMA-correct), quote = base * display close (per-candle
+        // standard), quote = base * display close (per-candle
         // approximation of true quote volume). Persisted per chart in
         // localStorage like the AMA settings (volumeMode).
         function getVolumeSymbols() {
@@ -1838,34 +1838,31 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             amaCache.set(cacheKey, out);
             return out;
         }
-        function computeVWMA(candles, bars) {
-            const safeBars = Math.max(1, Math.round(bars || 500));
-            const cacheKey = currentPairMode + '|' + safeBars + '|' + candles.length;
-            if (vwapCache.has(cacheKey)) return vwapCache.get(cacheKey);
+        function computeEMA(candles, period) {
+            const safePeriod = Math.max(1, Math.round(period || 500));
+            const cacheKey = currentPairMode + '|' + safePeriod + '|' + candles.length;
+            if (emaCache.has(cacheKey)) return emaCache.get(cacheKey);
+            const alpha = 2 / (safePeriod + 1);
             const out = [];
-            let cumPV = 0;
-            let cumVol = 0;
-            const window = new Array(safeBars);
-            let head = 0;
+            let ema = null;
+            let seedSum = 0;
             let count = 0;
             for (const candle of candles) {
-                const typical = (candle.high + candle.low + candle.close) / 3;
-                const volume = Number.isFinite(candle.volume) ? candle.volume : 0;
-                cumPV += typical * volume;
-                cumVol += volume;
-                if (count < safeBars) {
-                    window[count] = { typical, volume };
+                const price = candle.close;
+                if (ema === null) {
+                    // SMA seed over the first safePeriod closes (the standard
+                    // EMA convention and this chart's warmup behaviour: null
+                    // until the period is filled, like SMA/AMA).
+                    seedSum += price;
                     count++;
-                } else {
-                    const old = window[head];
-                    cumPV -= old.typical * old.volume;
-                    cumVol -= old.volume;
-                    window[head] = { typical, volume };
-                    head = (head + 1) % safeBars;
+                    if (count === safePeriod) ema = seedSum / safePeriod;
+                    out.push(ema);
+                    continue;
                 }
-                out.push(cumVol > 0 ? (cumPV / cumVol) : null);
+                ema = price * alpha + ema * (1 - alpha);
+                out.push(ema);
             }
-            vwapCache.set(cacheKey, out);
+            emaCache.set(cacheKey, out);
             return out;
         }
         // Bot-grid range band: when a grid-reset replay is available, the band
@@ -2280,7 +2277,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 if (Number.isFinite(hi) && hi > max) max = hi;
                 const s = currentSma[i];
                 const a = currentAma[i];
-                const v = currentVwap[i];
+                const v = currentEma[i];
                 if (Number.isFinite(s)) { if (s < min) min = s; if (s > max) max = s; }
                 if (Number.isFinite(a)) { if (a < min) min = a; if (a > max) max = a; }
                 if (Number.isFinite(v)) { if (v < min) min = v; if (v > max) max = v; }
@@ -2370,7 +2367,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             if (!priceChart) return;
             setIndicatorSeriesVisible(5, currentSmaEnabled);
             setIndicatorSeriesVisible(6, currentAmaEnabled);
-            setIndicatorSeriesVisible(7, currentVwapEnabled);
+            setIndicatorSeriesVisible(7, currentEmaEnabled);
             setIndicatorSeriesVisible(8, currentAmaEnabled);
             setIndicatorSeriesVisible(9, currentAmaEnabled && currentAmaInitOffset !== 0);
             setIndicatorSeriesVisible(10, currentAmaEnabled && currentAmaInitOffset !== 0);
@@ -2441,10 +2438,10 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             renderGridSimPanel();
             saveState();
         }
-        function hideVwapSeriesImmediate() {
-            currentVwap = new Array(currentCandles.length).fill(null);
+        function hideEmaSeriesImmediate() {
+            currentEma = new Array(currentCandles.length).fill(null);
             if (Array.isArray(currentPriceData) && currentPriceData.length >= 11) {
-                currentPriceData[7] = currentVwap;
+                currentPriceData[7] = currentEma;
             }
             setIndicatorSeriesVisible(7, false);
             refreshLegend();
@@ -2463,7 +2460,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 : '-';
             document.getElementById('legend-volume').textContent = fmtVolumeWithSym(getDisplayVolume(c));
             document.getElementById('legend-sma').textContent = Number.isFinite(currentSma[idx]) ? fmtPrice(currentSma[idx]) : (smaPending ? '...' : '-');
-            document.getElementById('legend-vwap').textContent = Number.isFinite(currentVwap[idx]) ? fmtPrice(currentVwap[idx]) : '-';
+            document.getElementById('legend-ema').textContent = Number.isFinite(currentEma[idx]) ? fmtPrice(currentEma[idx]) : '-';
             document.getElementById('legend-sma-init').textContent = Number.isFinite(currentSmaInit[idx]) ? fmtPrice(currentSmaInit[idx]) : '-';
             document.getElementById('legend-ama').textContent = Number.isFinite(currentAma[idx]) ? fmtPrice(currentAma[idx]) : '-';
             const gridLegend = document.getElementById('legend-grid-center');
@@ -2864,7 +2861,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             const baseAmaOff = currentAmaEnabled && currentAmaInitOffset !== 0
                 ? computeAMA(currentSeriesCandles, currentAmaConfig(), currentAmaInitOffset)
                 : [];
-            const baseVwap = currentVwapEnabled ? computeVWMA(currentSeriesCandles, currentVwapBars) : [];
+            const baseEma = currentEmaEnabled ? computeEMA(currentSeriesCandles, currentEmaPeriod) : [];
             if (currentSmaEnabled) {
                 const smaKey = getSmaCacheKey(currentSmaPeriod);
                 const baseSma = smaCache.get(smaKey);
@@ -2914,7 +2911,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 currentSimLastIdx = null;
             }
             currentAmaOff = currentAmaEnabled && currentAmaInitOffset !== 0 ? sampleSeriesByIndex(baseAmaOff, aggregated.idxs) : new Array(currentCandles.length).fill(null);
-            currentVwap = currentVwapEnabled ? sampleSeriesByIndex(baseVwap, aggregated.idxs) : new Array(currentCandles.length).fill(null);
+            currentEma = currentEmaEnabled ? sampleSeriesByIndex(baseEma, aggregated.idxs) : new Array(currentCandles.length).fill(null);
             const amaCfg = currentAmaConfig();
             const warmupInit = currentAmaEnabled && baseAma.length > amaCfg.erPeriod ? baseAma[amaCfg.erPeriod] : null;
             // Build the init segment in the selected timeframe. Sampling the
@@ -2945,7 +2942,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 currentClose,
                 currentSma,
                 currentAma,
-                currentVwap,
+                currentEma,
                 currentSmaInit,
                 currentSmaInitOff,
                 currentAmaOff,
@@ -2996,9 +2993,9 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                     { label: 'High' },
                     { label: 'Low' },
                     { label: 'Close' },
-                    { label: 'SMA', stroke: '#ffffff', width: 2, points: { show: false }, spanGaps: true },
+                    { label: 'SMA', stroke: '#f472b6', width: 2, points: { show: false }, spanGaps: true },
                     { label: 'AMA', stroke: '#facc15', width: 2, points: { show: false }, spanGaps: true },
-                    { label: 'VWMA', stroke: '#93c5fd', width: 2, points: { show: false }, spanGaps: true },
+                    { label: 'EMA', stroke: '#38bdf8', width: 2, points: { show: false }, spanGaps: true },
                     { label: 'AMA Init', stroke: '#22c55e', width: 1.5, dash: [6, 4], points: { show: false }, spanGaps: false },
                     { label: 'Off Init', stroke: '#a855f7', width: 1.5, dash: [6, 4], points: { show: false }, spanGaps: false },
                     { label: 'AMA Off', stroke: '#a855f7', width: 1.5, dash: [4, 4], points: { show: false }, spanGaps: false },
@@ -3725,8 +3722,8 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             document.getElementById('ama-er').value = String(currentAmaErPeriod);
             document.getElementById('ama-fast').value = currentAmaFastPeriod.toFixed(1);
             document.getElementById('ama-slow').value = currentAmaSlowPeriod.toFixed(1);
-            document.getElementById('vwap-toggle').checked = currentVwapEnabled;
-            document.getElementById('vwap-bars').value = String(currentVwapBars);
+            document.getElementById('ema-toggle').checked = currentEmaEnabled;
+            document.getElementById('ema-period').value = String(currentEmaPeriod);
             document.getElementById('range-toggle').checked = currentRangeEnabled;
             document.getElementById('range-scale-toggle').checked = currentRangeScaleEnabled;
             document.getElementById('range-span').value = Number(currentRangeSpan).toFixed(2);
@@ -3972,8 +3969,8 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             document.getElementById('ama-init-offset').value = String(currentAmaInitOffset);
             document.getElementById('ama-init-offset').disabled = !currentAmaInitOffsetEnabled;
             document.getElementById('ama-init-offset-val').textContent = currentAmaInitOffset + '%';
-            currentVwapEnabled = document.getElementById('vwap-toggle').checked;
-            currentVwapBars = clamp(Math.round(Number(document.getElementById('vwap-bars').value) || 500), 10, 2000);
+            currentEmaEnabled = document.getElementById('ema-toggle').checked;
+            currentEmaPeriod = clamp(Math.round(Number(document.getElementById('ema-period').value) || 500), 10, 2000);
             currentRangeEnabled = document.getElementById('range-toggle').checked;
             currentRangeScaleEnabled = document.getElementById('range-scale-toggle').checked;
             currentRangeSpan = Math.min(${RANGE_SPAN_MAX}, Math.max(${RANGE_SPAN_MIN}, Math.round((Number(document.getElementById('range-span').value) || ${RANGE_SPAN_DEFAULT}) * 20) / 20));
@@ -4027,13 +4024,13 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             }
             rerender(false);
         });
-        document.getElementById('vwap-toggle').addEventListener('change', () => {
-            const nextEnabled = document.getElementById('vwap-toggle').checked;
-            if (currentVwapEnabled === nextEnabled) return;
-            currentVwapEnabled = nextEnabled;
+        document.getElementById('ema-toggle').addEventListener('change', () => {
+            const nextEnabled = document.getElementById('ema-toggle').checked;
+            if (currentEmaEnabled === nextEnabled) return;
+            currentEmaEnabled = nextEnabled;
             setControls();
-            if (!currentVwapEnabled) {
-                hideVwapSeriesImmediate();
+            if (!currentEmaEnabled) {
+                hideEmaSeriesImmediate();
                 return;
             }
             rerender(false);
@@ -4078,7 +4075,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             // draws, the legend readout still updates).
             preserveView(() => rerender(true));
         });
-        ['sma-period', 'ama-er', 'ama-fast', 'ama-slow', 'vwap-bars'].forEach((id) => {
+        ['sma-period', 'ama-er', 'ama-fast', 'ama-slow', 'ema-period'].forEach((id) => {
             document.getElementById(id).addEventListener('change', syncInputs);
             document.getElementById(id).addEventListener('blur', syncInputs);
         });
@@ -4117,7 +4114,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             addHold(inc, 1);
         }
         makeStepper('sma-period', 10, 10, 0);
-        makeStepper('vwap-bars', 10, 10, 0);
+        makeStepper('ema-period', 10, 10, 0);
         makeStepper('ama-er', 10, 1, 0);
         makeStepper('ama-fast', 0.1, 0.1, 1);
         makeStepper('ama-slow', 1, 0.1, 1);
