@@ -14,7 +14,6 @@
   },
   "files": [
     "dist",
-    "!dist/analysis/legacy",
     "!dist/**/*.js.map",
     "!dist/**/*.d.ts.map",
     "ecosystem.config.cjs",

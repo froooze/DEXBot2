@@ -670,10 +670,6 @@ Details: [bot_fitting/README.md](bot_fitting/README.md)
 | `discover_bot_accounts.ts` | Discover DEXBot accounts on-chain |
 | `kibana_bot_queries.ts` | Kibana query helpers for bot activity |
 
-`analysis/legacy/` holds the superseded derivative analyzers
-(`analyze_derivatives.ts`, `derivative_analyzer.ts`, `derivative_chart_generator.ts`)
-with its own README — kept for reference, not part of the headline runners.
-
 ## Shared Helpers
 
 | File | Purpose |
