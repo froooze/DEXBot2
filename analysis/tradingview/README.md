@@ -26,8 +26,10 @@ dexbot tv <bot> --month 6              # months of 1h candles (default: 3)
 dexbot tv <bot> --chart analysis/charts/custom.html
 dexbot tv BTS/HONEST.USD --book # override: order-book fills instead of the pool
 
-# Live-refresh server: in-chart Refresh button re-runs this command, then reloads the tab
+# Live-refresh server: in-chart Refresh button re-runs this command, then reloads the tab;
+# the server also re-runs it hourly on its own (DEXBOT_TV_SERVE_REFRESH_INTERVAL_MS, 0 disables)
 dexbot tv 133 --serve            # serve http://127.0.0.1:4173/ (add a port, e.g. --serve 5000, or --port N)
+dexbot tv 133 --serve 4174       # explicit port (exact; fails if taken) — a bare --serve instead scans up from 4173 to the next free port
 ```
 
 Output: `analysis/charts/tv_<bot|pool_<id>|<a>_<b>>_1h_<N>m.html` (plus `_cross` when the candles were synthesized from two bridge pools), with a clickable `file://` link printed on completion. Unknown targets fail fast with the list of known bot keys.
@@ -53,7 +55,7 @@ The sections below cover manual usage (explicit candle files, direct runner flag
 - Volume badge (bottom-right of the volume chart, same small type): visible-window max volume, always with the currency suffix (`1.2M BTS`); click the badge, the legend `Vol` value, or the toolbar unit button to switch base/quote units (quote ≈ base × close, persisted per chart like the AMA settings; feed charts show publish counts and disable the switch)
 - Bottom volume panel with `Volume` toggle and per-bar hover tooltip
 - Crosshair legend with current candle values
-- Refresh button (top-left, next to the title and data-age badge): re-runs the command that generated the chart and then reloads the tab. **No JavaScript** — it is a plain `<form method="post" action="/__refresh">`; the server re-runs the command and answers `303` back to `/`. A browser page cannot trigger a local shell command on its own, so live refresh needs the local server mode `dexbot tv <target> … --serve [port]` (see [Recommended: `dexbot tv`](#recommended-dexbot-tv-one-step)); on a plain `file://` chart there is no server to POST to (the button tooltip says this)
+- Refresh button (top-left, next to the title and data-age badge): re-runs the command that generated the chart and then reloads the tab. **No JavaScript needed when served** — it is a plain `<form method="post" action="/__refresh">`; the server re-runs the command and answers `303` back to `/`. Served pages also auto-update hourly: the server re-runs the command every hour (the generation counter at `GET /__version` bumps), the page polls that counter every minute, and reloads itself when it moves — manual refresh still works any time, and `DEXBOT_TV_SERVE_REFRESH_INTERVAL_MS=0` disables the hourly run. Port: `--serve <port>`/`--port N` is exact (fails fast with a hint if taken); a bare `--serve` starts at `4173` and scans upward to the next free port, so multiple servers run side by side — each prints its real `Serving chart at http://127.0.0.1:<port>/` URL at startup (the `file://` hint link always names the default `4173`). A browser page cannot trigger a local shell command on its own, so live refresh needs the local server mode `dexbot tv <target> … --serve [port]` (see [Recommended: `dexbot tv`](#recommended-dexbot-tv-one-step)); on a plain `file://` chart there is no server to POST to — submitting there would resolve to `file:///__refresh` ("file not found", losing the chart), so a small in-page guard intercepts the submit on `file://`, stays on the chart, and explains the `--serve` re-run at larger type with the suggested command (built from the chart's pool/pair) on its own monospace line — click it to copy — instead of navigating away
 - Live data-age badge next to the title: the age of the newest candle is recomputed every minute in the browser (minutes under an hour, hours and minutes under a day, days and hours beyond), so a chart saved or opened later shows its own staleness — green under 24h, amber 1–7 days, red over a week (unknown when the source carries no candle time or `meta.updatedAt`)
 
 ## Quick Start

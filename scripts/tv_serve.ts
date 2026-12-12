@@ -4,13 +4,19 @@
  * A static HTML chart cannot trigger a local command from a browser, so this
  * mode wraps the SAME `dexbot tv` pipeline in a tiny localhost server:
  *
- *   1. bind 127.0.0.1:<port> (fail fast on a taken port, before rendering),
+ *   1. bind 127.0.0.1:<port> before rendering — an explicit port fails fast
+ *      when taken, while the default port scans upward to the next free one
+ *      (4173, 4174, …) so several serve processes can run side by side,
  *   2. run the generator once (identical args, explicit `--chart <file>`),
  *   3. serve the generated self-contained HTML at  http://127.0.0.1:<port>/ ,
  *   4. expose  POST /__refresh  which RE-RUNS the generating command to the
  *      same chart file and only then answers `303` back to `/`, so the
  *      in-chart Refresh button — a plain `<form method="post">`, no
- *      JavaScript — reloads the tab with the regenerated chart.
+ *      JavaScript — reloads the tab with the regenerated chart,
+ *   5. re-run the generator automatically every hour (override via
+ *      DEXBOT_TV_SERVE_REFRESH_INTERVAL_MS, 0 to disable); each successful
+ *      run bumps a generation counter served at GET /__version, which the
+ *      served page polls every minute and reloads itself when it changes.
  *
  * Regeneration runs in a FRESH child process (the sibling `tv` entry point,
  * without --serve/--port), so BitShares connections, caches and module state
@@ -32,9 +38,11 @@ import { getErrorMessage } from '../modules/utils/errors.js';
 
 export const REFRESH_PATH = '/__refresh';
 export const PING_PATH = '/__ping';
+export const VERSION_PATH = '/__version';
 export const DEFAULT_SERVE_PORT = 4173;
 
 const DEFAULT_REGEN_TIMEOUT_MS = 10 * 60 * 1000;
+const DEFAULT_REGEN_INTERVAL_MS = 60 * 60 * 1000; // auto-regenerate hourly
 const KILL_GRACE_MS = 5000;
 
 export interface ServeFlags {
@@ -170,6 +178,21 @@ function regenTimeoutMs(): number {
     return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_REGEN_TIMEOUT_MS;
 }
 
+/**
+ * Auto-regeneration cadence: hourly by default. Override with
+ * DEXBOT_TV_SERVE_REFRESH_INTERVAL_MS (milliseconds; 0 disables).
+ */
+export function regenIntervalMs(): number {
+    const raw = process.env.DEXBOT_TV_SERVE_REFRESH_INTERVAL_MS;
+    if (raw === undefined || raw.trim() === '') return DEFAULT_REGEN_INTERVAL_MS;
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 0) return DEFAULT_REGEN_INTERVAL_MS;
+    if (value === 0) return 0;
+    // Floor to whole ms and clamp tiny values: a sub-second cadence would
+    // re-spawn the generator back-to-back once each run finished.
+    return Math.max(1000, Math.floor(value));
+}
+
 /** True when the Host header (if any) names this loopback server itself. */
 export function isLocalServeHost(host: string | undefined): boolean {
     if (!host) return true; // HTTP/1.0 request without Host; socket is loopback-only anyway
@@ -212,7 +235,7 @@ export async function runServe(rawRest: string[], portOverride: number | null): 
     const { chartFile, rest } = pickChartFile(rawRest);
     const childArgs = [...rest, '--chart', chartFile];
     const cwd = PATHS.PROJECT_ROOT;
-    const port = portOverride ?? DEFAULT_SERVE_PORT;
+    let port = portOverride ?? DEFAULT_SERVE_PORT;
     const timeoutMs = regenTimeoutMs();
     const activeChildren = new Set<ChildProcess>();
 
@@ -253,9 +276,14 @@ export async function runServe(rawRest: string[], portOverride: number | null): 
         });
     }
 
+    // Bumped after every successful regeneration (initial, manual, hourly);
+    // served at VERSION_PATH so open tabs can notice new data and reload.
+    let generation = 0;
+
     async function regenerate(): Promise<void> {
         const status = await spawnOnce();
         if (status !== 0) throw new Error(`generator exited with status ${status}`);
+        generation++;
     }
 
     // Coalesce refreshes: a click during an in-flight regen joins that same
@@ -271,7 +299,7 @@ export async function runServe(rawRest: string[], portOverride: number | null): 
     }
 
     const server = http.createServer((req, res) => {
-        void handleRequest(req, res, { chartFile, scheduleRefresh });
+        void handleRequest(req, res, { chartFile, scheduleRefresh, getGeneration: () => generation });
     });
     // A regeneration (and the client's wait for its 303) may legitimately
     // take far longer than Node's default 300s request timeout.
@@ -294,16 +322,39 @@ export async function runServe(rawRest: string[], portOverride: number | null): 
     };
 
     // Bind BEFORE the initial render so a taken port fails in milliseconds
-    // instead of after a full candle fetch.
+    // instead of after a full candle fetch. An explicitly requested port is
+    // exact (fail fast with a hint); the default port instead scans upward
+    // to the next free one, so concurrent serve processes each get a port.
     try {
-        await new Promise<void>((resolve, reject) => {
-            const onError = (err: Error): void => reject(err);
-            server.once('error', onError);
-            server.listen(port, '127.0.0.1', () => {
-                server.off('error', onError);
-                resolve();
-            });
-        });
+        let scanAttempts = 0;
+        for (;;) {
+            try {
+                await new Promise<void>((resolve, reject) => {
+                    const onError = (err: Error): void => reject(err);
+                    server.once('error', onError);
+                    server.listen(port, '127.0.0.1', () => {
+                        server.off('error', onError);
+                        resolve();
+                    });
+                });
+                break;
+            } catch (err) {
+                const code = (err as NodeJS.ErrnoException)?.code;
+                if (code === 'EADDRINUSE' && portOverride === null && port < 65535 && scanAttempts < 100) {
+                    console.log(`[tv] Port ${port} already in use, trying ${port + 1}…`);
+                    port++;
+                    scanAttempts++;
+                    continue;
+                }
+                if (code === 'EADDRINUSE') {
+                    const suggestion = port < 65535
+                        ? ` Pick a different port for this chart, e.g. --serve ${port + 1} (the printed URL will use it).`
+                        : ' Pick a different port for this chart (the printed URL will use it).';
+                    throw new Error(`port ${port} is already in use — another tv serve (or other program) is running there.${suggestion}`);
+                }
+                throw err;
+            }
+        }
     } catch (err) {
         removeSignalHandlers();
         throw err;
@@ -325,6 +376,21 @@ export async function runServe(rawRest: string[], portOverride: number | null): 
     console.log(`[tv] Serving chart at ${base}/`);
     console.log(`[tv] In-chart Refresh button re-runs: node ${path.basename(scriptPath)} ${childArgs.join(' ')}`);
     console.log(`[tv] Refresh endpoint: POST ${base}${REFRESH_PATH}  ·  chart file: ${chartFile}`);
+
+    // Hourly auto-regeneration: open tabs poll VERSION_PATH every minute and
+    // reload themselves when the generation counter moves. A failed run logs
+    // and leaves the previous chart (and generation) untouched for next hour.
+    const intervalMs = regenIntervalMs();
+    if (intervalMs > 0) {
+        const timer = setInterval(() => {
+            void scheduleRefresh().catch((err) => console.error(`[tv_serve] auto-refresh failed: ${getErrorMessage(err)}`));
+        }, intervalMs);
+        timer.unref();
+        const cadence = intervalMs >= 60000 ? `${intervalMs / 60000} min` : `${intervalMs / 1000} s`;
+        console.log(`[tv] Auto-refresh every ${cadence} (DEXBOT_TV_SERVE_REFRESH_INTERVAL_MS=0 disables).`);
+    } else {
+        console.log('[tv] Auto-refresh disabled (DEXBOT_TV_SERVE_REFRESH_INTERVAL_MS=0).');
+    }
     console.log('[tv] Press Ctrl+C to stop.');
 
     // Keep running until SIGINT/SIGTERM (handled above).
@@ -333,7 +399,7 @@ export async function runServe(rawRest: string[], portOverride: number | null): 
 async function handleRequest(
     req: http.IncomingMessage,
     res: http.ServerResponse,
-    ctx: { chartFile: string; scheduleRefresh: () => Promise<void> },
+    ctx: { chartFile: string; scheduleRefresh: () => Promise<void>; getGeneration: () => number },
 ): Promise<void> {
     try {
         const method = (req.method ?? 'GET').toUpperCase();
@@ -383,6 +449,15 @@ async function handleRequest(
                 res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' })
                     .end(`refresh failed: ${getErrorMessage(err)}`);
             }
+            return;
+        }
+
+        if ((method === 'GET' || method === 'HEAD') && pathname === VERSION_PATH) {
+            let updatedAtMs: number | null = null;
+            try { updatedAtMs = fs.statSync(ctx.chartFile).mtimeMs; } catch { updatedAtMs = null; }
+            const body = JSON.stringify({ ok: true, generation: ctx.getGeneration(), updatedAtMs });
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) })
+                .end(method === 'HEAD' ? undefined : body);
             return;
         }
 

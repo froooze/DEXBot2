@@ -316,6 +316,13 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
     const pairLabelNormal = `${assetLabelA}/${assetLabelB}`;
     const pairLabelInverse = `${assetLabelB}/${assetLabelA}`;
     const poolLabel = meta.pool ? `Pool ${String(meta.pool).replace(/^1\.19\./, '')}` : 'Pair';
+    // Suggested re-run for the file:// Refresh guard (see in-page submit
+    // handler): pool id when known, else the asset pair, --feed for MPA-feed
+    // charts. Generic fallback when the meta carries neither.
+    const serveTarget = meta.pool
+        ? String(meta.pool)
+        : (meta.assetA?.symbol && meta.assetB?.symbol ? `${meta.assetA.symbol}/${meta.assetB.symbol}` : '<target>');
+    const serveCommandHint = `dexbot tv ${serveTarget}${meta.feed ? ' --feed' : ''} --serve`;
     const intervalLabel = baseIntervalSeconds >= 86400
         ? `${Math.round(baseIntervalSeconds / 86400)}d`
         : `${Math.round(baseIntervalSeconds / 3600)}h`;
@@ -374,6 +381,11 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         intervalLabel,
         intervalSeconds: baseIntervalSeconds,
         dataUpdatedAtSec,
+        // When this HTML was rendered. The served-page poll compares it
+        // against tv_serve's /__version updatedAtMs (chart-file mtime) so a
+        // regeneration landing during the first poll still reloads the tab
+        // instead of silently baselining onto the new generation.
+        generatedAtMs: Date.now(),
         amaDefaultsSource: marketProfiles ? 'market_profiles' : 'constants',
         volumeIsCount: !!meta?.feed,
     };
@@ -427,6 +439,13 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         .refresh-btn .refresh-icon { display: inline-block; }
         .refresh-btn.is-busy .refresh-icon { animation: refresh-spin 0.8s linear infinite; }
         .refresh-btn.is-error { color: #fca5a5; border-color: #ef5350; }
+        .refresh-hint { font-size: 15px; color: #fca5a5; line-height: 1.5; max-width: 640px; }
+        .refresh-hint[hidden] { display: none; }
+        .refresh-cmd { display: block; margin: 6px 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 15px; font-weight: 700; color: #e2e8f0; background: rgba(255,255,255,0.06); border: 1px solid #334155; border-radius: 8px; padding: 6px 10px; cursor: copy; text-align: left; }
+        .refresh-cmd:hover { border-color: #475569; color: #f8fafc; }
+        .refresh-cmd.is-copied { color: #86efac; border-color: #22c55e; }
+        .refresh-hint a { color: #93c5fd; text-decoration: underline; text-underline-offset: 2px; }
+        .refresh-hint a:hover { color: #bfdbfe; }
         @keyframes refresh-spin { to { transform: rotate(360deg); } }
         #toolbar { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
         .toolbar-row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px 12px; align-items: center; }
@@ -674,7 +693,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         <div id="topbar">
             <div id="brand">
                 <div id="title-row">
-                    <form class="refresh-form" method="post" action="/__refresh"><button type="submit" id="refresh-btn" class="refresh-btn" title="Refresh: re-run the command that generated this chart, then reload. Needs the local server: start with dexbot tv … --serve." aria-label="Refresh chart"><span class="refresh-icon" aria-hidden="true">⟳</span><span class="refresh-label">Refresh</span></button></form>
+                    <form class="refresh-form" method="post" action="/__refresh"><button type="submit" id="refresh-btn" class="refresh-btn" title="Refresh: re-run the command that generated this chart, then reload. Needs the local server: start with dexbot tv … --serve." aria-label="Refresh chart"><span class="refresh-icon" aria-hidden="true">⟳</span><span class="refresh-label">Refresh</span></button></form><span id="refresh-hint" class="refresh-hint" aria-live="polite" hidden><span class="refresh-hint-text">Needs the local server (file:// has none). Run:</span><button type="button" id="refresh-cmd" class="refresh-cmd" title="Click to copy">${escapeHtml(serveCommandHint)}</button><span class="refresh-hint-text">then open <a href="http://127.0.0.1:4173/" target="_blank" rel="noopener">http://127.0.0.1:4173/</a> (default)</span></span>
                     <div id="title">${escapeHtml(title)}</div>
                     <span id="data-age" title="Age of the newest candle, recomputed live in the browser. Fresh: under 24h, stale: 1–7 days, out of date: over a week.">—</span>
                 </div>
@@ -874,6 +893,98 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         }
         refreshDataAge();
         setInterval(refreshDataAge, 60000);
+        // Served charts only: tv_serve regenerates hourly and bumps its
+        // generation counter; poll it every minute and reload when it moves,
+        // so an open tab picks up fresh candles on its own. Any static host
+        // (or file://) simply never answers /__version and polling is a
+        // quiet no-op — the manual Refresh form above still works as before.
+        if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
+            let serveGeneration = null;
+            const pageGeneratedAtMs = Number(payload.generatedAtMs) || 0;
+            const pollServeGeneration = async () => {
+                try {
+                    const res = await fetch('/__version', { cache: 'no-store' });
+                    if (!res.ok) return;
+                    const data = await res.json();
+                    const gen = Number(data && data.generation);
+                    if (!Number.isFinite(gen)) return;
+                    // Chart file rewritten well after this page was rendered
+                    // (hourly/manual regen): reload even on the first poll,
+                    // where baselining would otherwise absorb the new
+                    // generation and stay stale until the next tick.
+                    const updatedAtMs = Number(data && data.updatedAtMs);
+                    // Once per file update: sessionStorage survives the reload,
+                    // so a mere touch of the chart file cannot reload-loop.
+                    let alreadyReloadedForUpdate = false;
+                    try { alreadyReloadedForUpdate = sessionStorage.getItem('dexbot-tv-reloaded-updated-at') === String(updatedAtMs); } catch (err) { alreadyReloadedForUpdate = false; }
+                    if (pageGeneratedAtMs > 0 && Number.isFinite(updatedAtMs) && updatedAtMs > pageGeneratedAtMs + 5000 && !alreadyReloadedForUpdate) {
+                        try { sessionStorage.setItem('dexbot-tv-reloaded-updated-at', String(updatedAtMs)); } catch (err) { /* storage unavailable: reload anyway */ }
+                        window.location.reload();
+                        return;
+                    }
+                    if (serveGeneration === null) { serveGeneration = gen; return; }
+                    if (gen > serveGeneration) window.location.reload();
+                } catch (err) { /* not tv_serve, or server down: keep polling quietly */ }
+            };
+            pollServeGeneration();
+            setInterval(pollServeGeneration, 60000);
+        }
+        // Refresh from disk: on a plain file:// copy the form's POST to
+        // /__refresh resolves to file:///__refresh — "file not found", and the
+        // chart is gone. No tv_serve answers here, so intercept the submit,
+        // stay on the chart and explain how to get a live button. The served
+        // (http) case keeps the no-JS form untouched.
+        const refreshForm = document.querySelector('.refresh-form');
+        const refreshBtn = document.getElementById('refresh-btn');
+        const refreshHint = document.getElementById('refresh-hint');
+        const SERVE_COMMAND_HINT = ${JSON.stringify(serveCommandHint)};
+        if (refreshForm && refreshBtn && window.location.protocol === 'file:') {
+            const explain = 'Needs the local server (file:// has none). Run \`' + SERVE_COMMAND_HINT + '\`, then open http://127.0.0.1:4173/';
+            refreshBtn.title = explain;
+            refreshForm.addEventListener('submit', (event) => {
+                event.preventDefault();
+                refreshBtn.classList.add('is-error');
+                refreshBtn.title = explain;
+                if (refreshHint) refreshHint.hidden = false;
+            });
+            // Command on its own monospace line: click to copy (Clipboard API,
+            // falling back to a temporary textarea on file:// where the async
+            // clipboard may be unavailable or denied).
+            const refreshCmd = document.getElementById('refresh-cmd');
+            if (refreshCmd) {
+                const copyTitle = refreshCmd.title;
+                let copyTimer = null;
+                refreshCmd.addEventListener('click', async () => {
+                    const cmd = refreshCmd.textContent.trim();
+                    let copied = false;
+                    try {
+                        if (navigator.clipboard && navigator.clipboard.writeText) {
+                            await navigator.clipboard.writeText(cmd);
+                            copied = true;
+                        }
+                    } catch (err) { copied = false; }
+                    if (!copied) {
+                        const ta = document.createElement('textarea');
+                        ta.value = cmd;
+                        ta.style.position = 'fixed';
+                        ta.style.opacity = '0';
+                        document.body.appendChild(ta);
+                        ta.select();
+                        try { copied = document.execCommand('copy'); } catch (err) { copied = false; }
+                        ta.remove();
+                    }
+                    if (copied) {
+                        refreshCmd.classList.add('is-copied');
+                        refreshCmd.title = 'Copied!';
+                        if (copyTimer) clearTimeout(copyTimer);
+                        copyTimer = setTimeout(() => {
+                            refreshCmd.classList.remove('is-copied');
+                            refreshCmd.title = copyTitle;
+                        }, 1500);
+                    }
+                });
+            }
+        }
         const timeframes = Array.isArray(payload.timeframes) ? payload.timeframes.slice() : [];
         const timeframeMap = new Map(timeframes.map((item) => [item.label, item]));
         const STORAGE_KEY = typeof payload.storageKey === 'string' && payload.storageKey.length > 0
