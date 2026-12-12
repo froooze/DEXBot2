@@ -152,6 +152,11 @@ interface TvChartInput extends AmaDefaultsInput {
     orders?: { buys?: unknown[]; sells?: unknown[] };
     storageKey?: string;
     defaultPairMode?: string;
+    // Pair orientation ('normal' | 'inverse', relative to the payload
+    // candles) the AMA/bands/sim are computed on — the bot's own orientation
+    // when a bot is attached, else the payload orientation. The opposite
+    // view reciprocates the sampled overlays instead of recomputing them.
+    amaComputeMode?: string;
     updateMarkerTsSec?: number | null;
     updateMarkerNewBars?: number | null;
     [key: string]: unknown;
@@ -335,6 +340,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         ? `${Math.round(baseIntervalSeconds / 86400)}d`
         : `${Math.round(baseIntervalSeconds / 3600)}h`;
     const defaultPairMode = data.defaultPairMode === 'inverse' ? 'inverse' : 'normal';
+    const amaComputeMode = data.amaComputeMode === 'inverse' ? 'inverse' : 'normal';
     const storageKey = typeof data.storageKey === 'string' && data.storageKey.length > 0
         ? data.storageKey
         : resolveChartStorageKey(meta, baseIntervalSeconds);
@@ -381,6 +387,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         gridSim: defaults.gridSim,
         gridSimEnabled: defaults.gridSimEnabled,
         defaultPairMode,
+        amaComputeMode,
         assetLabelA,
         assetLabelB,
         pairLabelNormal,
@@ -1184,6 +1191,10 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         let currentAmaInitOffset = Number.isFinite(state.amaInitOffset) ? state.amaInitOffset : 0;
         let currentPriceScale = state.priceScale || payload.priceScale || 'log';
         let currentPairMode = state.pairMode === 'inverse' ? 'inverse' : (payload.defaultPairMode === 'inverse' ? 'inverse' : 'normal');
+        // Orientation the overlays are computed on (the bot's own pair
+        // orientation when stamped by the analyzer, else the payload
+        // orientation). The opposite view reciprocates sampled overlays.
+        const amaComputeMode = payload.amaComputeMode === 'inverse' ? 'inverse' : 'normal';
         let currentCandles = [];
         let currentSeriesState = null;
         let currentSeriesCandles = baseCandles;
@@ -1739,17 +1750,17 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             if (!Array.isArray(series) || !Array.isArray(idxs)) return [];
             return idxs.map((idx) => (Number.isFinite(idx) && series[idx] != null ? series[idx] : null));
         }
-        // Overlays are computed on the payload-orientation (base) series and
-        // mapped onto the DISPLAYED buckets by row time, so the inverse
-        // view can reciprocate the sampled values instead of recomputing
-        // nonlinear indicators on inverted closes (which do not mirror:
-        // AMA(1/x) != 1/AMA(x)). Each displayed bucket samples its LAST
-        // surviving row's base index, so rows dropped by inverse filtering
-        // (invalid OHLC) never leak a later base bar into the overlay.
-        function sampleSeriesByEndRow(series, baseRows, displayRows, displayIdxs) {
-            if (!Array.isArray(series) || !Array.isArray(baseRows) || !Array.isArray(displayRows) || !Array.isArray(displayIdxs)) return [];
+        // Overlays compute on the bot-orientation (compute) series and map
+        // onto the DISPLAYED buckets by row time, so the opposite view can
+        // reciprocate the sampled values instead of recomputing nonlinear
+        // indicators on the other orientation's closes (which bend
+        // differently: AMA(1/x) != 1/AMA(x)). Each displayed bucket samples
+        // its LAST surviving row's compute index, so rows dropped by
+        // inverse filtering (invalid OHLC) never leak a later bar in.
+        function sampleSeriesByEndRow(series, computeRows, displayRows, displayIdxs) {
+            if (!Array.isArray(series) || !Array.isArray(computeRows) || !Array.isArray(displayRows) || !Array.isArray(displayIdxs)) return [];
             const byTime = new Map();
-            baseRows.forEach((c, i) => {
+            computeRows.forEach((c, i) => {
                 const t = Number(c?.time);
                 if (Number.isFinite(t)) byTime.set(t, i);
             });
@@ -1759,6 +1770,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 return bi != null && series[bi] != null ? series[bi] : null;
             });
         }
+
         function deriveDisplayCandles(candles) {
             if (!Array.isArray(candles) || candles.length === 0) return [];
             return candles.map((c, i) => {
@@ -1775,7 +1787,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         }
         function computeSMA(candles, period) {
             const safePeriod = Math.max(1, Math.round(period));
-            const cacheKey = 'base|' + safePeriod + '|' + candles.length;
+            const cacheKey = amaComputeMode + '|' + safePeriod + '|' + candles.length;
             if (smaCache.has(cacheKey)) return smaCache.get(cacheKey);
             const out = [];
             let sum = 0;
@@ -1801,9 +1813,9 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             return out;
         }
         function getSmaCacheKey(period) {
-            // SMA is computed on the base (payload-orientation) closes in
-            // both views; the inverse view reciprocates the sampled values.
-            return 'base|' + Math.max(1, Math.round(period)) + '|' + baseCloseValues.length;
+            // SMA computes on the compute-orientation closes in both views;
+            // the opposite view reciprocates the sampled values.
+            return amaComputeMode + '|' + Math.max(1, Math.round(period)) + '|' + getSeriesState(amaComputeMode).closeValues.length;
         }
         function createSMAWorker() {
             if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') return null;
@@ -1877,7 +1889,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             if (smaWorkerJob && smaWorkerJob.key !== key) clearSMAWorker();
             if (!smaWorker) smaWorker = createSMAWorker();
             if (!smaWorker) {
-                smaCache.set(key, computeSMA(getSeriesState('normal').candles, safePeriod));
+                smaCache.set(key, computeSMA(getSeriesState(amaComputeMode).candles, safePeriod));
                 if (currentSmaEnabled && key === getSmaCacheKey(currentSmaPeriod)) rerender(false);
                 return;
             }
@@ -1893,7 +1905,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                         id: smaWorkerJob.id,
                         key,
                         period: safePeriod,
-                        closes: getSeriesState('normal').closeValues,
+                        closes: getSeriesState(amaComputeMode).closeValues,
                     });
                 });
             });
@@ -1910,7 +1922,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             const erPeriod = Math.max(1, Math.round(params.erPeriod ?? 10));
             const fastPeriod = Math.max(0.1, Number(params.fastPeriod ?? 2));
             const slowPeriod = Math.max(0.1, Number(params.slowPeriod ?? 30));
-            const cacheKey = 'base|' + erPeriod + '|' + fastPeriod + '|' + slowPeriod + '|' + candles.length + '|' + initOffset;
+            const cacheKey = amaComputeMode + '|' + erPeriod + '|' + fastPeriod + '|' + slowPeriod + '|' + candles.length + '|' + initOffset;
             if (amaCache.has(cacheKey)) return amaCache.get(cacheKey);
             const fastSC = 2 / (fastPeriod + 1);
             const slowSC = 2 / (slowPeriod + 1);
@@ -1958,7 +1970,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         }
         function computeEMA(candles, period) {
             const safePeriod = Math.max(1, Math.round(period || 500));
-            const cacheKey = 'base|' + safePeriod + '|' + candles.length;
+            const cacheKey = amaComputeMode + '|' + safePeriod + '|' + candles.length;
             if (emaCache.has(cacheKey)) return emaCache.get(cacheKey);
             const alpha = 2 / (safePeriod + 1);
             const out = [];
@@ -1996,7 +2008,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         // grid build: trend side widens, opposite side tightens. Painted
         // red [center, upper], green [lower, center].
         // Never reads candles, pair-display mapping, or axis/zoom state —
-        // computed on the payload-orientation AMA; the inverse view
+        // computed on the bot-orientation AMA; the opposite view
         // reciprocates the sampled band (upper/lower swapped) in buildData.
         // Canonical Huber-slope parameters, injected from MARKET_ADAPTER so the
         // embedded estimator runs the same values as the live adapter.
@@ -2752,10 +2764,8 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 u.ctx.beginPath();
                 u.ctx.rect(u.bbox.left, u.bbox.top, u.bbox.width, u.bbox.height);
                 u.ctx.clip();
-                // Painted in the drawAxes phase before candles/series (see
-                // gridResetPlugin), so they land behind both without
-                // destination-over compositing onto the finished bitmap.
-                u.ctx.globalCompositeOperation = 'source-over';
+                // Behind candles/AMA lines (same trick as the dynamic-weight signal background).
+                u.ctx.globalCompositeOperation = 'destination-over';
                 const UP_FILL = 'rgba(239,83,80,0.16)';
                 const DOWN_FILL = 'rgba(38,166,154,0.16)';
                 // Symmetric envelope, always both sides: red [AMA, upper]
@@ -2827,7 +2837,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 flush();
                 u.ctx.restore();
             }
-            return { hooks: { drawAxes: [drawRangeBand] } };
+            return { hooks: { draw: [drawRangeBand] } };
         }
         // ── Grid-reset simulation overlay ──
         // Two layers:
@@ -2852,9 +2862,8 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 u.ctx.beginPath();
                 u.ctx.rect(u.bbox.left, u.bbox.top, u.bbox.width, u.bbox.height);
                 u.ctx.clip();
-                // Painted in the drawAxes phase before candles/lines (see
-                // the hooks note below); no destination-over compositing.
-                u.ctx.globalCompositeOperation = 'source-over';
+                // Behind candles/lines, same trick as the range band.
+                u.ctx.globalCompositeOperation = 'destination-over';
                 const [iMin, iMax] = (u.series[0] && u.series[0].idxs) ? u.series[0].idxs : [0, xs.length - 1];
                 let seg = [];
                 const flush = () => {
@@ -3005,16 +3014,17 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 u.ctx.globalAlpha = 1;
                 u.ctx.restore();
             }
-            // Bands and reset lines paint in the drawAxes phase, before
-            // candles (this plugin precedes the candle plugin in the
-            // plugins array): source-over on the fresh bitmap, then
-            // candles/series paint over them. Painting them
-            // destination-over in the draw phase instead made the lines
-            // vanish behind opaque paint in real Firefox during
-            // scroll-zoom (badges stayed visible), so none of the overlay
-            // painters may rely on destination-over. Badges stay in the
-            // draw phase, on top of everything.
-            return { hooks: { drawAxes: [drawSimBand, drawSimResetLines], draw: [drawSimResetBadges] } };
+            // Reset lines paint in the drawAxes phase (before candles,
+            // which this plugin precedes in the plugins array): source-over
+            // on the fresh bitmap, then candles/series paint over them and
+            // the band fills (destination-over, draw phase) land behind
+            // them. Painting the lines destination-over in the draw phase
+            // instead made them vanish behind opaque paint in real Firefox
+            // during scroll-zoom (badges stayed visible), so the lines must
+            // not rely on it; the large band fills keep their original
+            // destination-over painting (grid lines stay crisp over them).
+            // Badges stay in the draw phase, on top of everything.
+            return { hooks: { drawAxes: [drawSimResetLines], draw: [drawSimBand, drawSimResetBadges] } };
         }
         function buildData() {
             const tf = timeframeMap.get(currentTimeframe) || timeframeMap.get(payload.defaultTimeframe) || timeframes[0];
@@ -3031,11 +3041,11 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             currentHigh = currentCandles.map((c) => c.high);
             currentLow = currentCandles.map((c) => c.low);
             currentClose = currentDisplayCandles.map((c) => c.close);
-            // Indicators/sim/bands compute on the payload-orientation (base)
-            // series in BOTH views and are reciprocated for the inverse view
-            // below, so toggling pair mirrors the overlay exactly instead of
-            // recomputing nonlinear indicators on inverted closes.
-            const baseState = getSeriesState('normal');
+            // Indicators/sim/bands compute on the bot-orientation series in
+            // BOTH views and are reciprocated for the opposite view below,
+            // so the overlay bending/range-scaling matches the bot's grid
+            // in its own orientation and mirrors exactly in the other.
+            const baseState = getSeriesState(amaComputeMode);
             const baseAma = currentAmaEnabled ? computeAMA(baseState.candles, currentAmaConfig()) : [];
             const baseAmaOff = currentAmaEnabled && currentAmaInitOffset !== 0
                 ? computeAMA(baseState.candles, currentAmaConfig(), currentAmaInitOffset)
@@ -3100,12 +3110,12 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             currentSmaInitOff = offsetInit !== null
                 ? currentAmaOff.map((value, i) => i < firstAmaOffIndex || (firstAmaOffIndex < 0 && i === currentAmaOff.length - 1) ? offsetInit : null)
                 : new Array(currentCandles.length).fill(null);
-            // Inverse view: reciprocate the sampled overlays (upper/lower
-            // swapped) so the overlay mirrors the base orientation exactly,
-            // like the orders overlay. Reset reasons are time-indexed and
-            // stay unchanged; candles themselves use the canonical
-            // pair-orientation inversion above.
-            if (normalizePairMode(currentPairMode) === 'inverse') {
+            // Opposite view: reciprocate the sampled overlays (upper/lower
+            // swapped) so bending and range-scaling mirror the compute
+            // orientation exactly, like the orders overlay. Reset reasons
+            // are time-indexed and stay unchanged; candles themselves use
+            // the canonical pair-orientation inversion above.
+            if (normalizePairMode(currentPairMode) !== amaComputeMode) {
                 const recip = (arr) => arr.map((v) => (Number.isFinite(v) && v > 0 ? 1 / v : null));
                 const recipSwap = (upper, lower) => [recip(lower), recip(upper)];
                 currentSma = recip(currentSma);

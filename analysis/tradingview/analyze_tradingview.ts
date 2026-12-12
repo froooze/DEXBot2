@@ -17,6 +17,7 @@ import { loadAnalysisCandles } from '../analyze_args.js';
 import { writeChartFile, toFileUrl } from '../chart_utils.js';
 import { CLI_TAGS, savedLine } from '../../modules/cli_progress.js';
 import { PATHS } from '../../modules/paths.js';
+import { isSameAssetSymbol } from '../../modules/utils/asset_symbols.js';
 
 
 const DEFAULT_CHART_DIR = PATHS.ANALYSIS.CHARTS_DIR;
@@ -234,6 +235,19 @@ async function main() {
             intervalSeconds: 3600,
         } : null);
         const title = config.title || inferTitle(jsonMeta, path.basename(filePath || 'tradingview'));
+        // Overlay compute orientation: the bot's own pair orientation when a
+        // bot is attached (its assetA/B reversed vs the chart candles), else
+        // the payload orientation. The chart computes AMA/bands/sim there
+        // and reciprocates for the opposite view, so bending and range
+        // scaling mirror instead of recomputing on the other orientation.
+        const chartMeta = jsonMeta as { assetA?: { symbol?: unknown; id?: unknown }; assetB?: { symbol?: unknown; id?: unknown } } | null;
+        const chartRefA = chartMeta?.assetA?.symbol || chartMeta?.assetA?.id || null;
+        const chartRefB = chartMeta?.assetB?.symbol || chartMeta?.assetB?.id || null;
+        const amaComputeMode = (botMeta && chartRefA && chartRefB
+            && isSameAssetSymbol(botMeta.assetA, chartRefB)
+            && isSameAssetSymbol(botMeta.assetB, chartRefA))
+            ? 'inverse'
+            : 'normal';
         const hasAmaGridPrice = AMA_KEYWORDS.has(String(botMeta?.gridPrice || '').trim().toLowerCase());
         // AMA is auto-enabled for gridPrice "ama"/"ama1-4" bots; there is no
         // CLI switch any more (the in-chart AMA toggle owns that choice).
@@ -309,6 +323,7 @@ async function main() {
             gridSim,
             // Simulation is opt-in per chart (in-chart Resets toggle).
             gridSimEnabled: false,
+            amaComputeMode,
             priceScale: config.priceScale === 'linear' ? 'linear' : 'log',
             defaultTimeframe: '1h',
             marketAdapter: MARKET_ADAPTER,
