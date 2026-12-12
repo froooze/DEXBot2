@@ -152,10 +152,10 @@ function testInvertCandles() {
     const [ts, o, h, l, c, v] = out[0];
     assert.strictEqual(ts, 1000);
     assert.strictEqual(v, 9);
-    assert.ok(Math.abs(o - 1 / 3) < 1e-12);
+    assert.ok(Math.abs(o - 1 / 2) < 1e-12);
     assert.ok(Math.abs(h - 1 / 1) < 1e-12);
     assert.ok(Math.abs(l - 1 / 4) < 1e-12);
-    assert.ok(Math.abs(c - 1 / 2) < 1e-12);
+    assert.ok(Math.abs(c - 1 / 3) < 1e-12);
     // Rows with non-positive OHLC pass through untouched (shared
     // invertCandleSeries contract) instead of being dropped, so
     // gap-filled continuity survives inversion.
@@ -180,14 +180,14 @@ async function testFeedCandlesForPairOrientation() {
     assert.strictEqual(direct.length, 1);
     assert.deepStrictEqual(direct[0].slice(1, 5), [5, 6, 5, 6]);
 
-    // (BTS, MPA): B-per-A = MPA-per-BTS, inverted feed (feed 5 → 6 inverts to 1/6 → 1/5).
+    // (BTS, MPA): B-per-A = MPA-per-BTS, inverted feed (feed open 5 close 6 inverts to open 1/5 close 1/6).
     const inverted = await getFeedCandlesForPair(BTS, MPA, MPA, BTS, cfg);
     assert.strictEqual(inverted.length, 1);
     const [, o, h, l, c] = inverted[0];
-    assert.ok(Math.abs(o - 1 / 6) < 1e-12);
+    assert.ok(Math.abs(o - 1 / 5) < 1e-12);
     assert.ok(Math.abs(h - 1 / 5) < 1e-12);
     assert.ok(Math.abs(l - 1 / 6) < 1e-12);
-    assert.ok(Math.abs(c - 1 / 5) < 1e-12);
+    assert.ok(Math.abs(c - 1 / 6) < 1e-12);
 
     await assert.rejects(
         getFeedCandlesForPair(MPA, { id: '1.3.1', precision: 4, symbol: 'OTHER' }, MPA, BTS, cfg),

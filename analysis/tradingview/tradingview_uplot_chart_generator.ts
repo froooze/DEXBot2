@@ -1656,14 +1656,15 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 time: candle.time,
                 // Same convention as the candle cache
                 // (market_adapter/utils/pair_orientation invertCandleSeries):
-                // reciprocal OHLC with high/low swapped and open/close swapped
-                // — the inverse bucket's open is 1/original close. This matches
-                // what a direct fetch of the inverse pair produces, so the
-                // inverted view's closes agree with the cache's.
-                open: 1 / close,
+                // reciprocal OHLC with high/low swapped, open/close NOT
+                // swapped — the inverse bucket's open is 1/original open and
+                // its close is 1/original close, matching what a direct
+                // fetch of the inverse pair produces (first/last trade per
+                // bucket, reciprocated per trade).
+                open: 1 / open,
                 high: 1 / low,
                 low: 1 / high,
-                close: 1 / open,
+                close: 1 / close,
                 // Convert base-asset volume into the inverse pair's base units approximately.
                 volume: Number.isFinite(volume) ? volume * close : 0,
             };

@@ -381,7 +381,7 @@ function bucketPricesToCandles(points: unknown, intervalSeconds = 3600): number[
  * Invert candles for pair orientation when the MPA is the B leg
  * (B-per-A = MPA-per-backing). Delegates to the shared
  * `invertCandleSeries` in preserve mode (feed volume is a publish count):
- * reciprocal OHLC with high/low and open/close swapped, rows whose OHLC are
+ * reciprocal OHLC with high/low swapped (open/close not swapped), rows whose OHLC are
  * not all finite/positive pass through untouched instead of being dropped,
  * so gap-filled continuity survives inversion.
  */

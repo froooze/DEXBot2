@@ -11,13 +11,18 @@
  *   canonical  — the asset with the lower id is leg A (BTS-first for ids
  *                `1.3.0` vs `1.3.5537`). Deterministic and request-independent,
  *                so both directions resolve to the same folder.
- *   inversion  — OHLC reciprocals with high/low swapped AND open/close
- *                swapped: the inverse bucket's open is `1 / original close`
- *                and its close is `1 / original open`. That is exactly what a
- *                direct fetch of the inverse pair produces for a chronological
- *                bucket (verified against real pool shards stored in both
- *                orientations: the inverse family's open equals the reciprocal
- *                of the canonical family's close).
+ *   inversion  — OHLC reciprocals with high/low swapped but open/close NOT
+ *                swapped: the inverse bucket's open is `1 / original open`
+ *                and its close is `1 / original close`. That is exactly what
+ *                a direct fetch of the inverse pair produces for a
+ *                chronological bucket, because every direct builder defines
+ *                open = first trade/point in the bucket and close = last
+ *                (tradesToCandles, bucketPricesToCandles), and reciprocation
+ *                is per trade. (An earlier revision also swapped open/close;
+ *                that disagreed with direct fetches on every non-flat bucket
+ *                and corrupted canonical shards migrated from the legacy
+ *                inverse family — check against a direct fetch before
+ *                reintroducing any swap.)
  *
  * Also the single home for the folder slug, the same/swapped asset-identity
  * checks and the legacy-inverse sibling-path rule, so the three source
@@ -147,7 +152,7 @@ function invertCandleSeries(candles: unknown, opts: { volume?: 'scale' | 'preser
             : preserveVolume
                 ? volume
                 : volume * Number(close);
-        const next = [ts, 1 / close, 1 / low, 1 / high, 1 / open, nextVolume];
+        const next = [ts, 1 / open, 1 / low, 1 / high, 1 / close, nextVolume];
         for (let i = 6; i < c.length; i++) next.push(c[i]);
         out.push(next);
     }

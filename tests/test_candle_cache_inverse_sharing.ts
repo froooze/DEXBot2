@@ -53,10 +53,10 @@ function testCanonicalPairAndInversion() {
 
     const original = [[1000, 0.5, 0.75, 0.4, 0.8, 10]];
     const inverted = invertCandleSeries(original, { volume: 'scale' });
-    assert.ok(Math.abs(inverted[0][1] - 1 / 0.8) < 1e-12, 'inverse open = 1/close (no swap)');
+    assert.ok(Math.abs(inverted[0][1] - 1 / 0.5) < 1e-12, 'inverse open = 1/open (first trade, reciprocated)');
     assert.ok(Math.abs(inverted[0][2] - 1 / 0.4) < 1e-12, 'inverse high = 1/low');
     assert.ok(Math.abs(inverted[0][3] - 1 / 0.75) < 1e-12, 'inverse low = 1/high');
-    assert.ok(Math.abs(inverted[0][4] - 1 / 0.5) < 1e-12, 'inverse close = 1/open');
+    assert.ok(Math.abs(inverted[0][4] - 1 / 0.8) < 1e-12, 'inverse close = 1/close (last trade, reciprocated)');
     assert.ok(Math.abs(inverted[0][5] - 10 * 0.8) < 1e-12, 'inverse base volume ≈ base × close');
 
     const roundTrip = invertCandleSeries(inverted, { volume: 'scale' });
@@ -154,7 +154,8 @@ async function testLegacyInverseShardIsMigrated() {
         });
         assert.strictEqual(searchCalls, 0, 'legacy inverse shard must be reused without a query');
         assert.strictEqual(candles.length, 1, 'migrated shard yields its bucket');
-        assert.ok(Math.abs(candles[0][4] - 1 / 2) < 1e-12, 'legacy inverse candle is inverted to canonical');
+        assert.ok(Math.abs(candles[0][4] - 1 / 2.5) < 1e-12, 'legacy inverse candle is inverted to canonical (close = 1/legacy close)');
+        assert.ok(Math.abs(candles[0][1] - 1 / 2) < 1e-12, 'legacy inverse candle is inverted to canonical (open = 1/legacy open)');
 
         const migrated = fs.readdirSync(canonicalDir).filter((n) => n.includes('.shard_2023-01.json'));
         assert.strictEqual(migrated.length, 1, 'legacy bucket is written into the canonical shard family');

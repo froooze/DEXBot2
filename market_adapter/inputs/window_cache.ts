@@ -44,6 +44,16 @@ import { path } from '../../modules/path_api.js';
 import { clearProgressLine } from '../../modules/cli_progress.js';
 import { getStorage } from '../../modules/storage/index.js';
 import { canonicalPair, inverseSiblingOutPath, invertCandleSeries } from '../utils/pair_orientation.js';
+
+/**
+ * Shard OHLC convention version. v1 shards (no marker) predate the
+ * invertCandleSeries open/close fix: buckets populated through the flipped
+ * or legacy-migration paths carry close = 1/first-trade instead of the
+ * direct-fetch last-trade reciprocal. Such shards are treated as absent
+ * (windows refetch and rewrite at the current version) rather than reused
+ * forever — month shards do not roll off by retention.
+ */
+const SHARD_OHLC_VERSION = 2;
 import { sleepMs, getErrorName, getErrorMessage } from '../../modules/utils/errors.js';
 import { mergeCandles, higherVolumeWins } from '../candle_utils.js';
 import {
@@ -210,13 +220,18 @@ function siblingCacheFiles(outPath: string): Array<{ file: string; shardKey: str
     return out;
 }
 
-function readShardFile(shardFile: string, requestKey: unknown, isMatch: (meta: unknown, requestKey: unknown) => boolean): ShardFileData | null {
+function readShardFile(shardFile: string, requestKey: unknown, isMatch: (meta: unknown, requestKey: unknown) => boolean, requireOhlcVersion = true): ShardFileData | null {
     // Same-identity check WITHOUT the timeRange match — any shard for this
     // request can contribute buckets.
     try {
         const parsed = readJSON(shardFile) as { meta?: ShardMeta; candles?: Candle[] } | null;
         const meta = parsed?.meta || {};
         if (!isMatch(meta, requestKey)) return null;
+        // Canonical shards must carry the current OHLC convention version.
+        // Foreign legacy inverse shards are exempt: they were written by
+        // direct inverse fetches (direct first/last-trade convention), and
+        // the migration transform now reciprocates them correctly.
+        if (requireOhlcVersion && meta.ohlcVersion !== SHARD_OHLC_VERSION) return null;
         if (!parsed || !Array.isArray(parsed.candles)) return null;
         const rangeGte = Date.parse(String(meta.timeRange?.gte || ''));
         const rangeLte = Date.parse(String(meta.timeRange?.lte || ''));
@@ -297,7 +312,7 @@ function loadBucketCache(outPath: string, requestKey: unknown, isMatch: (meta: u
     let files = 0;
     for (const entry of cacheEntriesFor(outPath, inverse, range)) {
         const matcher = entry.foreign && inverse ? inverse.isMatch : isMatch;
-        const raw = readShardFile(entry.file, requestKey, matcher);
+        const raw = readShardFile(entry.file, requestKey, matcher, !entry.foreign);
         if (!raw) continue;
         const shard = entry.foreign && inverse
             ? { ...raw, candles: inverse.toRequest(raw.candles) }
@@ -601,6 +616,7 @@ function persistShardFile(shardFile: string, meta: ShardMeta, candles: Candle[])
     const payload = {
         meta: {
             ...meta,
+            ohlcVersion: SHARD_OHLC_VERSION,
             candleCount: candles.length,
             firstTs: candles.length > 0 ? new Date(Number(candles[0][0])).toISOString() : null,
             lastTs: candles.length > 0 ? new Date(Number(candles[candles.length - 1][0])).toISOString() : null,
