@@ -457,13 +457,36 @@ export async function runServe(rawRest: string[], portOverride: number | null): 
     // Keep running until SIGINT/SIGTERM (handled above).
 }
 
-async function handleRequest(
+export async function handleRequest(
     req: http.IncomingMessage,
     res: http.ServerResponse,
     ctx: { chartFile: string; scheduleRefresh: () => Promise<void>; getGeneration: () => number; getNextRefreshAtMs: () => number | null },
 ): Promise<void> {
     try {
         const method = (req.method ?? 'GET').toUpperCase();
+
+        // CORS + Private-Network-Access headers FIRST, so even the error
+        // responses below are readable by the chart page instead of being
+        // masked by the browser as generic CORS failures (status null).
+        // PNA: a page outside the private network (a file:// copy has the
+        // opaque `null` origin) fetching this loopback server triggers a
+        // preflight carrying `Access-Control-Request-Private-Network: true`;
+        // without the matching allow header Chrome/Firefox block the actual
+        // request. ACAO is still only granted to allowed origins below.
+        const origin = req.headers.origin;
+        const originAllowed = isAllowedServeOrigin(origin);
+        if (origin && originAllowed) {
+            // file:// pages send Origin `null` (opaque origin): answer `*`
+            // for them — browsers do not reliably match a literal `null`
+            // ACAO, and the chart file:// copy only needs read polls here.
+            res.setHeader('Access-Control-Allow-Origin', origin === 'null' ? '*' : origin);
+            res.setHeader('Vary', 'Origin');
+        }
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+        res.setHeader('Access-Control-Allow-Private-Network', 'true');
+        res.setHeader('Cache-Control', 'no-store');
+
         let pathname: string;
         try {
             pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://127.0.0.1').pathname);
@@ -479,21 +502,10 @@ async function handleRequest(
             res.writeHead(403).end('forbidden host');
             return;
         }
-        const origin = req.headers.origin;
-        if (!isAllowedServeOrigin(origin)) {
+        if (!originAllowed) {
             res.writeHead(403).end('forbidden origin');
             return;
         }
-        if (origin) {
-            // file:// pages send Origin `null` (opaque origin): answer `*`
-            // for them — browsers do not reliably match a literal `null`
-            // ACAO, and the chart file:// copy only needs read polls here.
-            res.setHeader('Access-Control-Allow-Origin', origin === 'null' ? '*' : origin);
-            res.setHeader('Vary', 'Origin');
-        }
-        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-        res.setHeader('Cache-Control', 'no-store');
 
         if (method === 'OPTIONS') { res.writeHead(204).end(); return; }
 

@@ -32,6 +32,7 @@ const gridSim = {
     slopeDeltaThresholdPercent: 0.008,
     slopeDeltaThresholdFactorPct: 10,
     slopeEnabled: true,
+    rangeScalingEnabled: true,
     lookbackBars: 12,
     emaAlpha: 0.1,
     slopePersistBars: 3,
@@ -185,6 +186,68 @@ check('slope delta threshold follows 8%-of-max factor from config/constants', ()
         'grid sim replay should recompute threshold when maxS knob changes');
     assert.ok(html.includes('const slopeThr = Number.isFinite(gridSimSlopeFactorPct) && gridSimSlopeFactorPct > 0'),
         'panel should display the effective knob-adjusted slope threshold');
+});
+
+check('simulated range tilt is gated on the bot range-scaling flag', () => {
+    const html = render();
+    assert.ok(html.includes('const rangeScalingEnabled = gridSimCfg.rangeScalingEnabled === true'),
+        'sim range reads the resolved rangeScalingEnabled flag, not slopeEnabled alone');
+    assert.ok(html.includes('gridSimCfg.rangeScalingEnabled == null && gridSimCfg.slopeEnabled === true'),
+        'pre-flag payloads fall back to slopeEnabled (which implies range scaling)');
+    assert.ok(html.includes("if (rangeScalingEnabled && (trend === 'UP' || trend === 'DOWN')"),
+        'tilt applies only when range scaling is enabled for the bot');
+    const payload = JSON.parse(html.match(/<script id="payload" type="application\/json">([\s\S]*?)<\/script>/)![1]);
+    assert.strictEqual(payload.gridSim.rangeScalingEnabled, true, 'flag reaches the page payload');
+    const off = JSON.parse(render({ ...gridSim, rangeScalingEnabled: false }).match(/<script id="payload" type="application\/json">([\s\S]*?)<\/script>/)![1]);
+    assert.strictEqual(off.gridSim.rangeScalingEnabled, false, 'disabled flag reaches the page payload');
+});
+
+check('SMA and EMA periods default to 250 and respect explicit values', () => {
+    const payload = JSON.parse(render().match(/<script id="payload" type="application\/json">([\s\S]*?)<\/script>/)![1]);
+    assert.strictEqual(payload.smaPeriod, 250, 'SMA default start value');
+    assert.strictEqual(payload.emaPeriod, 250, 'EMA default start value');
+    const explicit = JSON.parse(generateHTML({
+        candles, meta, title: 'explicit periods', smaPeriod: 90, emaPeriod: 40,
+    } as any).match(/<script id="payload" type="application\/json">([\s\S]*?)<\/script>/)![1]);
+    assert.strictEqual(explicit.smaPeriod, 90, 'explicit SMA period wins');
+    assert.strictEqual(explicit.emaPeriod, 40, 'explicit EMA period wins');
+    const html = render();
+    assert.ok(html.includes('Number(payload.smaPeriod || 250)'), 'in-page SMA fallback matches');
+    assert.ok(html.includes('Number(payload.emaPeriod || 250)'), 'in-page EMA fallback matches');
+});
+
+check('reset badges scale with pxRatio (device px, not raw CSS px)', () => {
+    const html = render();
+    // Canvas coords are device pixels and uPlot scales its own fonts by
+    // the global pxRatio; a raw '13px' font renders at half size on retina.
+    // Badge geometry must therefore be multiplied by that ratio.
+    assert.ok(html.includes('Number(uPlot.pxRatio) > 0'), 'badge geometry reads the global uPlot pxRatio (instances do not carry it)');
+    assert.ok(html.includes('Number(window.devicePixelRatio) > 0'), 'devicePixelRatio fallback when uPlot.pxRatio is unset');
+    assert.ok(html.includes('const badgeFontPx = Math.round(14 * pxRatio);'), 'badge intended size is 14 CSS px, scaled to device px');
+    assert.ok(html.includes("u.ctx.font = '700 ' + badgeFontPx + 'px Segoe UI, sans-serif';"), 'badge font uses the scaled size');
+    assert.ok(html.includes('u.ctx.fillRect(x + 2 * pxRatio, labelY - badgeBoxH / 2, w, badgeBoxH);'), 'badge box uses scaled geometry');
+    assert.ok(html.includes('u.ctx.arc(x, yC, 4 * pxRatio, 0, Math.PI * 2);'), 'reset tick dot scaled');
+    assert.ok(!html.includes("u.ctx.font = '700 13px"), 'no unscaled raw-px badge font remains');
+    assert.ok(html.includes('const emphasis = 0.75;'), 'ΔP and ΔR lines share the same 0.75 alpha');
+    assert.ok(html.includes('u.ctx.setLineDash([6 * pxRatio, 3 * pxRatio]);'), 'both reset lines dashed with scaled dash');
+    assert.ok(!html.includes('GRID_RESET_REASON.price ? []'), 'no solid ΔP line remains');
+});
+
+check('reset badges label the trigger: ΔP price, ΔR range/slope, init bootstrap', () => {
+    const html = render();
+    assert.ok(html.includes("return '\u0394P';"), 'price trigger badge is ΔP');
+    assert.ok(html.includes("return '\u0394R';"), 'slope/range trigger badge is ΔR');
+    assert.ok(!html.includes("return '\u03941';"), 'generic Δ1 badge is gone');
+    assert.ok(html.includes("gridSimReasonLabel(GRID_RESET_REASON.price)"), 'panel price count reuses the badge label');
+    assert.ok(html.includes("gridSimReasonLabel(GRID_RESET_REASON.slope)"), 'panel range count reuses the badge label');
+});
+
+check('grid-sim panel has no last-reset / sim-from lines', () => {
+    const html = render();
+    assert.ok(!html.includes('bars ago'), 'last-reset line removed from the panel');
+    assert.ok(!html.includes('sim from '), 'sim-from/warmup line removed from the panel');
+    assert.ok(!html.includes('currentSimStartIdx'), 'dead bootstrap display-index state removed');
+    assert.ok(html.includes('sim grid resets: '), 'panel still shows the reset counts');
 });
 
 console.log(`AMA-Slope row tests: ${passed} passed, ${failed} failed`);

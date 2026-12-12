@@ -178,12 +178,18 @@ function resolveGridResetSimConfig({ botKey, bot, ama, overrides }: {
         && Number.isFinite((bot as { weightDistribution?: { sell?: unknown; buy?: unknown } }).weightDistribution?.buy as number);
     const asymWhitelisted = botKey ? isBotAsymmetricBoundsWhitelisted(botKey) : false;
     const dynamicWeightEnabled = botKey ? isBotDynamicWeightWhitelisted(botKey) : false;
-    const slopeEnabled = isAmaBot && hasExplicitBaseWeights && asymWhitelisted
+    // Range scaling (slope tilt of the generated bounds) needs the slope
+    // signal, which the adapter only computes for AMA bots with explicit
+    // weights and the asymmetricBounds whitelist (grid.ts tilt gate). It does
+    // NOT need a positive Δs threshold — that only gates slope resets — so
+    // keep it separate from slopeEnabled for the simulated range band.
+    const rangeScalingEnabled = isAmaBot && hasExplicitBaseWeights && asymWhitelisted;
+    const slopeEnabled = rangeScalingEnabled
         && Number.isFinite(slopeDeltaThresholdPercent) && slopeDeltaThresholdPercent > 0;
     if (botKey && !asymWhitelisted) {
-        notes.push('asymmetricBounds whitelist is off for this bot: AMA-Slope Δ resets are not simulated.');
+        notes.push('asymmetricBounds whitelist is off for this bot: AMA-Slope Δ resets are not simulated and the simulated range stays untilted.');
     } else if (botKey && asymWhitelisted && !hasExplicitBaseWeights && isAmaBot) {
-        notes.push('Bot has no explicit weightDistribution; the adapter skips the slope signal, so AMA-Slope Δ resets are not simulated.');
+        notes.push('Bot has no explicit weightDistribution; the adapter skips the slope signal, so AMA-Slope Δ resets are not simulated and the simulated range stays untilted.');
     }
 
     const erPeriod = firstPositive([ama?.erPeriod, botCfg?.erPeriod], MARKET_ADAPTER.AMAS.AMA3.erPeriod);
@@ -252,6 +258,7 @@ function resolveGridResetSimConfig({ botKey, bot, ama, overrides }: {
         slopeDeltaThresholdFactorPct,
         slopeSource,
         slopeEnabled,
+        rangeScalingEnabled,
         dynamicWeightEnabled,
         lookbackBars,
         emaAlpha,
@@ -298,6 +305,7 @@ function toGridSimPayload(cfg: Record<string, unknown> | null) {
         slopeDeltaThresholdFactorPct: Number.isFinite(cfg.slopeDeltaThresholdFactorPct) ? cfg.slopeDeltaThresholdFactorPct : null,
         slopeSource: cfg.slopeSource ?? SOURCE_CONSTANTS,
         slopeEnabled: cfg.slopeEnabled === true,
+        rangeScalingEnabled: cfg.rangeScalingEnabled === true,
         dynamicWeightEnabled: cfg.dynamicWeightEnabled === true,
         lookbackBars: cfg.lookbackBars,
         emaAlpha: cfg.emaAlpha,

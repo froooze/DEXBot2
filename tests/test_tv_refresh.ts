@@ -3,7 +3,7 @@ const assert = require('assert');
 console.log('Running tv refresh button + serve tests');
 
 const { generateHTML } = require('../analysis/tradingview/tradingview_uplot_chart_generator');
-const { extractServe, pickChartFile, isLocalServeHost, isAllowedServeOrigin, REFRESH_PATH, VERSION_PATH, DEFAULT_SERVE_PORT, regenIntervalMs, nextRefreshAtMs, refreshDelayMs, SERVE_PORT_ENV, servePortFromEnv } = require('../scripts/tv_serve');
+const { extractServe, pickChartFile, isLocalServeHost, isAllowedServeOrigin, handleRequest, REFRESH_PATH, VERSION_PATH, DEFAULT_SERVE_PORT, regenIntervalMs, nextRefreshAtMs, refreshDelayMs, SERVE_PORT_ENV, servePortFromEnv } = require('../scripts/tv_serve');
 
 let passed = 0;
 let failed = 0;
@@ -267,5 +267,96 @@ check('button: honest about needing the local server', () => {
     assert.ok(/--serve/.test(btn) || /--serve/.test(html), 'documents --serve requirement');
 });
 
-console.log(`\ntv refresh tests: ${passed} passed, ${failed} failed`);
-if (failed > 0) process.exit(1);
+// ── live HTTP: CORS / Private-Network-Access headers ─────────────
+// Regression: a file:// chart polling http://127.0.0.1:<port>/__version was
+// blocked in Chrome/Firefox ("CORS request failed, status null") because the
+// preflight response lacked Access-Control-Allow-Private-Network and error
+// responses carried no ACAO at all.
+async function checkHttp(name: string, fn: () => Promise<void>) {
+    try {
+        await fn();
+        passed++;
+    } catch (err: any) {
+        failed++;
+        console.error(`  FAIL: ${name}`);
+        console.error(`    ${err && err.message ? err.message : err}`);
+    }
+}
+
+async function httpChecks() {
+    const http = require('http');
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dexbot-tv-serve-'));
+    const chartFile = path.join(dir, 'chart.html');
+    fs.writeFileSync(chartFile, '<html>chart-body</html>', 'utf8');
+    const ctx = {
+        chartFile,
+        scheduleRefresh: async () => undefined,
+        getGeneration: () => 7,
+        getNextRefreshAtMs: () => null,
+    };
+    const server = http.createServer((req: any, res: any) => { void handleRequest(req, res, ctx); });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const request = (method: string, pathname: string, headers: Record<string, string> = {}) => new Promise<any>((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port, path: pathname, method, headers }, (res: any) => {
+            let body = '';
+            res.setEncoding('utf8');
+            res.on('data', (chunk: string) => { body += chunk; });
+            res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+        });
+        req.on('error', reject);
+        req.end();
+    });
+    try {
+        await checkHttp('http: file:// origin poll gets ACAO * + PNA allow on /__version', async () => {
+            const res = await request('GET', '/__version', { Origin: 'null' });
+            assert.strictEqual(res.status, 200);
+            assert.strictEqual(res.headers['access-control-allow-origin'], '*', 'null origin answered with *');
+            assert.strictEqual(res.headers['access-control-allow-private-network'], 'true', 'PNA allow header present');
+            assert.strictEqual(JSON.parse(res.body).generation, 7);
+        });
+
+        await checkHttp('http: Private-Network preflight answered 204 with ACAPN true', async () => {
+            const res = await request('OPTIONS', '/__version', {
+                Origin: 'null',
+                'Access-Control-Request-Method': 'GET',
+                'Access-Control-Request-Private-Network': 'true',
+            });
+            assert.strictEqual(res.status, 204);
+            assert.strictEqual(res.headers['access-control-allow-origin'], '*');
+            assert.strictEqual(res.headers['access-control-allow-private-network'], 'true',
+                'preflight must allow the private-network request or the browser blocks the poll');
+            assert.ok(String(res.headers['access-control-allow-methods']).includes('POST'));
+        });
+
+        await checkHttp('http: loopback page origin is echoed, cross-site origin gets no ACAO', async () => {
+            const okRes = await request('GET', '/__version', { Origin: 'http://127.0.0.1:4173' });
+            assert.strictEqual(okRes.status, 200);
+            assert.strictEqual(okRes.headers['access-control-allow-origin'], 'http://127.0.0.1:4173');
+            const evil = await request('GET', '/__version', { Origin: 'https://evil.example' });
+            assert.strictEqual(evil.status, 403);
+            assert.strictEqual(evil.headers['access-control-allow-origin'], undefined, 'no ACAO grant for cross-site origins');
+        });
+
+        await checkHttp('http: forbidden-host error stays readable (ACAO present, not CORS-masked)', async () => {
+            const res = await request('GET', '/__version', { Origin: 'null', Host: 'evil.example:9999' });
+            assert.strictEqual(res.status, 403);
+            assert.strictEqual(res.headers['access-control-allow-origin'], '*',
+                'allowed-origin error responses carry ACAO so the page sees 403 instead of a CORS failure');
+        });
+    } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+httpChecks().then(() => {
+    console.log(`\ntv refresh tests: ${passed} passed, ${failed} failed`);
+    if (failed > 0) process.exit(1);
+}, (err) => {
+    console.error(err);
+    process.exit(1);
+});

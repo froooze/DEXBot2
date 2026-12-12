@@ -273,12 +273,12 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         return RANGE_SPAN_DEFAULT;
     }
     const defaults = {
-        smaPeriod: Math.max(1, Math.round(data.smaPeriod ?? 500)),
+        smaPeriod: Math.max(1, Math.round(data.smaPeriod ?? 250)),
         amaDefaults: defaultAmaConfig,
         smaEnabled: data.smaEnabled === true,
         amaEnabled: data.amaEnabled === true,
         emaEnabled: data.emaEnabled === true,
-        emaPeriod: Math.max(5, Math.round(data.emaPeriod ?? 500)),
+        emaPeriod: Math.max(5, Math.round(data.emaPeriod ?? 250)),
         priceScale: data.priceScale === 'linear' ? 'linear' : 'log',
         // Range / Scale always start off: they are AMA-derived in-chart toggles
         // with an auto opt-in chain, and the user's choice is persisted per
@@ -1096,7 +1096,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         const state = loadState();
         let currentTimeframe = state.timeframe || payload.defaultTimeframe || '1h';
         let currentSmaEnabled = state.smaEnabled ?? !!payload.smaEnabled;
-        let currentSmaPeriod = Number.isFinite(state.smaPeriod) ? state.smaPeriod : Number(payload.smaPeriod || 500);
+        let currentSmaPeriod = Number.isFinite(state.smaPeriod) ? state.smaPeriod : Number(payload.smaPeriod || 250);
         let currentAmaEnabled = state.amaEnabled ?? !!payload.amaEnabled;
         let currentAmaErPeriod = Number.isFinite(state.amaErPeriod)
             ? Number(state.amaErPeriod)
@@ -1108,7 +1108,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             ? Number(state.amaSlowPeriod)
             : Number(payload.amaDefaults?.slowPeriod || ${MARKET_ADAPTER.AMAS.AMA3.slowPeriod});
         let currentEmaEnabled = state.emaEnabled ?? !!payload.emaEnabled;
-        let currentEmaPeriod = Number.isFinite(state.emaPeriod) ? state.emaPeriod : Number(payload.emaPeriod || 500);
+        let currentEmaPeriod = Number.isFinite(state.emaPeriod) ? state.emaPeriod : Number(payload.emaPeriod || 250);
         let currentRangeEnabled = state.rangeEnabled ?? !!payload.rangeEnabled;
         let currentRangeScaleEnabled = state.rangeScaleEnabled ?? !!payload.rangeScaleEnabled;
         // Dependency chain: the band is built from the AMA price, and Scale sizes
@@ -1206,10 +1206,6 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         let currentSimLower = [];
         let currentSimReason = [];
         let currentSimStats = null;
-        // Event indices come from the 1h replay; these are the matching indices
-        // in the DISPLAYED (aggregated) series, so the panel can label them.
-        let currentSimStartIdx = null;
-        let currentSimLastIdx = null;
         let priceChart = null;
         let volumeChart = null;
         let lastRenderedPriceScale = null;
@@ -2075,8 +2071,8 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         };
         function gridSimReasonLabel(reason) {
             if (reason === GRID_RESET_REASON.bootstrap) return 'init';
-            if (reason === GRID_RESET_REASON.price) return '\u03941';
-            if (reason === GRID_RESET_REASON.slope) return '\u0394s';
+            if (reason === GRID_RESET_REASON.price) return '\u0394P';
+            if (reason === GRID_RESET_REASON.slope) return '\u0394R';
             return '';
         }
         function buildGridSimSeries(baseAma) {
@@ -2120,8 +2116,15 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         }
         // Simulated grid range for each bar: the accepted center with the accepted
         // (frozen) slope tilt, through the same canonical pipeline the grid build
-        // uses — applyAsymmetricBounds then applyNarrowingSideGuard. The base range
-        // resolves per side: an absolute bot bound is a fixed level, a "Nx" bound
+        // uses — applyAsymmetricBounds then applyNarrowingSideGuard. The tilt is
+        // gated on the bot's range scaling (gridSim.rangeScalingEnabled, resolved
+        // from the asymmetricBounds whitelist + explicit weights in
+        // grid_reset_config.ts), matching the grid build's whitelist gate: a bot
+        // without range scaling gets the plain symmetric range. The slopeEnabled
+        // fallback covers payloads generated before rangeScalingEnabled existed
+        // (slopeEnabled implies range scaling; it only adds the Δs threshold).
+        // The base range resolves per side: an absolute bot bound is a fixed
+        // level, a "Nx" bound
         // travels with the accepted center, and a missing side falls back to the
         // x-range span slider, exactly like computeRangeBand.
         function computeGridSimRange(sim) {
@@ -2149,6 +2152,8 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             const absMax = Number(gridSimCfg.clampMax);
             const hasAbsMin = Number.isFinite(absMin) && absMin > 0;
             const hasAbsMax = Number.isFinite(absMax) && absMax > 0;
+            const rangeScalingEnabled = gridSimCfg.rangeScalingEnabled === true
+                || (gridSimCfg.rangeScalingEnabled == null && gridSimCfg.slopeEnabled === true);
             for (let i = 0; i < n; i++) {
                 const center = sim.center[i];
                 if (!Number.isFinite(center) || center <= 0) continue;
@@ -2156,7 +2161,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 const rMax = hasAbsMax ? absMax : (hasRelMax ? center * upMul : center * span);
                 if (!Number.isFinite(rMin) || !Number.isFinite(rMax) || rMin <= 0 || rMax <= rMin) continue;
                 const trend = sim.acceptedTrend[i];
-                if ((trend === 'UP' || trend === 'DOWN') && Number(sim.acceptedSlopeOffset[i]) !== 0) {
+                if (rangeScalingEnabled && (trend === 'UP' || trend === 'DOWN') && Number(sim.acceptedSlopeOffset[i]) !== 0) {
                     const tilt = applyAsymmetricBounds({
                         centerPrice: center,
                         minPrice: rMin,
@@ -2517,8 +2522,6 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             currentSimLower = new Array(currentCandles.length).fill(null);
             currentSimReason = new Array(currentCandles.length).fill(null);
             currentSimStats = null;
-            currentSimStartIdx = null;
-            currentSimLastIdx = null;
             if (Array.isArray(currentPriceData) && currentPriceData.length >= 11) {
                 currentPriceData[6] = currentAma;
                 currentPriceData[8] = currentSmaInit;
@@ -2883,7 +2886,21 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 u.ctx.rect(u.bbox.left, u.bbox.top, u.bbox.width, u.bbox.height);
                 u.ctx.clip();
                 let lastLabelX = [-Infinity, -Infinity];
-                u.ctx.font = '600 10px Segoe UI, sans-serif';
+                // Canvas coords here are DEVICE pixels (valToPos(..., true),
+                // bbox): uPlot scales its own fonts by the global pxRatio,
+                // so badge sizes must too — raw px rendered at half CSS size
+                // on retina displays, which is why ΔP badges looked tiny.
+                // (u.pxRatio is not set on instances in this uPlot build; the
+                // ratio lives on the uPlot constructor / window.)
+                const pxRatio = (typeof uPlot !== 'undefined' && Number(uPlot.pxRatio) > 0 ? Number(uPlot.pxRatio) : 0)
+                    || (Number(u.pxRatio) > 0 ? Number(u.pxRatio) : 0)
+                    || (Number(window.devicePixelRatio) > 0 ? Number(window.devicePixelRatio) : 1);
+                const badgeFontPx = Math.round(14 * pxRatio);
+                const badgeBoxH = Math.round(22 * pxRatio);
+                const badgePadX = Math.round(7 * pxRatio);
+                const badgeLaneGap = Math.round(56 * pxRatio);
+                const badgeLaneH = Math.round(28 * pxRatio);
+                u.ctx.font = '700 ' + badgeFontPx + 'px Segoe UI, sans-serif';
                 u.ctx.textAlign = 'left';
                 u.ctx.textBaseline = 'middle';
                 for (let i = iMin; i <= iMax; i++) {
@@ -2892,17 +2909,18 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                     const x = u.valToPos(xs[i], 'x', true);
                     if (!Number.isFinite(x)) continue;
                     const color = REASON_COLOR[reason] || '#94a3b8';
-                    // Slope resets are typically far more frequent than price
-                    // resets, so they are drawn fainter to keep clusters readable.
-                    const emphasis = reason === GRID_RESET_REASON.slope ? 0.4 : 0.8;
+                    // Both triggers draw identically: dashed at 0.75 alpha.
+                    // Color + badge (ΔP amber / ΔR cyan) distinguish them;
+                    // solid-vs-dashed would make one wash out next to the other.
+                    const emphasis = 0.75;
                     // Behind the already-drawn series (same trick as the sim
                     // band): the verticals blend into the background instead
                     // of cutting through candles/AMA where they cross them.
                     u.ctx.globalCompositeOperation = 'destination-over';
                     u.ctx.strokeStyle = color;
                     u.ctx.globalAlpha = emphasis;
-                    u.ctx.lineWidth = 1.5;
-                    u.ctx.setLineDash(reason === GRID_RESET_REASON.price ? [] : [4, 3]);
+                    u.ctx.lineWidth = 1.5 * pxRatio;
+                    u.ctx.setLineDash([6 * pxRatio, 3 * pxRatio]);
                     u.ctx.beginPath();
                     u.ctx.moveTo(x, top);
                     u.ctx.lineTo(x, top + height);
@@ -2915,24 +2933,24 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                         u.ctx.setLineDash([]);
                         u.ctx.fillStyle = color;
                         u.ctx.beginPath();
-                        u.ctx.arc(x, yC, 3, 0, Math.PI * 2);
+                        u.ctx.arc(x, yC, 4 * pxRatio, 0, Math.PI * 2);
                         u.ctx.fill();
                     }
                     // Two label lanes; a lane is skipped when the next marker
                     // would overlap the previous label on it.
-                    if (x - u.bbox.left > u.bbox.width - 60) continue;
-                    const lane = (x - lastLabelX[0]) > 40 ? 0 : 1;
-                    if ((x - lastLabelX[lane]) <= 40) continue;
+                    if (x - u.bbox.left > u.bbox.width - 88 * pxRatio) continue;
+                    const lane = (x - lastLabelX[0]) > badgeLaneGap ? 0 : 1;
+                    if ((x - lastLabelX[lane]) <= badgeLaneGap) continue;
                     lastLabelX[lane] = x;
-                    const labelY = top + 10 + lane * 15;
+                    const labelY = top + Math.round(14 * pxRatio) + lane * badgeLaneH;
                     const text = gridSimReasonLabel(reason);
                     u.ctx.globalCompositeOperation = 'source-over';
                     u.ctx.globalAlpha = 1;
-                    const w = u.ctx.measureText(text).width + 6;
+                    const w = u.ctx.measureText(text).width + badgePadX * 2;
                     u.ctx.fillStyle = 'rgba(13,17,23,0.9)';
-                    u.ctx.fillRect(x + 2, labelY - 7, w, 14);
+                    u.ctx.fillRect(x + 2 * pxRatio, labelY - badgeBoxH / 2, w, badgeBoxH);
                     u.ctx.fillStyle = color;
-                    u.ctx.fillText(text, x + 5, labelY);
+                    u.ctx.fillText(text, x + 2 * pxRatio + badgePadX, labelY);
                 }
                 u.ctx.setLineDash([]);
                 u.ctx.globalAlpha = 1;
@@ -2984,17 +3002,6 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             currentRangeUpper = sampleSeriesByIndex(baseRange.upper, aggregated.idxs);
             currentRangeLower = sampleSeriesByIndex(baseRange.lower, aggregated.idxs);
             currentSimStats = baseSim ? baseSim.stats : null;
-            // First displayed bar at/after a 1h replay index (aggregated.idxs
-            // holds the last 1h index of every displayed bucket).
-            const displayIndexOf = (baseIdx) => {
-                if (baseIdx == null) return null;
-                for (let k = 0; k < aggregated.idxs.length; k++) {
-                    if (aggregated.idxs[k] >= baseIdx) return k;
-                }
-                return aggregated.idxs.length > 0 ? aggregated.idxs.length - 1 : null;
-            };
-            currentSimStartIdx = baseSim ? displayIndexOf(baseSim.stats.bootstrapIndex) : null;
-            currentSimLastIdx = baseSim ? displayIndexOf(baseSim.stats.lastResetIndex) : null;
             if (baseSim) {
                 currentGridCenter = sampleSeriesByIndex(baseSim.center, aggregated.idxs);
                 currentSimReason = sampleSeriesByIndex(baseSim.reason, aggregated.idxs);
@@ -3006,8 +3013,6 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 currentSimReason = new Array(currentCandles.length).fill(null);
                 currentSimUpper = new Array(currentCandles.length).fill(null);
                 currentSimLower = new Array(currentCandles.length).fill(null);
-                currentSimStartIdx = null;
-                currentSimLastIdx = null;
             }
             currentAmaOff = currentAmaEnabled && currentAmaInitOffset !== 0 ? sampleSeriesByIndex(baseAmaOff, aggregated.idxs) : new Array(currentCandles.length).fill(null);
             currentEma = currentEmaEnabled ? sampleSeriesByIndex(baseEma, aggregated.idxs) : new Array(currentCandles.length).fill(null);
@@ -4374,21 +4379,13 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                 ? (gridSimSlopeFactorPct / 100) * slopeKnobs.maxSlopePct
                 : baseSlopeThr;
             panel.style.display = 'block';
-            let html = '<div style="color:#c084fc">sim grid resets: ' + st.resets + ' <span style="color:#f59e0b">\u03941 ' + st.priceResets + '</span> <span style="color:#22d3ee">\u0394s ' + st.slopeResets + '</span></div>';
+            let html = '<div style="color:#c084fc">sim grid resets: ' + st.resets + ' <span style="color:#f59e0b">' + gridSimReasonLabel(GRID_RESET_REASON.price) + ' ' + st.priceResets + '</span> <span style="color:#22d3ee">' + gridSimReasonLabel(GRID_RESET_REASON.slope) + ' ' + st.slopeResets + '</span></div>';
             html += '<div style="color:#e8eef5">AMA \u0394 ' + (Number.isFinite(priceThr) ? Number(priceThr).toFixed(2) + '%' : '-') + ' <span style="color:#8b949e">(' + fmtSimSource(gridSimCfg.priceSource) + ')</span></div>';
             html += '<div style="color:#e8eef5">Slope \u0394 ' + (Number.isFinite(slopeThr) ? Number(slopeThr).toFixed(4) + '%/bar' : '-')
                 + ' <span style="color:#8b949e">(' + fmtSimSource(gridSimCfg.slopeSource) + (st.slopeTriggerArmed ? '' : ', off')
                 + (Number(slopeKnobs.slopePersistBars) > 1
                     ? ', persist ' + Number(slopeKnobs.slopePersistBars) : '')
                 + (Number.isFinite(Number(st.emaAlpha)) && Number(st.emaAlpha) < 1 ? ', ema ' + Number(st.emaAlpha).toFixed(3) : '') + ')</span></div>';
-            if (st.lastResetIndex != null) {
-                const last = currentCandles[Math.max(0, Math.min(currentCandles.length - 1, currentSimLastIdx ?? 0))];
-                html += '<div style="color:#8b949e">last ' + (last ? fmtTime(last.time) : '-') + ' (' + st.barsSinceLastReset + ' bars ago)</div>';
-            }
-            if (st.bootstrapIndex != null) {
-                const first = currentCandles[Math.max(0, Math.min(currentCandles.length - 1, currentSimStartIdx ?? 0))];
-                html += '<div style="color:#8b949e">sim from ' + (first ? fmtTime(first.time) : '-') + ' (' + st.warmupBars + ' warmup)</div>';
-            }
             panel.innerHTML = html;
         }
         function scheduleStatPanels() {

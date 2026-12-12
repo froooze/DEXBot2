@@ -46,7 +46,7 @@ The sections below cover manual usage (explicit candle files, direct runner flag
 - SMA overlay
 - AMA preset buttons `1–4` (one-click AMA1–4, active preset highlighted); numeric inputs kept
 - Bot-grid range highlight, off by default (the bot's min/max around AMA with live asymmetric tilt; red above AMA, green below). `Range` and `Scale` are AMA-derived, so turning one on opts into what it needs: `Range` → `AMA`, `Scale` → `Range` + `AMA`; turning `AMA` off takes `Range` and `Scale` back down with it, so the toggles never sit in a dead state. One-way opt-in is re-applied on load, so a chart saved with `Scale` on renders its band.
-- Grid-reset simulation (AMA bots, off by default — enable with the `Resets` toggle): replays the market adapter's two recentering triggers over the candle history — the accepted grid center as a step line, the simulated grid range around it, and a marker per reset (`init` = first AMA snapshot, `Δ1` = AMA-price Δ, `Δs` = AMA-slope Δ). Thresholds come from the live config chain; a bottom-left panel shows the values, where they came from, and the reset counts (see [Grid-Reset Simulation](#grid-reset-simulation))
+- Grid-reset simulation (AMA bots, off by default — enable with the `Resets` toggle): replays the market adapter's two recentering triggers over the candle history — the accepted grid center as a step line, the simulated grid range around it, and a marker per reset (`init` = first AMA snapshot, `ΔP` = AMA-price Δ, `ΔR` = AMA-slope Δ, i.e. the range-scaling re-tilt). Thresholds come from the live config chain; a bottom-left panel shows the values, where they came from, and the reset counts (see [Grid-Reset Simulation](#grid-reset-simulation))
 - Range-scale switch: fit the price axis to the range band. Toggling `Range` / `Scale` (or dragging the grid-span slider) keeps the current view — the price axis is not refitted under the cursor; the band-fit applies on the next autofit (reload, timeframe switch, x pan) or immediately on a double-click of the price axis. Opting into `Scale`/`Range` also opts into the indicators they need (see above)
 - EMA overlay
 - Order overlay for bot charts (active grid buys/sells as dashed levels, reserve line at the lowest grid buy, ceiling line at the highest grid sell, spread label; pair-aware, toggle in-chart)
@@ -194,11 +194,11 @@ Indicator on/off state is not a generation-time flag: `SMA`, `EMA`, `AMA`, `Rang
 | `--chart <path>` | Output HTML file | `analysis/charts/tradingview_chart.html` |
 | `--title <text>` | Chart title | auto-generated from meta |
 | `--price-scale <log\|linear>` | Price-axis scale | `log` |
-| `--sma-period <n>` | SMA period | `500` |
+| `--sma-period <n>` | SMA period | `250` |
 | `--ama-er-period <n>` | AMA ER period | `781` |
 | `--ama-fast-period <n>` | AMA fast period | `5.2` |
 | `--ama-slow-period <n>` | AMA slow period | `83.5` |
-| `--ema-period <n>` | EMA period | `500` |
+| `--ema-period <n>` | EMA period | `250` |
 | `--grid-delta-pct <n>` | Override the AMA-price Δ threshold for the simulation (skips config resolution) | config |
 | `--grid-slope-delta-pct <n>` | Override the AMA-slope Δ threshold for the simulation, in %/bar | config |
 | `--grid-warmup <bars>` | Override the simulation start bar (skipped before the first accepted center) | AMA warmup |
@@ -235,10 +235,11 @@ mechanics; the chart mirrors §3 and §4 and nothing else.
   re-tilts only at resets, exactly like the real thing.
 - **Reset markers** — one vertical line per reset, colored and tagged by reason:
   grey `init` (first accepted AMA snapshot, `market_adapter_bootstrap`),
-  amber `Δ1` (`market_adapter_delta_threshold`), cyan `Δs`
-  (`market_adapter_ama_slope_delta_threshold`).
+  amber `ΔP` (`market_adapter_delta_threshold`), cyan `ΔR`
+  (`market_adapter_ama_slope_delta_threshold` — the slope move that re-tilts
+  the range).
 - **Panel (bottom-left)** — effective `AMA Δ` and `Slope Δ` thresholds, the
-  layer each came from, reset counts, and the last reset.
+  layer each came from, and reset counts by trigger.
 
 **Where the thresholds come from**
 
@@ -270,6 +271,13 @@ so the chart cannot drift from the runtime. The panel labels the winning layer;
   When gated off, the panel shows the threshold with `off` and the slope
   trigger is inert, like in production. A non-positive resolved threshold
   disables the trigger too (it never means "fire every cycle").
+- The simulated range band tilts only when range scaling is active for the
+  bot (same whitelist + explicit-weights gate, resolved as
+  `gridSim.rangeScalingEnabled` — independent of the Δs threshold, so a bot
+  with range scaling but no slope threshold still tilts). Otherwise the band
+  is the plain symmetric range around the accepted center, like the live
+  grid build. The separate `Range`/`Scale` band remains a user what-if
+  toggle and is not gated by the bot whitelist.
 - The replay starts at the AMA warmup point (`getAmaWarmupBars`), capped at half
   the dataset so a short chart still shows something; the applied value is in
   the panel and can be forced with `--grid-warmup`.

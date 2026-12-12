@@ -61,13 +61,13 @@ function parseArgs() {
         chartFile: DEFAULT_CHART_FILE,
         title: null,
         priceScale: 'log',
-        smaPeriod: 500,
+        smaPeriod: 250,
         amaErPeriod: undefined,
         amaFastPeriod: undefined,
         amaSlowPeriod: undefined,
         smaEnabled: false,
         emaEnabled: false,
-        emaPeriod: 500,
+        emaPeriod: 250,
         rangeSpan: undefined,
         ordersFile: null,
         noOrders: false,
@@ -93,11 +93,11 @@ function parseArgs() {
         else if (arg === '--chart') config.chartFile = args[++i];
         else if (arg === '--title') config.title = args[++i];
         else if (arg === '--price-scale') config.priceScale = String(args[++i] || 'log');
-        else if (arg === '--sma-period') config.smaPeriod = Math.max(1, parseInt(args[++i], 10) || 500);
+        else if (arg === '--sma-period') config.smaPeriod = Math.max(1, parseInt(args[++i], 10) || 250);
         else if (arg === '--ama-er-period') config.amaErPeriod = Math.max(1, parseInt(args[++i], 10) || DEFAULT_AMA.erPeriod);
         else if (arg === '--ama-fast-period') config.amaFastPeriod = Math.max(0.1, parseFloat(args[++i]) || DEFAULT_AMA.fastPeriod);
         else if (arg === '--ama-slow-period') config.amaSlowPeriod = Math.max(0.1, parseFloat(args[++i]) || DEFAULT_AMA.slowPeriod);
-        else if (arg === '--ema-period') config.emaPeriod = Math.max(5, parseInt(args[++i], 10) || 500);
+        else if (arg === '--ema-period') config.emaPeriod = Math.max(5, parseInt(args[++i], 10) || 250);
         else if (arg === '--range-span') config.rangeSpan = parseFloat(args[++i]);
         else if (arg === '--orders-file') config.ordersFile = String(args[++i] || '');
         else if (arg === '--no-orders') config.noOrders = true;
