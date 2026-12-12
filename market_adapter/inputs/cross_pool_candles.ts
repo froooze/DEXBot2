@@ -66,6 +66,10 @@ interface CrossFetchOpts {
     intervalSeconds?: number;
     timeRange?: { gte?: string; lte?: string } | null;
     chunkMonths?: number;
+    /** Suppress per-leg fetch progress lines (warnings still print). */
+    quiet?: boolean;
+    /** With `quiet`, print one compact progress line per completed window. */
+    shortWindows?: boolean;
     /** Test seam: replace the per-leg cached fetch without touching Kibana or disk. */
     fetchLeg?: (poolId: string, legAsset: CrossAsset, quote: CrossAsset, opts: CrossFetchOpts) => Promise<number[][]>;
     /** Test seam: skip chain discovery and try a fixed ordered route list. */
@@ -249,6 +253,8 @@ async function defaultFetchLeg(poolId: string, legAsset: CrossAsset, quote: Cros
         intervalSeconds: interval,
         timeRange: opts.timeRange ?? undefined,
         chunkMonths: Number(opts.chunkMonths) || 1,
+        quiet: opts.quiet,
+        shortWindows: opts.shortWindows,
     }, outputPath(poolId, interval, legAsset, quote));
 }
 

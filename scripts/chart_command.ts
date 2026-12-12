@@ -71,6 +71,8 @@ import { slugPart, parseChainTimeToMs } from '../market_adapter/interval_utils.j
 import { monthsToHours } from '../modules/utils/time_range.js';
 import { botDeployedFundsInChartB, findBotByTarget, findBotsTradingPair, isPoolIdTarget, isPoolTarget, knownTargetsHint, pickLargestFundedBot } from './chart_targets.js';
 import { runAnalysisScript } from './analysis_runner.js';
+import { CLI_TAGS, clearProgressLine, progressLine, savedLine } from '../modules/cli_progress.js';
+import { toFileUrl } from '../analysis/chart_utils.js';
 
 const INTERVAL_SECONDS = 3600;
 const DEFAULT_MONTHS = 3;
@@ -343,6 +345,14 @@ async function resolvePoolAssets(poolRef: string, bitsharesClient: ChainClientLi
 }
 
 async function run(cmd: ChartCmd, argv: string[] = process.argv.slice(2)): Promise<void> {
+    // `tv` runs quiet: no full-format progress lines, only a transient fetching
+    // indicator on a TTY, one short progress line per completed fetch window,
+    // and the final clickable chart link (dw/vol stay verbose). Under
+    // `tv --serve` the window progress still shows (including on refresh),
+    // but the final chart link is suppressed — the server prints the file +
+    // localhost links once at startup instead of duplicating the file link.
+    const quiet = cmd === 'tv';
+    const shortWindows = quiet;
     // Mute chain connection chatter first — shared helper, console.error untouched.
     muteChainLogs();
     const { target, months, chart, source, help } = parseArgs(argv, cmd);
@@ -454,7 +464,7 @@ async function run(cmd: ChartCmd, argv: string[] = process.argv.slice(2)): Promi
                     botKey = candidates[0].botKey;
                     botMeta = candidates[0].meta;
                     overlayInverted = candidates[0].reversed === true;
-                    console.log(`[${cmd}] Attaching open-orders/grid overlay for bot '${botKey}' (only bot trading ${assetA.symbol}/${assetB.symbol})${overlayInverted ? ' with prices inverted into chart units (bot pair is reversed)' : ''}`);
+                    if (!quiet) console.log(`[${cmd}] Attaching open-orders/grid overlay for bot '${botKey}' (only bot trading ${assetA.symbol}/${assetB.symbol})${overlayInverted ? ' with prices inverted into chart units (bot pair is reversed)' : ''}`);
                 }
             } else if (candidates.length > 1) {
                 const deployed: Record<string, number | null> = {};
@@ -464,7 +474,7 @@ async function run(cmd: ChartCmd, argv: string[] = process.argv.slice(2)): Promi
                     botKey = picked.botKey;
                     botMeta = picked.meta;
                     overlayInverted = picked.reversed === true;
-                    console.log(`[${cmd}] Attaching open-orders/grid overlay for bot '${picked.botKey}' (largest deployed funds of ${candidates.length} bots trading ${assetA.symbol}/${assetB.symbol}: ${candidates.map((c) => c.botKey).join(', ')})${overlayInverted ? ' with prices inverted into chart units (bot pair is reversed)' : ''}`);
+                    if (!quiet) console.log(`[${cmd}] Attaching open-orders/grid overlay for bot '${picked.botKey}' (largest deployed funds of ${candidates.length} bots trading ${assetA.symbol}/${assetB.symbol}: ${candidates.map((c) => c.botKey).join(', ')})${overlayInverted ? ' with prices inverted into chart units (bot pair is reversed)' : ''}`);
                 } else {
                     console.warn(`[${cmd}] Warning: ${candidates.length} bots trade ${assetA.symbol}/${assetB.symbol} (${candidates.map((c) => c.botKey).join(', ')}), none with a readable live grid to rank by funds; rendering without the order overlay (chart a bot directly for its overlay)`);
                 }
@@ -476,7 +486,11 @@ async function run(cmd: ChartCmd, argv: string[] = process.argv.slice(2)): Promi
         // in 1-month windows; the LP path additionally sets a per-chunk
         // timeout/retry budget. Reruns query only what is missing.
         // No fetch logic is duplicated anywhere (tv/dw/vol or vs. other tools).
-        console.log(`[${cmd}] Fetching 1h candles (${months}mo, ${timeRange.gte.slice(0, 10)} → ${timeRange.lte.slice(0, 10)}) from ${sourceLabel} for ${assetA.symbol}/${assetB.symbol}...`);
+        if (quiet) {
+            progressLine(`[${cmd}]`, true, `Fetching 1h candles (${months}mo, ${timeRange.gte.slice(0, 10)} → ${timeRange.lte.slice(0, 10)}) from ${sourceLabel} for ${assetA.symbol}/${assetB.symbol}…`);
+        } else {
+            console.log(`[${cmd}] Fetching 1h candles (${months}mo, ${timeRange.gte.slice(0, 10)} → ${timeRange.lte.slice(0, 10)}) from ${sourceLabel} for ${assetA.symbol}/${assetB.symbol}...`);
+        }
         let candles: number[][];
         if (feedCtx) {
             // Feed publishes go through the same chunk-cache machinery as LP
@@ -486,12 +500,16 @@ async function run(cmd: ChartCmd, argv: string[] = process.argv.slice(2)): Promi
                 intervalSeconds: INTERVAL_SECONDS,
                 timeRange,
                 chunkMonths: CHUNK_MONTHS,
+                quiet,
+                shortWindows,
             });
         } else if (poolId) {
             candles = await fetchCandlesSequentially(poolId, assetA, assetB, {
                 intervalSeconds: INTERVAL_SECONDS,
                 timeRange,
                 chunkMonths: CHUNK_MONTHS,
+                quiet,
+                shortWindows,
             }, outputPath(poolId, INTERVAL_SECONDS, assetA, assetB));
         } else {
             // Order-book fills go through the same chunk-cache machinery as LP
@@ -501,6 +519,8 @@ async function run(cmd: ChartCmd, argv: string[] = process.argv.slice(2)): Promi
                 intervalSeconds: INTERVAL_SECONDS,
                 timeRange,
                 chunkMonths: CHUNK_MONTHS,
+                quiet,
+                shortWindows,
             });
         }
         // Pairs with no direct pool AND no direct fills can still be charted
@@ -515,11 +535,13 @@ async function run(cmd: ChartCmd, argv: string[] = process.argv.slice(2)): Promi
                 intervalSeconds: INTERVAL_SECONDS,
                 timeRange,
                 chunkMonths: CHUNK_MONTHS,
+                quiet,
+                shortWindows,
             }, bitsharesClient);
             if (cross) {
                 const quoteLabel = cross.route.quote.symbol || String(cross.route.quote.id);
                 const poolLabels = cross.route.legs.map((leg) => String(leg.pool.id ?? '?').replace(/^1\.19\./, '')).join(' + ');
-                console.log(`[${cmd}] No direct candles; synthesizing ${assetA.symbol}/${assetB.symbol} from pool cross via ${quoteLabel} (${poolLabels})`);
+                if (!quiet) console.log(`[${cmd}] No direct candles; synthesizing ${assetA.symbol}/${assetB.symbol} from pool cross via ${quoteLabel} (${poolLabels})`);
                 crossCtx = cross.route;
                 candles = cross.candles;
                 // The direct pool produced no candles: it must not remain the
@@ -595,10 +617,23 @@ async function run(cmd: ChartCmd, argv: string[] = process.argv.slice(2)): Promi
         // Only the tv exporter understands --orders-invert (dw/vol have no
         // order overlay; their --bot-key only feeds AMA config).
         if (overlayInverted && cmd === 'tv') analyzerArgs.push('--orders-invert');
+        // Quiet (tv): the exporter suppresses its progress lines AND its own
+        // saved-chart trailer; the single link below replaces both.
+        if (quiet) analyzerArgs.push('--quiet');
         runAnalysisScript(renderer.analyzerRel, analyzerArgs, renderer.exporterName);
+        if (quiet) {
+            clearProgressLine(true);
+            // Under `tv --serve` the server prints the file + localhost links
+            // once at startup; printing the file link here too would duplicate
+            // it on the initial render and after every refresh.
+            if (!servePortFromEnv()) console.log(savedLine(CLI_TAGS.tradingView, 'Chart', toFileUrl(chartFile)));
+        }
         try { fs.unlinkSync(tmpFile); } catch (_) { /* keep on failure path only */ }
         tmpFile = null;
     } finally {
+        // Erase the transient fetching line on the error path (on success the
+        // saved-chart link above already replaced it).
+        if (quiet) clearProgressLine(true);
         try {
             const { disconnectClient: dc } = await import('../modules/bitshares_client.js');
             dc();

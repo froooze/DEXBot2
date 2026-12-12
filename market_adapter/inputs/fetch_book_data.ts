@@ -56,6 +56,10 @@ interface BookFetchOpts {
     chunkMonths?: unknown;
     timeRange?: { gte?: string; lte?: string } | null;
     outPath?: string;
+    /** Suppress per-window progress lines (warnings/errors still print). */
+    quiet?: boolean;
+    /** With `quiet`, print one compact progress line per completed window. */
+    shortWindows?: boolean;
     onPage?: (info: Record<string, unknown>) => void;
     [key: string]: unknown;
 }
@@ -168,6 +172,8 @@ async function fetchMarketCandlesSequentially(assetA: AssetRef, assetB: AssetRef
         volumeMode: 'scale',
         inverseBaseName: (storeA, storeB) => `book_${pairFolderSlug(storeB, storeA)}_${toIntervalLabel(intervalSeconds)}.json`,
         allowSubFetch: true,
+        quiet: opts.quiet,
+        shortWindows: opts.shortWindows,
     });
 }
 

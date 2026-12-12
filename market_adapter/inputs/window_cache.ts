@@ -41,6 +41,7 @@
  */
 
 import { path } from '../../modules/path_api.js';
+import { clearProgressLine } from '../../modules/cli_progress.js';
 import { getStorage } from '../../modules/storage/index.js';
 import { canonicalPair, inverseSiblingOutPath, invertCandleSeries } from '../utils/pair_orientation.js';
 import { sleepMs, getErrorName, getErrorMessage } from '../../modules/utils/errors.js';
@@ -139,6 +140,14 @@ interface RunCachedWindowsOptions {
     fetchBackoffBaseMs?: number;
     fetchTimeoutMs?: number;
     onFetchRetry?: (info: { attempt: number; attempts: number; backoffMs: number; error: unknown; gte: string; lte: string }) => void;
+    /** Suppress the per-window progress lines (warnings/errors still print). */
+    quiet?: boolean;
+    /**
+     * With `quiet`, still print one compact progress line per completed
+     * window (`Window 1/3 2026-01-10→2026-02-01 · cached`) instead of the
+     * full-format lines — progress without the long lines.
+     */
+    shortWindows?: boolean;
 }
 
 // Trailing overlap for the newest window, used only by the legacy undated
@@ -708,6 +717,11 @@ function formatWindowLine(unit: string, index: number, total: number, gte: strin
     return `  ${unit} ${index}/${total}: ${gte} → ${lte}${detail ? ` ${detail}` : ''}`;
 }
 
+/** Compact progress line (`Window 1/3  2026-01-10 → 2026-02-01 · cached`): date-only range, one short status word. */
+function formatShortWindowLine(index: number, total: number, gte: string, lte: string, detail: string) {
+    return `  Window ${index}/${total}  ${String(gte).slice(0, 10)} → ${String(lte).slice(0, 10)} · ${detail}`;
+}
+
 /**
  * Per-range fetch budget shared by every cached candle fetcher (pool, book,
  * feed). Retries a failing range up to `attempts` times with linear backoff
@@ -802,7 +816,7 @@ async function fetchRangeWithRetry(
     throw lastErr;
 }
 
-async function fetchRangeLogged(fetchRange: (gteIso: string, lteIso: string, window?: unknown, signal?: AbortSignal) => Promise<Candle[] | FetchRangeResult>, opts: { unit: string; index: number; total: number; gte: string; lte: string; note?: string; window?: unknown; signal?: AbortSignal; retry?: { attempts?: number; backoffBaseMs?: number; timeoutMs?: number; onRetry?: (info: { attempt: number; attempts: number; backoffMs: number; error: unknown; gte: string; lte: string }) => void } }): Promise<{ candles: Candle[]; complete: boolean }> {
+async function fetchRangeLogged(fetchRange: (gteIso: string, lteIso: string, window?: unknown, signal?: AbortSignal) => Promise<Candle[] | FetchRangeResult>, opts: { unit: string; index: number; total: number; gte: string; lte: string; note?: string; window?: unknown; signal?: AbortSignal; quiet?: boolean; retry?: { attempts?: number; backoffBaseMs?: number; timeoutMs?: number; onRetry?: (info: { attempt: number; attempts: number; backoffMs: number; error: unknown; gte: string; lte: string }) => void } }): Promise<{ candles: Candle[]; complete: boolean }> {
     const startMs = Date.now();
     const label = `${opts.unit} ${opts.index}/${opts.total}`;
     const { candles: raw, attempts } = await fetchRangeWithRetry(fetchRange, {
@@ -825,7 +839,7 @@ async function fetchRangeLogged(fetchRange: (gteIso: string, lteIso: string, win
     const attemptNote = attempts > 1 ? ` (attempt ${attempts})` : '';
     const partialNote = complete ? '' : ' (partial — not cached)';
     const note = opts.note ? `${opts.note}` : '';
-    console.log(formatWindowLine(opts.unit, opts.index, opts.total, opts.gte, opts.lte, `-> ${candles.length} candles (${((Date.now() - startMs) / 1000).toFixed(1)}s)${attemptNote}${partialNote}${note}`));
+    if (!opts.quiet) console.log(formatWindowLine(opts.unit, opts.index, opts.total, opts.gte, opts.lte, `-> ${candles.length} candles (${((Date.now() - startMs) / 1000).toFixed(1)}s)${attemptNote}${partialNote}${note}`));
     return { candles, complete };
 }
 
@@ -862,6 +876,10 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
         timeoutMs: opts.fetchTimeoutMs,
         onRetry: opts.onFetchRetry,
     };
+    // Compact per-window progress (quiet + shortWindows): one short line per
+    // completed window, so a long fetch still shows progress without the
+    // full-format lines.
+    const shortWindows = !!opts.quiet && !!opts.shortWindows;
 
     const bounds = windows.map((w) => ({
         gte: Date.parse(String(w.gte)),
@@ -881,7 +899,7 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
         ? { gte: overall.gte - bucketMs, lte: overall.lte }
         : overall;
     const localCache = loadBucketCache(outPath, requestKey, isMatch, loadRange, opts.inverse);
-    if (localCache.files > 0) {
+    if (localCache.files > 0 && !opts.quiet) {
         console.log(`  Local cache: ${localCache.files} file(s), ${localCache.byTs.size} buckets — fetching only what is missing`);
     }
 
@@ -947,6 +965,12 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
     let merged: Candle[] = [];
     for (const windowEntry of windows) {
         const tag = formatWindowLine('Window', windowEntry.index, total, windowEntry.gte, windowEntry.lte);
+        const logShortWindow = (detail: string): void => {
+            if (!shortWindows) return;
+            clearProgressLine(true);
+            console.log(formatShortWindowLine(windowEntry.index, total, windowEntry.gte, windowEntry.lte, detail));
+        };
+        let shortDetail = 'fetched';
         const gteMs = Date.parse(String(windowEntry.gte));
         const lteMs = Date.parse(String(windowEntry.lte));
 
@@ -971,7 +995,8 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
         const subRangeHours = subRanges.reduce((sum, m) => sum + m.hours, 0);
         const reusableNote = reusable.length > 0 ? `, ${reusable.length} buckets local` : '';
         if (inputsValid && missing.length === 0 && (reusable.length > 0 || localCache.files > 0)) {
-            console.log(`${tag} (reused ${reusable.length} local buckets, nothing missing)`);
+            if (!opts.quiet) console.log(`${tag} (reused ${reusable.length} local buckets, nothing missing)`);
+            logShortWindow('cached');
             // Reuse is read-only: shard files already hold these buckets, so
             // nothing is rewritten. Settled-but-absent buckets (proven empty
             // by a past complete fetch, never materialized then) still join
@@ -1004,7 +1029,7 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
             && subRanges.length <= MAX_SUBFETCH_RANGES) {
             // Needed ranges only: query the merged sub-ranges (in parallel,
             // capped), merge over local.
-            console.log(`${tag} (local cover${reusableNote}; fetching ${subRangeHours}h in ${subRanges.length} sub-range(s))`);
+            if (!opts.quiet) console.log(`${tag} (local cover${reusableNote}; fetching ${subRangeHours}h in ${subRanges.length} sub-range(s))`);
             const parts: Array<{ candles: Candle[]; complete: boolean; at: number } | undefined> = new Array(subRanges.length);
             let cursor = 0;
             let failed = false;
@@ -1026,7 +1051,7 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
                     try {
                         part = await fetchRangeLogged(
                             fetchRange,
-                            { unit: 'Window', index: windowEntry.index, total, gte: new Date(m.gte).toISOString(), lte: new Date(m.lte + bucketMs).toISOString(), window: windowEntry, signal: batchController.signal, retry },
+                            { unit: 'Window', index: windowEntry.index, total, gte: new Date(m.gte).toISOString(), lte: new Date(m.lte + bucketMs).toISOString(), window: windowEntry, signal: batchController.signal, quiet: opts.quiet, retry },
                         );
                     } catch (err) {
                         failed = true;
@@ -1051,13 +1076,14 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
             }
             // Clamp to the window (drops the one-bucket over-fetch above).
             candles = mergedLocal.filter((c) => Number(c[0]) >= gteMs && Number(c[0]) <= lteMs);
+            shortDetail = `fetched ${subRangeHours}h`;
         } else {
-            if (reusable.length > 0) {
+            if (reusable.length > 0 && !opts.quiet) {
                 console.log(`${tag} (local cover${reusableNote}; gap too large — full window fetch)`);
             }
             const fresh = await fetchRangeLogged(
                 fetchRange,
-                { unit: 'Window', index: windowEntry.index, total, gte: windowEntry.gte, lte: windowEntry.lte, window: windowEntry, retry },
+                { unit: 'Window', index: windowEntry.index, total, gte: windowEntry.gte, lte: windowEntry.lte, window: windowEntry, quiet: opts.quiet, retry },
             );
             if (!fresh.complete) windowComplete = false;
             candles = reusable.length > 0
@@ -1069,7 +1095,9 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
             // verified. That also means a backdated-window test sees those
             // buckets as already settled — a property tests must account for.
             queriedRanges = [{ gte: gteMs, lte: lteMs, at: Date.now() }];
+            shortDetail = 'fetched full';
         }
+        logShortWindow(`${shortDetail}${windowComplete ? '' : ' · partial, not cached'}`);
         if (windowComplete) {
             // Buckets the fetch proved empty but returned no candle for
             // (empty sub-ranges, leading buckets without an in-range
@@ -1080,7 +1108,7 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
             candles = materializeMissingBuckets(candles, { gteMs, lteMs, bucketMs, seedByTs: localCache.byTs });
             noteCompletedWindow(gteMs, lteMs, candles, queriedRanges);
         } else {
-            console.log(`${tag} (partial — kept for this run, not cached; will re-query next run)`);
+            if (!opts.quiet) console.log(`${tag} (partial — kept for this run, not cached; will re-query next run)`);
         }
         merged = merged.length === 0
             ? candles
@@ -1200,6 +1228,10 @@ interface RunCanonicalCachedFetchOptions<AssetType extends CanonicalAssetLike, R
     fetchBackoffBaseMs?: number;
     fetchTimeoutMs?: number;
     onFetchRetry?: RunCachedWindowsOptions['onFetchRetry'];
+    /** Suppress the per-window progress lines (warnings/errors still print). */
+    quiet?: boolean;
+    /** With `quiet`, print one compact progress line per completed window. */
+    shortWindows?: boolean;
     nowMs?: number;
     onPlan?: (windows: Array<{ index: number; gte: string; lte: string }>) => void;
 }
@@ -1237,6 +1269,8 @@ async function runCanonicalCachedFetch<AssetType extends CanonicalAssetLike, Req
         fetchBackoffBaseMs: opts.fetchBackoffBaseMs,
         fetchTimeoutMs: opts.fetchTimeoutMs,
         onFetchRetry: opts.onFetchRetry,
+        quiet: opts.quiet,
+        shortWindows: opts.shortWindows,
         nowMs: opts.nowMs,
     });
     return pair.flipped ? invertCandleSeries(merged, { volume: opts.volumeMode }) : merged;
@@ -1255,6 +1289,7 @@ export {
     timestampMs,
     allQueriedRanges,
     formatWindowLine,
+    formatShortWindowLine,
     runCachedWindows,
     runCanonicalCachedFetch,
 };

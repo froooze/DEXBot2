@@ -614,7 +614,7 @@ const { isShardMatch: isFeedShardMatch, isShardMatchInverse: isFeedShardMatchInv
     return meta.feed === requestKey.feed && meta.intervalSeconds === requestKey.intervalSeconds;
 });
 
-async function fetchFeedCandlesSequentially(feedCtx: FeedContext, assetA: AssetRef, assetB: AssetRef, opts: { intervalSeconds?: number; chunkMonths?: number; timeRange?: { gte?: string; lte?: string }; outPath?: string } = {}): Promise<number[][]> {
+async function fetchFeedCandlesSequentially(feedCtx: FeedContext, assetA: AssetRef, assetB: AssetRef, opts: { intervalSeconds?: number; chunkMonths?: number; timeRange?: { gte?: string; lte?: string }; outPath?: string; quiet?: boolean; shortWindows?: boolean } = {}): Promise<number[][]> {
     const intervalSeconds = Number(opts.intervalSeconds) || 3600;
     const chunkMonths = Number(opts.chunkMonths) || 1;
     const timeRange = opts.timeRange;
@@ -673,6 +673,8 @@ async function fetchFeedCandlesSequentially(feedCtx: FeedContext, assetA: AssetR
         // Crosses forward-fill across the query start, but fetchRange seeds
         // the denominator leg (see above), so sub-range fetches are exact.
         allowSubFetch: true,
+        quiet: opts.quiet,
+        shortWindows: opts.shortWindows,
     });
 }
 

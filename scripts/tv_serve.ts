@@ -40,6 +40,8 @@ import { fileURLToPath } from 'node:url';
 import { PATHS } from '../modules/paths.js';
 import { sanitizeKey } from '../modules/utils/sanitize_key.js';
 import { getErrorMessage } from '../modules/utils/errors.js';
+import { CLI_TAGS, savedLine } from '../modules/cli_progress.js';
+import { toFileUrl } from '../analysis/chart_utils.js';
 
 export const REFRESH_PATH = '/__refresh';
 export const PING_PATH = '/__ping';
@@ -368,16 +370,15 @@ export async function runServe(rawRest: string[], portOverride: number | null): 
     // take far longer than Node's default 300s request timeout.
     server.requestTimeout = 0;
 
-    const onSignal = (signal: NodeJS.Signals): void => {
-        console.log(`[tv_serve] ${signal} received; stopping server`);
+    const onSignal = (): void => {
         if (autoTimer) clearTimeout(autoTimer);
         for (const child of activeChildren) child.kill('SIGTERM');
         server.close(() => process.exit(1));
         server.closeIdleConnections?.();
         setTimeout(() => process.exit(1), 2000).unref();
     };
-    const onSigint = (): void => onSignal('SIGINT');
-    const onSigterm = (): void => onSignal('SIGTERM');
+    const onSigint = (): void => onSignal();
+    const onSigterm = (): void => onSignal();
     process.on('SIGINT', onSigint);
     process.on('SIGTERM', onSigterm);
     const removeSignalHandlers = (): void => {
@@ -437,21 +438,13 @@ export async function runServe(rawRest: string[], portOverride: number | null): 
     const address = server.address();
     const actualPort = typeof address === 'object' && address ? address.port : port;
     const base = `http://127.0.0.1:${actualPort}`;
-    console.log(`[tv] Serving chart at ${base}/`);
-    console.log(`[tv] In-chart Refresh button re-runs: node ${path.basename(scriptPath)} ${childArgs.join(' ')}`);
-    console.log(`[tv] Refresh endpoint: POST ${base}${REFRESH_PATH}  ·  chart file: ${chartFile}`);
-
-    // Age-based auto-regeneration is armed by every successful run (see
-    // armAutoRefresh): the next regeneration is due when the chart file is
-    // `intervalMs` old, and open tabs poll VERSION_PATH every minute and
-    // reload themselves onto it when the generation counter moves.
-    if (intervalMs > 0) {
-        const cadence = intervalMs >= 60000 ? `${intervalMs / 60000} min` : `${intervalMs / 1000} s`;
-        const dueAtMs = getNextRefreshAtMs();
-        console.log(`[tv] Auto-refresh every ${cadence} when the chart is that old${dueAtMs ? ` (next ${new Date(dueAtMs).toISOString()})` : ''} (DEXBOT_TV_SERVE_REFRESH_INTERVAL_MS=0 disables).`);
-    } else {
-        console.log('[tv] Auto-refresh disabled (DEXBOT_TV_SERVE_REFRESH_INTERVAL_MS=0).');
-    }
+    // After the initial render (whose short per-window progress lines the
+    // generator child already printed, like a plain `tv` run), startup output
+    // is the two links — the chart file on disk and the localhost URL serving
+    // it (with live refresh) — plus how to stop the server. Auto-refresh
+    // cadence lives in the chart's data-age badge / `__version`, not here.
+    console.log(savedLine(CLI_TAGS.tradingView, 'Chart', toFileUrl(chartFile)));
+    console.log(`[tv] Serving: (${base}/)`);
     console.log('[tv] Press Ctrl+C to stop.');
 
     // Keep running until SIGINT/SIGTERM (handled above).

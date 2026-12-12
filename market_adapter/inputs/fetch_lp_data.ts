@@ -96,6 +96,10 @@ interface LpConfig {
     chunkMonths: number;
     timeRange?: { gte?: string; lte?: string };
     outPath?: string;
+    /** Suppress progress lines (split/merged summaries); warnings still print. */
+    quiet?: boolean;
+    /** With `quiet`, print one compact progress line per completed window. */
+    shortWindows?: boolean;
     onPage?: (info: LpPageInfo) => void;
     [key: string]: unknown;
 }
@@ -427,14 +431,16 @@ async function fetchCandlesSequentially(fullPoolId: string, assetA: AssetRef, as
         onFetchRetry: (info: { attempt: number; attempts: number; backoffMs: number; error: unknown; gte: string; lte: string }) => {
             console.warn(`  Window fetch retry ${info.attempt}/${info.attempts} for ${String(info.gte).slice(0, 10)} → ${String(info.lte).slice(0, 10)} in ${info.backoffMs}ms after failure: ${getErrorMessage(info.error)}`);
         },
+        quiet: config.quiet,
+        shortWindows: config.shortWindows,
         onPlan: (windows) => {
             windowCount = windows.length;
-            if (windows.length > 1) {
+            if (windows.length > 1 && !config.quiet) {
                 console.log(`  Auto-splitting fetch into ${windows.length} sequential ${chunkMonths}-month fetch windows`);
             }
         },
     });
-    console.log(`  Merged ${merged.length} candles across ${windowCount} window(s) (month-shard cache)`);
+    if (!config.quiet) console.log(`  Merged ${merged.length} candles across ${windowCount} window(s) (month-shard cache)`);
     return merged;
 }
 
