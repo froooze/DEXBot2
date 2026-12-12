@@ -22,6 +22,11 @@
  *   the batch's finally must reschedule the fill consumer whenever
  *   _batchInFlight drops to 0 with a non-empty queue — the clearing-edge
  *   wake-up the defer gate relies on when no retry timer is armed yet.
+ * RETRY-008 — lock-busy deferral arms a level-triggered retry (P0):
+ *   when _fillProcessingLock is held by a non-consumer (grid maintenance,
+ *   periodic blockchain fetch, grid reset — none of which drain the fill
+ *   queue), the single-flight return must arm the retry instead of
+ *   stranding the fill until the next fill event / periodic sync.
  * RETRY-007 — a clean drain retires the retry counter:
  *   _deferredFillRetryWaits resets once the queue settles empty, so the
  *   deferral log cadence cannot stay elevated after the queue drained via
@@ -294,6 +299,86 @@ async function testRETRY007_CleanDrainRetiresRetryCounter() {
     console.log('✓ RETRY-007 passed');
 }
 
+async function testRETRY008_LockBusyDeferralArmsRetry() {
+    console.log('\n[RETRY-008] Lock-busy (non-consumer holder) deferral arms a level-triggered retry...');
+    const bot: any = makeFakeBot({
+        _metrics: { lockContentionEvents: 0 },
+        manager: {
+            isBroadcastingActive: () => false,
+            isBootstrapping: () => false,
+            // Lock held by someone else (e.g. grid maintenance): the
+            // consumer must return BEFORE acquiring — the throwing acquire
+            // proves it — but still arm the retry, since this holder does
+            // not drain the fill queue on release.
+            _fillProcessingLock: {
+                isLocked: () => true,
+                getQueueLength: () => 0,
+                acquire: async () => { throw new Error('lock acquired during lock-busy deferral'); },
+            },
+            _orphanFillsCreditedAt: null,
+            logger: { log: () => {} },
+        },
+    });
+    await consumeFillQueue(bot, {});
+    assert.strictEqual(bot._metrics.lockContentionEvents, 1, 'lock-busy branch must count the contention event');
+    assert.strictEqual(bot._deferredFillsPending, true, 'lock-busy deferral must mark the drain-residue flag');
+    assert.ok(bot._deferredFillRetryTimer != null, 'lock-busy deferral must arm the retry timer (was: stranded until next fill/sync)');
+    clearRetryTimer(bot);
+    console.log('✓ RETRY-008 passed');
+}
+
+async function testRETRY009_BootstrapSkippedArmsRetry() {
+    console.log('\n[RETRY-009] Bootstrap ending while lock-queued arms a level-triggered retry...');
+    let bootstrapChecks = 0;
+    const bot: any = makeFakeBot({
+        manager: {
+            isBroadcastingActive: () => false,
+            // First check (consumer entry): still bootstrapping. Second
+            // check (inside the acquired lock): bootstrap has ended, so
+            // the bootstrap body is skipped and nothing drains the queue.
+            isBootstrapping: () => { bootstrapChecks++; return bootstrapChecks === 1; },
+            _fillProcessingLock: {
+                isLocked: () => false,
+                getQueueLength: () => 0,
+                acquire: async (fn: any) => { await fn(); },
+            },
+            _orphanFillsCreditedAt: null,
+            logger: { log: () => {} },
+        },
+    });
+    bot._processFillsWithBootstrapMode = async () => { throw new Error('bootstrap body must be skipped'); };
+    await consumeFillQueue(bot, {});
+    assert.strictEqual(bot._deferredFillsPending, true, 'bootstrap-skipped deferral must mark the drain-residue flag');
+    assert.ok(bot._deferredFillRetryTimer != null, 'bootstrap-skipped deferral must arm the retry timer');
+    clearRetryTimer(bot);
+    console.log('✓ RETRY-009 passed');
+}
+
+async function testRETRY010_BootstrapLockBusyDefersWithoutAcquiring() {
+    console.log('\n[RETRY-010] Lock-busy during bootstrap defers without acquiring...');
+    let acquired = false;
+    const bot: any = makeFakeBot({
+        _metrics: { lockContentionEvents: 0 },
+        manager: {
+            isBroadcastingActive: () => false,
+            isBootstrapping: () => true,
+            _fillProcessingLock: {
+                isLocked: () => true,
+                getQueueLength: () => 0,
+                acquire: async () => { acquired = true; },
+            },
+            _orphanFillsCreditedAt: null,
+            logger: { log: () => {} },
+        },
+    });
+    await consumeFillQueue(bot, {});
+    assert.strictEqual(acquired, false, 'bootstrap consumer must not queue on a busy lock');
+    assert.strictEqual(bot._metrics.lockContentionEvents, 1, 'bootstrap lock-busy deferral must count contention like the main path');
+    assert.ok(bot._deferredFillRetryTimer != null, 'bootstrap lock-busy deferral must arm the retry timer');
+    clearRetryTimer(bot);
+    console.log('✓ RETRY-010 passed');
+}
+
 async function runTests() {
     console.log('Running test_fill_defer_retry.js...\n');
     await testRETRY001_BroadcastDeferralArmsRetry();
@@ -304,6 +389,9 @@ async function runTests() {
     await testRETRY005_FreshFlagStillDefers();
     await testRETRY006_CowFinallyDrainsOnBatchEndEdge();
     await testRETRY007_CleanDrainRetiresRetryCounter();
+    await testRETRY008_LockBusyDeferralArmsRetry();
+    await testRETRY009_BootstrapSkippedArmsRetry();
+    await testRETRY010_BootstrapLockBusyDefersWithoutAcquiring();
     console.log('\nAll fill defer retry tests passed.\n');
 }
 

@@ -1663,6 +1663,20 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
     let parkedTotalsRetryThisRun = false;
     try {
         if (bot.manager.isBootstrapping()) {
+            // Same single-flight pre-check as the main path below: never
+            // queue on the lock just to die at the acquisition timeout.
+            // The retry re-invokes this consumer, which re-checks the
+            // bootstrap state when the lock frees.
+            const bootstrapFillLock = bot.manager._fillProcessingLock;
+            const bootstrapLockBusy = (typeof bootstrapFillLock?.isLocked === 'function' && bootstrapFillLock.isLocked())
+                || (typeof bootstrapFillLock?.getQueueLength === 'function' && bootstrapFillLock.getQueueLength() > 0);
+            if (bootstrapLockBusy) {
+                bot._metrics.lockContentionEvents++;
+                markDeferredDrain();
+                resetFailureWatchdogIfSet();
+                scheduleDeferredFillRetry(bot, chainOrders, 'fill lock busy during bootstrap');
+                return;
+            }
             let bootstrapSkipped = false;
             try {
                 await bot.manager._fillProcessingLock.acquire(async () => {
@@ -1674,6 +1688,15 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
                 });
                 if (bootstrapSkipped) {
                     resetFailureWatchdogIfSet();
+                    // Bootstrapping ended while this consumer waited for the
+                    // lock, so nothing drained the queue on this pass — arm
+                    // the level-triggered retry like the defer branches
+                    // below instead of stranding queued fills until the
+                    // next edge-triggered wake.
+                    if (Array.isArray(bot._incomingFillQueue) && bot._incomingFillQueue.length > 0) {
+                        markDeferredDrain();
+                        scheduleDeferredFillRetry(bot, chainOrders, 'bootstrap ended while lock queued');
+                    }
                 }
             } finally {
                 settleFillPipelineIfQueueEmpty(bot);
@@ -1692,7 +1715,20 @@ async function consumeFillQueue(bot: BotLike, chainOrders: ChainOrdersLike) {
             || (typeof fillLock?.getQueueLength === 'function' && fillLock.getQueueLength() > 0);
         if (lockBusy) {
             bot._metrics.lockContentionEvents++;
+            markDeferredDrain();
             resetFailureWatchdogIfSet();
+            // The lock holder is NOT necessarily this consumer: grid
+            // maintenance, the periodic blockchain fetch and grid resets
+            // hold _fillProcessingLock without draining the fill queue, so
+            // the holder's drain loop cannot be relied on here. Arm the
+            // level-triggered retry (same as the pipeline/broadcast defer
+            // branches above) or a fill arriving mid-maintenance strands
+            // until the next fill event or periodic sync. When the holder
+            // IS this consumer (the common case) the marker/timer are
+            // harmless: the timer is deduped and the marker settles on
+            // drain — a bounded spurious tolerance widening, traded
+            // against stranding fills behind non-consumer holders.
+            scheduleDeferredFillRetry(bot, chainOrders, 'fill lock busy');
             return;
         }
 
