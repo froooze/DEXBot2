@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { acquireFileLock, acquireFileLockSync, releaseFileLockSync } = require('../market_adapter/utils/file_lock');
+const { acquireFileLock, acquireFileLockSync, releaseFileLockSync } = require('../modules/file_lock');
 const { getStorage } = require('../modules/storage');
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'file-lock-verification-'));

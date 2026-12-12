@@ -5,7 +5,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 const root = path.join(__dirname, '..');
-const { acquireFileLockSync, releaseFileLockSync } = require('../market_adapter/utils/file_lock');
+const { acquireFileLockSync, releaseFileLockSync } = require('../modules/file_lock');
 
 function waitForFile(filePath, timeoutMs = 5000) {
     const started = Date.now();
@@ -45,7 +45,7 @@ async function testLiveAdapterLockIsNotStolen() {
     const readyPath = path.join(tmpDir, 'ready');
     const childCode = `
 const fs = require('fs');
-const { acquireFileLockSync, releaseFileLockSync } = require(${JSON.stringify(path.join(root, 'market_adapter', 'utils', 'file_lock'))});
+const { acquireFileLockSync, releaseFileLockSync } = require(${JSON.stringify(path.join(root, 'modules', 'file_lock'))});
 const lock = acquireFileLockSync(process.argv[2], { staleMs: 60000 });
 fs.writeFileSync(process.argv[3], String(process.pid));
 setTimeout(() => {

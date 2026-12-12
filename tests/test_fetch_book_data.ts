@@ -8,7 +8,7 @@ console.log('Running fetch book data tests');
 
 const {
     fetchMarketCandlesSequentially,
-    __test: { bookCacheKey, bookOutputPath, isBookChunkMatch },
+    __test: { bookCacheKey, bookOutputPath, isBookShardMatch },
 } = require('../market_adapter/inputs/fetch_book_data');
 const { discoverPoolAssets } = require('../market_adapter/inputs/kibana_source');
 
@@ -61,7 +61,7 @@ function testBookOutputPathShape() {
     assert.ok(out.includes('book_bts_test_usd_1h.json'), `unexpected output path: ${out}`);
 }
 
-function testIsBookChunkMatch() {
+function testIsBookShardMatch() {
     const key = {
         source: 'book',
         pair: 'bts_test_usd',
@@ -69,11 +69,11 @@ function testIsBookChunkMatch() {
         assetB: { id: ASSET_B.id, precision: ASSET_B.precision, symbol: ASSET_B.symbol },
         intervalSeconds: 3600,
     };
-    assert.ok(isBookChunkMatch({ ...key }, key), 'identical meta must match');
-    assert.ok(!isBookChunkMatch({ ...key, pair: 'bts_other' }, key), 'pair mismatch must not match');
-    assert.ok(!isBookChunkMatch({ ...key, intervalSeconds: 14400 }, key), 'interval mismatch must not match');
+    assert.ok(isBookShardMatch({ ...key }, key), 'identical meta must match');
+    assert.ok(!isBookShardMatch({ ...key, pair: 'bts_other' }, key), 'pair mismatch must not match');
+    assert.ok(!isBookShardMatch({ ...key, intervalSeconds: 14400 }, key), 'interval mismatch must not match');
     assert.ok(
-        !isBookChunkMatch({ ...key, assetA: { ...key.assetA, precision: 6 } }, key),
+        !isBookShardMatch({ ...key, assetA: { ...key.assetA, precision: 6 } }, key),
         'precision mismatch must not match'
     );
 }
@@ -223,7 +223,7 @@ async function testPartialWindowIsNotCached() {
 async function run() {
     testBookCacheKeyIsCanonical();
     testBookOutputPathShape();
-    testIsBookChunkMatch();
+    testIsBookShardMatch();
     await testDiscoveryAcceptsExplicitTimeRange();
     await testSequentialFetchReusesDiskCache();
     await testPartialWindowIsNotCached();

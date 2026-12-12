@@ -125,4 +125,7 @@ function buildKalmanVelocitySeries(kalmanHistory: KalmanHistoryPoint[] | null | 
     return series;
 }
 
-export { buildKalmanVelocitySeries, resolveKalmanVelocitySmoothingConfig, smoothKalmanVelocityPoint, KALMAN_VELOCITY_DEFAULTS }
+export { buildKalmanVelocitySeries, resolveKalmanVelocitySmoothingConfig, smoothKalmanVelocityPoint }
+
+/** Internal seams exercised directly by tests. */
+export const __test = { KALMAN_VELOCITY_DEFAULTS };

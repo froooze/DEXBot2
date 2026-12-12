@@ -14,9 +14,9 @@ const {
     resolveAsset,
     resolveBotContext,
     resolveMarketSourceForBot,
-} = require('../market_adapter/test_helpers');
+} = require('./helpers/market_adapter_test_helpers');
 
-const { KalmanTrendAnalyzer } = require('../analysis/trend_detection/kalman_trend_analyzer');
+const { KalmanTrendAnalyzer } = require('../market_adapter/core/signals/kalman_trend_analyzer');
 const { MarketAdapterService } = require('../market_adapter/core/market_adapter_service');
 const { writeJSON } = require('../modules/storage').getStorage();
 const { getErrorMessage } = require('../modules/utils/errors');

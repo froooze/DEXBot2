@@ -7,9 +7,9 @@ import { getStorage } from '../modules/storage/index.js';
 const { readJSON, writeJSON } = getStorage();
 import { parseJsonWithComments } from '../modules/order/utils/system.js';
 import { MARKET_ADAPTER } from '../modules/constants.js';
-import { loadMarketProfiles } from './tradingview/tradingview_uplot_chart_generator.js';
+import { loadMarketProfiles, findMarketProfile } from '../modules/market_profiles.js';
 import { isSameBotName, sanitizeKey } from '../modules/utils/sanitize_key.js';
-import { isSameAssetSymbol, canonicalizeBotAssetSymbols } from '../modules/utils/asset_symbols.js';
+import { canonicalizeBotAssetSymbols } from '../modules/utils/asset_symbols.js';
 // Single source of truth for bot keys (named AND unnamed bots) so analysis
 // tools resolve the same files production writes.
 import { createBotKey } from '../modules/account_orders.js';
@@ -472,16 +472,16 @@ function resolveAmaConfig(botKey: unknown): AmaConfig {
     }
 
     const marketProfiles = loadMarketProfiles();
-    // Pair match is case-insensitive AND orientation-insensitive: a profile may
-    // have been fitted from either side of the pair (the candle cache stores
-    // canonically). Matching only the bot's typed order would silently drop the
-    // profile and fall back to builtin AMA defaults.
-    const selectedProfile = (marketProfiles?.profiles
-        ? marketProfiles.profiles.find((entry: { assetA?: unknown; assetB?: unknown; intervalSeconds?: unknown }) =>
-            Number(entry.intervalSeconds) === 3600 &&
-            ((isSameAssetSymbol(entry.assetA, botMeta.assetA) && isSameAssetSymbol(entry.assetB, botMeta.assetB)) ||
-             (isSameAssetSymbol(entry.assetA, botMeta.assetB) && isSameAssetSymbol(entry.assetB, botMeta.assetA))))
-        : null) as { defaultAma?: string; amas?: Record<string, { erPeriod: number; fastPeriod: number; slowPeriod: number }> } | null | undefined;
+    // Canonical matcher (modules/market_profiles): case- and
+    // orientation-insensitive, because a profile may have been fitted from
+    // either side of the pair (the candle cache stores canonically). Matching
+    // only the bot's typed order would silently drop the profile and fall
+    // back to builtin AMA defaults. Interval stays a hard 1h requirement,
+    // matching this resolver's previous behavior.
+    const selectedProfile = findMarketProfile(marketProfiles, {
+        assetA: { symbol: botMeta.assetA },
+        assetB: { symbol: botMeta.assetB },
+    }, { intervalMode: 'require', intervalSeconds: 3600 }) as { defaultAma?: string; amas?: Record<string, { erPeriod: number; fastPeriod: number; slowPeriod: number }> } | null;
 
     if (selectedProfile?.amas) {
         const fallbackKey = selectedProfile.defaultAma || DEFAULT_AMA_KEY;

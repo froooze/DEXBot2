@@ -1,8 +1,5 @@
 #!/usr/bin/env node
 'use strict';
-import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
-
 
 /**
  * Probe public CEX APIs for a base/quote cross and synthesize candles from
@@ -11,32 +8,31 @@ const require = createRequire(import.meta.url);
  * This is intended as a seed generator for brand-new market_adapter files.
  * It does not rely on TradingView or Kibana.
  */
-const { getStorage } = require('../../modules/storage');
-const storage = getStorage();
-const { fillCandleGaps } = require('../candle_utils');
-const { writeJsonAtomic } = require('../utils/atomic_write');
-const { parseJsonWithComments } = require('../../modules/order/utils/system');
-const { createBotKey } = require('../../modules/account_orders');
-const { PATHS } = require('../../modules/paths');
-const { MARKET_ADAPTER } = require('../../modules/constants');
-const { getAmaWarmupBars } = require('../core/strategies/ama');
-const { getErrorMessage } = require('../../modules/utils/errors');
-const { isSameBotName } = require('../../modules/utils/sanitize_key');
-const { candleFileForBot } = require('../../analysis/bot_key_utils');
-const {
-    DEFAULTS: MARKET_ADAPTER_DEFAULTS,
+import { getStorage } from '../../modules/storage/index.js';
+import { fillCandleGaps } from '../candle_utils.js';
+import { parseJsonWithComments } from '../../modules/order/utils/system.js';
+import { createBotKey } from '../../modules/account_orders.js';
+import { PATHS } from '../../modules/paths.js';
+import { MARKET_ADAPTER } from '../../modules/constants.js';
+import { getAmaWarmupBars } from '../core/strategies/ama.js';
+import { getErrorMessage } from '../../modules/utils/errors.js';
+import { isSameBotName } from '../../modules/utils/sanitize_key.js';
+import { candleFileForBot } from '../../analysis/bot_key_utils.js';
+import {
+    DEFAULTS as MARKET_ADAPTER_DEFAULTS,
     resolveAmaForBot,
     resolveBotCfg,
-} = require('../market_adapter');
+} from '../market_adapter.js';
+import { walkCliArgs } from '../cli_args.js';
+import type { BotEntry } from '../../modules/bot_settings.js';
+
+const storage = getStorage();
 
 const DEFAULT_INTERVAL = '1h';
 const DEFAULT_LIMIT = 1000;
-const DEFAULT_BASE = 'XRP';
-const DEFAULT_QUOTE = 'XAUT';
 const DEFAULT_COMMON_QUOTE = 'USDT';
 const DEFAULT_BOOTSTRAP_LOOKBACK_HOURS = 720;
 const DEFAULT_BOTS_FILE = PATHS.PROFILES.BOTS_JSON;
-import type { BotEntry } from '../../modules/bot_settings.js';
 import {
     parseCandleRow,
     parseCandleRows,
@@ -266,13 +262,13 @@ function normalizeBaseAsset(base: unknown, symbol: unknown) {
 }
 
 function computeRequiredCandles(amaConfig: AmaConfig | null = null, cfg: { amaSlope?: { lookbackBars?: unknown } } | null = null): number {
-    const ama = amaConfig || MARKET_ADAPTER.AMAS[MARKET_ADAPTER.DEFAULT_AMA_KEY as keyof typeof MARKET_ADAPTER.AMAS] || MARKET_ADAPTER.AMAS.AMA3;
+    const ama = (amaConfig || MARKET_ADAPTER.AMAS[MARKET_ADAPTER.DEFAULT_AMA_KEY as keyof typeof MARKET_ADAPTER.AMAS] || MARKET_ADAPTER.AMAS.AMA3) as AmaConfig;
     if (!ama) return DEFAULT_BOOTSTRAP_LOOKBACK_HOURS;
 
     const warmupBars = getAmaWarmupBars(
         ama.erPeriod,
         ama.slowPeriod,
-        cfg?.amaSlope?.lookbackBars ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS,
+        Number(cfg?.amaSlope?.lookbackBars ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS),
         ama.fastPeriod
     );
     const analysisKeepCount = warmupBars + 1;
@@ -614,8 +610,10 @@ const EXCHANGES: Record<string, ExchangeAdapter> = {
     },
 };
 
-function parseArgs(): CexConfig {
-    const args = process.argv.slice(2);
+function parseArgs(argv: readonly string[] = process.argv.slice(2)): CexConfig {
+    // No baked-in base/quote pair: they are required, either explicitly or
+    // derived from a bot's assets (--bot-key/--bot-name) in
+    // applyBotDerivedConfig.
     const config: CexConfig = {
         exchange: 'auto',
         interval: DEFAULT_INTERVAL,
@@ -623,8 +621,8 @@ function parseArgs(): CexConfig {
         lookbackHours: null,
         botName: null,
         botsFile: DEFAULT_BOTS_FILE,
-        base: DEFAULT_BASE,
-        quote: DEFAULT_QUOTE,
+        base: '',
+        quote: '',
         commonQuote: DEFAULT_COMMON_QUOTE,
         botKey: null,
         out: null,
@@ -635,73 +633,31 @@ function parseArgs(): CexConfig {
         help: false,
     };
 
-    for (let i = 0; i < args.length; i++) {
-        const arg = args[i];
-        const next = args[i + 1];
-        switch (arg) {
-            case '--exchange':
-                config.exchange = next;
-                i++;
-                break;
-            case '--interval':
-                config.interval = next;
-                i++;
-                break;
-            case '--limit':
-                config.limit = Number(next);
-                i++;
-                break;
-            case '--lookback-hours':
-            case '--lookbackHours':
-                config.lookbackHours = Number(next);
-                i++;
-                break;
-            case '--base':
-            case '--base-asset':
-                config.base = next;
-                config.baseProvided = true;
-                i++;
-                break;
-            case '--quote':
-            case '--quote-asset':
-                config.quote = next;
-                config.quoteProvided = true;
-                i++;
-                break;
-            case '--common-quote':
-            case '--commonQuote':
-                config.commonQuote = next;
-                i++;
-                break;
-            case '--bot-key':
-                config.botKey = next;
-                i++;
-                break;
-            case '--bot-name':
-                config.botName = next;
-                i++;
-                break;
-            case '--bots-file':
-                config.botsFile = next;
-                i++;
-                break;
-            case '--out':
-                config.out = next;
-                i++;
-                break;
-            case '--check':
-            case '--check-only':
-                config.checkOnly = true;
-                break;
-            case '--quiet':
-                config.quiet = true;
-                break;
-            case '--help':
-            case '-h':
-                config.help = true;
-                break;
-        }
-    }
+    walkCliArgs(argv, {
+        onHelp: () => { config.help = true; },
+        flag: {
+            '--check': () => { config.checkOnly = true; },
+            '--check-only': () => { config.checkOnly = true; },
+            '--quiet': () => { config.quiet = true; },
+        },
+        value: {
+            '--exchange': (v) => { config.exchange = v; },
+            '--interval': (v) => { config.interval = v; },
+            '--limit': (v) => { config.limit = Number(v); },
+            '--lookback-hours': (v) => { config.lookbackHours = Number(v); },
+            '--lookbackHours': (v) => { config.lookbackHours = Number(v); },
+            '--base': (v) => { config.base = v; config.baseProvided = true; },
+            '--base-asset': (v) => { config.base = v; config.baseProvided = true; },
+            '--quote': (v) => { config.quote = v; config.quoteProvided = true; },
+            '--quote-asset': (v) => { config.quote = v; config.quoteProvided = true; },
+            '--common-quote': (v) => { config.commonQuote = v; },
+            '--commonQuote': (v) => { config.commonQuote = v; },
+            '--bot-key': (v) => { config.botKey = v; },
+            '--bot-name': (v) => { config.botName = v; },
+            '--bots-file': (v) => { config.botsFile = v; },
+            '--out': (v) => { config.out = v; },
+        },
+    });
 
     return config;
 }
@@ -739,8 +695,8 @@ Options:
                            minutes like \`90\` = 90m), default ${DEFAULT_INTERVAL}
   --limit <n>              Number of candles to fetch from each leg, default ${DEFAULT_LIMIT}
   --lookback-hours <n>     Probe depth in hours; default is the adapter seed requirement
-  --base <asset>           Base asset, default ${DEFAULT_BASE}
-  --quote <asset>          Synthetic quote asset, default ${DEFAULT_QUOTE}
+  --base <asset>           Base asset (required unless derived from --bot-key/--bot-name)
+  --quote <asset>          Synthetic quote asset (required unless derived from --bot-key/--bot-name)
   --common-quote <asset>   Common quote asset, default ${DEFAULT_COMMON_QUOTE}
   --bot-key <key>          Default output becomes market_adapter/data/market_adapter_<key>_<interval>.json
   --bot-name <bot>        Resolve the output key from profiles/bots.json by bot name
@@ -974,7 +930,7 @@ async function main() {
     const parsedConfig = parseArgs();
     // Handle --help before bot-derived resolution so a typo'd --bot-name does
     // not crash instead of printing usage.
-    if ((parsedConfig as unknown as { config?: { help?: boolean } }).config?.help) {
+    if (parsedConfig.help) {
         printHelp();
         return;
     }
@@ -984,6 +940,10 @@ async function main() {
         botCfg,
         botAma,
     } = applyBotDerivedConfig(parsedConfig);
+
+    if (!config.base || !config.quote) {
+        throw new Error('--base and --quote are required (or pass --bot-key/--bot-name to derive them from the bot)');
+    }
 
     const { seconds: intervalSeconds, label: intervalLabel } = parseInterval(config.interval);
     const requiredCandles = computeRequiredCandles(botAma, botCfg);
@@ -1088,7 +1048,7 @@ async function main() {
         candles: filled,
     };
 
-    writeJsonAtomic(outPath, payload);
+    storage.writeJSON(outPath, payload);
     if (!config.quiet) {
         console.log(`Wrote ${filled.length} synthetic candles to ${outPath}`);
         console.log(`Source: ${selected.exchangeId} (${def.name})`);

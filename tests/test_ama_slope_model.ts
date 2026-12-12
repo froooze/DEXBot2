@@ -5,7 +5,8 @@ const { getErrorMessage } = require('../modules/utils/errors');
 
 console.log('Running ama_slope_model tests');
 
-const { computeAmaSlopeWeights, computeAverageAmaSlopePct, computeHuberWindowSlopePct } = require('../market_adapter/core/strategies/ama_slope_model');
+const { computeAmaSlopeWeights } = require('../market_adapter/core/strategies/ama_slope_model');
+const { computeAverageAmaSlopePct, computeHuberWindowSlopePct } = require('../market_adapter/core/strategies/dynamic_weight_series');
 const { calculateAMA } = require('../market_adapter/core/strategies/ama');
 
 // Generate a series of N values with a given pattern

@@ -1,6 +1,16 @@
 const assert = require('assert');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
+
+// Hermetic profile root (must precede every require that loads
+// modules/paths or modules/config, which snapshot the env at load time):
+// this test rewrites the whitelist file wholesale per bot, so against the
+// real profiles dir it races every other parallel test that touches the
+// whitelist and intermittently loses its asymmetricBounds entry.
+const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'dexbot-range-market-mode-'));
+process.env.DEXBOT_PROFILE_ROOT = TEST_ROOT;
+
 const { PATHS } = require('../modules/paths');
 const { OrderManager } = require('../modules/order/manager');
 const Grid = require('../modules/order/grid');
@@ -177,4 +187,6 @@ async function run() {
 run().then(() => console.log('✓ range scaling removed only on market-based retry test passed')).catch((err) => {
     console.error(err);
     process.exit(1);
+}).finally(() => {
+    try { fs.rmSync(TEST_ROOT, { recursive: true, force: true }); } catch {}
 });

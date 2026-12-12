@@ -328,4 +328,4 @@ class KalmanTrendAnalyzer {
     }
 }
 
-export { KalmanTrendAnalyzer, KalmanFilter }
+export { KalmanTrendAnalyzer }

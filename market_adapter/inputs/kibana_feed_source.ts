@@ -30,15 +30,15 @@
  * - Volume is the feed publish count per bucket, NOT traded asset volume.
  */
 
-import { fillCandleGaps } from '../candle_utils.js';
+import { applyGapFill as applySharedGapFill } from '../candle_utils.js';
 import { resolveRequestedFillRange, hitSortKey, hitSequence } from '../core/kibana_candles.js';
 import { parseChainTimeToMs } from '../interval_utils.js';
 import { kibanaSearch, DEFAULT_CONFIG as BASE_CONFIG } from '../core/kibana_client.js';
 import { path } from '../../modules/path_api.js';
 import { PATHS, preferExistingFile } from '../../modules/paths.js';
 import { toIntervalLabel, slugPart } from '../interval_utils.js';
-import { buildFetchWindowsFromRange, runCachedWindows } from './window_cache.js';
-import { canonicalPair, pairFolderSlug, sameAssets, swappedAssets, inverseSiblingOutPath, compareAssetIds } from '../utils/pair_orientation.js';
+import { runCanonicalCachedFetch } from './window_cache.js';
+import { canonicalPair, pairFolderSlug, invertCandleSeries, makeShardMatchers, compareAssetIds } from '../utils/pair_orientation.js';
 import { isTransientNetworkError, sleepMs } from '../../modules/utils/errors.js';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -126,12 +126,6 @@ interface FeedConfig {
     fillGaps?: boolean;
     fillGapsToRequestedRange?: boolean;
     [key: string]: unknown;
-}
-
-interface FetchWindow {
-    index: number;
-    gte: string;
-    lte: string;
 }
 
 const DEFAULT_CONFIG: FeedConfig & { intervalSeconds: number; lookbackHours: number; kibanaPageSize: number; kibanaPageRetries: number; kibanaRetryDelayMs: number; kibanaMaxPages: number } = {
@@ -384,14 +378,15 @@ function bucketPricesToCandles(points: unknown, intervalSeconds = 3600): number[
 }
 
 /**
- * Invert candles (1/price, high/low swapped). Pure function for pair
- * orientation when the MPA is the B leg (B-per-A = MPA-per-backing).
+ * Invert candles for pair orientation when the MPA is the B leg
+ * (B-per-A = MPA-per-backing). Delegates to the shared
+ * `invertCandleSeries` in preserve mode (feed volume is a publish count):
+ * reciprocal OHLC with high/low and open/close swapped, rows whose OHLC are
+ * not all finite/positive pass through untouched instead of being dropped,
+ * so gap-filled continuity survives inversion.
  */
 function invertCandles(candles: unknown): number[][] {
-    const list = Array.isArray(candles) ? (candles as number[][]) : [];
-    return list
-        .filter((c) => Array.isArray(c) && c.slice(1, 5).every((v) => Number.isFinite(Number(v)) && Number(v) > 0))
-        .map((c) => [c[0], 1 / c[4], 1 / c[3], 1 / c[2], 1 / c[1], c[5]]);
+    return invertCandleSeries(candles, { volume: 'preserve' });
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
@@ -411,16 +406,11 @@ async function getFeedCandlesForMpa(mpaAsset: AssetRef, backingAsset: AssetRef, 
 }
 
 function applyGapFill(consolidated: number[][], cfg: FeedConfig): number[][] {
-    if (cfg.fillGaps === false) {
-        return consolidated;
-    }
-
-    if (cfg.fillGapsToRequestedRange === false) {
-        return fillCandleGaps(consolidated, Number(cfg.intervalSeconds));
-    }
-
-    const { startTs, endTs } = resolveRequestedFillRange(cfg);
-    return fillCandleGaps(consolidated, Number(cfg.intervalSeconds), startTs, endTs);
+    return applySharedGapFill(consolidated, Number(cfg.intervalSeconds), {
+        fillGaps: cfg.fillGaps,
+        fillGapsToRequestedRange: cfg.fillGapsToRequestedRange,
+        resolveRange: () => resolveRequestedFillRange(cfg),
+    });
 }
 
 /**
@@ -618,22 +608,11 @@ function normalizeFeedLegs(feedCtx: FeedContext): FeedContext {
     return { ...feedCtx, legs };
 }
 
-function isFeedChunkMatch(metaInput: unknown, requestKeyInput: unknown): boolean {
-    const meta = metaInput as { feed?: unknown; intervalSeconds?: unknown; assetA?: AssetRef; assetB?: AssetRef };
-    const requestKey = requestKeyInput as { feed: string; intervalSeconds: number; assetA: AssetRef; assetB: AssetRef };
-    if (meta.feed !== requestKey.feed) return false;
-    if (meta.intervalSeconds !== requestKey.intervalSeconds) return false;
-    return sameAssets(meta, requestKey);
-}
-
-/** Same identity, opposite orientation (legacy pre-canonicalization shard). */
-function isFeedChunkMatchInverse(metaInput: unknown, requestKeyInput: unknown): boolean {
-    const meta = metaInput as { feed?: unknown; intervalSeconds?: unknown; assetA?: AssetRef; assetB?: AssetRef };
-    const requestKey = requestKeyInput as { feed: string; intervalSeconds: number; assetA: AssetRef; assetB: AssetRef };
-    if (meta.feed !== requestKey.feed) return false;
-    if (meta.intervalSeconds !== requestKey.intervalSeconds) return false;
-    return swappedAssets(meta, requestKey);
-}
+const { isShardMatch: isFeedShardMatch, isShardMatchInverse: isFeedShardMatchInverse } = makeShardMatchers((metaInput, requestKeyInput) => {
+    const meta = metaInput as { feed?: unknown; intervalSeconds?: unknown } & Record<string, unknown>;
+    const requestKey = requestKeyInput as { feed: string; intervalSeconds: number } & Record<string, unknown>;
+    return meta.feed === requestKey.feed && meta.intervalSeconds === requestKey.intervalSeconds;
+});
 
 async function fetchFeedCandlesSequentially(feedCtx: FeedContext, assetA: AssetRef, assetB: AssetRef, opts: { intervalSeconds?: number; chunkMonths?: number; timeRange?: { gte?: string; lte?: string }; outPath?: string } = {}): Promise<number[][]> {
     const intervalSeconds = Number(opts.intervalSeconds) || 3600;
@@ -642,76 +621,59 @@ async function fetchFeedCandlesSequentially(feedCtx: FeedContext, assetA: AssetR
     if (!timeRange?.gte || !timeRange?.lte) {
         throw new Error('fetchFeedCandlesSequentially requires opts.timeRange { gte, lte }');
     }
-    // Canonical storage: fetch/cache the lower-id leg as A and invert the
-    // result back if the caller asked for the other side.
-    const canon = canonicalPair(assetA, assetB);
-    const storeA = canon.assetA;
-    const storeB = canon.assetB;
-    const flipped = canon.flipped;
+    // Canonical storage (lower-id leg as A, inverted back for an inverse
+    // request) and the cached-window run are owned by
+    // runCanonicalCachedFetch; only feed-specific wiring remains here.
     const normalizedCtx = normalizeFeedLegs(feedCtx);
     const feedKey = feedCacheKey(normalizedCtx);
-    const outPath = opts.outPath || feedOutputPath(feedKey, intervalSeconds, storeA, storeB);
-    const requestKey = {
-        feed: feedKey,
-        assetA: { id: storeA.id, precision: storeA.precision, symbol: storeA.symbol },
-        assetB: { id: storeB.id, precision: storeB.precision, symbol: storeB.symbol },
-        intervalSeconds,
-    };
     const isCross = normalizedCtx?.kind === 'cross';
 
-    const plainWindows = buildFetchWindowsFromRange(timeRange, chunkMonths);
-    // Windows are fetch-planning splits only; storage is fixed month shards.
-    const windows: FetchWindow[] = plainWindows.map((w, idx) => ({
-        index: idx + 1,
-        gte: w.gte,
-        lte: w.lte,
-    }));
-
-    const fetchRange = isCross
-        ? (gte: string, lte: string) => getFeedCandlesForMpaCross(
-            storeA, storeB, normalizedCtx.legs[0], normalizedCtx.legs[1],
-            {
-                intervalSeconds,
-                timeRange: { gte, lte },
-                // Denominator seed: widen its range backwards so the last
-                // publish at or before `gte` is available for forward-fill.
-                // 31 days covers any plausible publication gap; publishes
-                // are sparse, so the extra range is a handful of pages.
-                denominatorTimeRange: { gte: new Date(Date.parse(gte) - FEED_CROSS_DENOM_SEED_MS).toISOString(), lte },
-            },
-        )
-        : (gte: string, lte: string) => getFeedCandlesForPair(
-            storeA, storeB, normalizedCtx.legs[0].mpa as AssetRef, normalizedCtx.legs[0].backing as AssetRef,
-            { intervalSeconds, timeRange: { gte, lte } },
-        );
-
-    const merged = await runCachedWindows({
-        windows,
-        outPath,
-        requestKey,
-        isMatch: isFeedChunkMatch,
-        inverse: (() => {
-            const legacy = inverseSiblingOutPath(outPath, storeA, storeB);
-            return legacy
-                ? { outPath: legacy, isMatch: isFeedChunkMatchInverse, toRequest: (c: number[][]) => invertCandles(c) }
-                : undefined;
-        })(),
-        metaForWindow: (window) => ({
+    return runCanonicalCachedFetch({
+        assetA,
+        assetB,
+        outPath: (storeA, storeB) => opts.outPath || feedOutputPath(feedKey, intervalSeconds, storeA, storeB),
+        timeRange,
+        chunkMonths,
+        buildRequestKey: (storeA, storeB) => ({
+            feed: feedKey,
+            assetA: { id: storeA.id, precision: storeA.precision, symbol: storeA.symbol },
+            assetB: { id: storeB.id, precision: storeB.precision, symbol: storeB.symbol },
+            intervalSeconds,
+        }),
+        buildFetchRange: ({ storeA, storeB }) => (isCross
+            ? (gte: string, lte: string) => getFeedCandlesForMpaCross(
+                storeA, storeB, normalizedCtx.legs[0], normalizedCtx.legs[1],
+                {
+                    intervalSeconds,
+                    timeRange: { gte, lte },
+                    // Denominator seed: widen its range backwards so the last
+                    // publish at or before `gte` is available for forward-fill.
+                    // 31 days covers any plausible publication gap; publishes
+                    // are sparse, so the extra range is a handful of pages.
+                    denominatorTimeRange: { gte: new Date(Date.parse(gte) - FEED_CROSS_DENOM_SEED_MS).toISOString(), lte },
+                },
+            )
+            : (gte: string, lte: string) => getFeedCandlesForPair(
+                storeA, storeB, normalizedCtx.legs[0].mpa as AssetRef, normalizedCtx.legs[0].backing as AssetRef,
+                { intervalSeconds, timeRange: { gte, lte } },
+            )),
+        buildMetaForWindow: ({ requestKey }) => (window: { index: number; gte: string; lte: string }) => ({
             source: `https://kibana.bitshares.dev (bitshares-*, op_type 19, feed ${feedKey})`,
             feed: feedKey,
-            assetA: requestKey.assetA,
-            assetB: requestKey.assetB,
+            assetA: (requestKey as { assetA: AssetRef }).assetA,
+            assetB: (requestKey as { assetB: AssetRef }).assetB,
             intervalSeconds,
             timeRange: { gte: window.gte, lte: window.lte },
             format: '[timestamp_ms, open, high, low, close, feed_publish_count]',
         }),
-        fetchRange,
+        isMatch: isFeedShardMatch,
+        isMatchInverse: isFeedShardMatchInverse,
         bucketMs: intervalSeconds * 1000,
+        volumeMode: 'preserve',
         // Crosses forward-fill across the query start, but fetchRange seeds
         // the denominator leg (see above), so sub-range fetches are exact.
         allowSubFetch: true,
     });
-    return flipped ? (invertCandles(merged) as number[][]) : merged;
 }
 
 export { fetchFeedCandlesSequentially }

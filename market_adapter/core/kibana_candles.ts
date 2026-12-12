@@ -1,6 +1,6 @@
 'use strict';
 
-import { fillCandleGaps, tradesToCandles } from '../candle_utils.js';
+import { applyGapFill, tradesToCandles } from '../candle_utils.js';
 import { parseChainTimeToMs } from '../interval_utils.js';
 import { kibanaSearch, DEFAULT_CONFIG as BASE_CONFIG } from './kibana_client.js';
 import { isTransientNetworkError, sleepMs, getErrorMessage } from '../../modules/utils/errors.js';
@@ -500,16 +500,11 @@ async function fetchKibanaCandles({ opType, fieldMap, assetA, assetB, config = {
 
     const consolidated = tradesToCandles(allTrades, assetA, assetB, cfg.intervalSeconds);
 
-    if (cfg.fillGaps === false) {
-        return consolidated;
-    }
-
-    if (cfg.fillGapsToRequestedRange === false) {
-        return fillCandleGaps(consolidated, cfg.intervalSeconds);
-    }
-
-    const { startTs, endTs } = resolveRequestedFillRange(cfg);
-    return fillCandleGaps(consolidated, cfg.intervalSeconds, startTs, endTs);
+    return applyGapFill(consolidated, cfg.intervalSeconds, {
+        fillGaps: cfg.fillGaps,
+        fillGapsToRequestedRange: cfg.fillGapsToRequestedRange,
+        resolveRange: () => resolveRequestedFillRange(cfg),
+    });
 }
 
 async function fetchKibanaClosePrices(params: KibanaCandlesParams): Promise<number[]> {

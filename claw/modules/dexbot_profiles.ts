@@ -6,7 +6,7 @@ import { resolveRelativePrice } from '../../modules/order/utils/math.js';
 import { Config } from '../../modules/config.js';
 import { PATHS, MANUAL_GRID_FULL_RESET_SOURCE } from '../../modules/paths.js';
 import { writeJsonFileAtomic as baseWriteJsonFileAtomic } from '../../modules/bots_file_lock.js';
-import { acquireFileLock } from '../../market_adapter/utils/file_lock.js';
+import { acquireFileLock } from '../../modules/file_lock.js';
 import { assertNoDuplicateBotKeys, normalizeBotEntry } from '../../modules/bot_settings.js';
 import { migrateLegacyOrderKeys } from '../../modules/bot_defaults.js';
 import { BOT_LIVE_CONFIG_KEYS } from '../../modules/runtime_settings.js';

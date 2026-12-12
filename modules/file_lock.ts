@@ -1,13 +1,13 @@
 'use strict';
 
-import { getErrorCode } from '../../modules/utils/errors.js';
-import { getStorage } from '../../modules/storage/index.js';
-import type { UnknownRecord } from '../../modules/types.js';
-import { getProcessDiscovery, matchNodeScriptArgs } from '../../modules/process_discovery.js';
-import { path } from '../../modules/path_api.js';
-import { isBrowser } from '../../modules/env.js';
-import { runtime } from '../../modules/runtime.js';
-import { MARKET_ADAPTER } from '../../modules/constants.js';
+import { getErrorCode } from './utils/errors.js';
+import { getStorage } from './storage/index.js';
+import type { UnknownRecord } from './types.js';
+import { getProcessDiscovery, matchNodeScriptArgs } from './process_discovery.js';
+import { path } from './path_api.js';
+import { isBrowser } from './env.js';
+import { runtime } from './runtime.js';
+import { MARKET_ADAPTER } from './constants.js';
 const storage = getStorage();
 const { readJSON, unlink: safeUnlink } = storage;
 

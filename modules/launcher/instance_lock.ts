@@ -19,7 +19,7 @@
  * share one lock by bot name (monolithic shared-account mode); a DIFFERENT
  * process trying to control that account is refused.
  *
- * Implementation reuses the market adapter's file-lock primitive (staleness +
+ * Implementation reuses the shared file-lock primitive (modules/file_lock, staleness +
  * heartbeat + ownership-checked release) with a process-liveness aliveCheck
  * that also compares /proc/<pid>/stat starttime, so a recycled pid can neither
  * keep a dead holder's lock alive nor steal a live holder's lock.
@@ -30,7 +30,7 @@ import { getStorage } from '../storage/index.js';
 import { PATHS } from '../paths.js';
 import { runtime } from '../runtime.js';
 import { getProcessDiscovery } from '../process_discovery.js';
-import { acquireFileLockSync, releaseFileLockSync } from '../../market_adapter/utils/file_lock.js';
+import { acquireFileLockSync, releaseFileLockSync } from '../file_lock.js';
 import { getErrorMessage } from '../utils/errors.js';
 
 const storage = getStorage();

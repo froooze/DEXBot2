@@ -1,15 +1,11 @@
 'use strict';
 
-import fs from 'node:fs';
 import { MARKET_ADAPTER, MARKET_ADAPTER_CODE_DEFAULTS } from '../../modules/constants.js';
 import { escapeHtml, serializeJsonForScript, UPLOT_SHARED_SCRIPT, embedFunctionSources, uplotInlineTags } from '../chart_utils.js';
 import { cursorCSS, uplotBgCSS } from '../chart_css.js';
 import { zoomResetScript, formatTimeLabelFn } from '../chart_ui.js';
 import { normalizeCandle } from '../math_utils.js';
-import { PATHS } from '../../modules/paths.js';
-import { getStorage } from '../../modules/storage/index.js';
-const { readJSON } = getStorage();
-import { getErrorMessage } from '../../modules/utils/errors.js';
+import { loadMarketProfiles, findMarketProfile } from '../../modules/market_profiles.js';
 import { parseRelativeMultiplier } from '../../modules/order/utils/math.js';
 import { computeAverageAmaSlopePct, computeHuberWindowSlopePct, computeAmaSlopeEmaSeries } from '../../market_adapter/core/strategies/dynamic_weight_series.js';
 import { normalizeAmaSlopeEmaAlpha } from '../../market_adapter/core/config_normalizers.js';
@@ -94,46 +90,6 @@ function inferBaseIntervalSeconds(candles: unknown, fallback: number = 3600): nu
     const mid = Math.floor(deltas.length / 2);
     const med = deltas.length % 2 === 0 ? (deltas[mid - 1] + deltas[mid]) / 2 : deltas[mid];
     return Math.max(60, Math.round(med));
-}
-
-function loadMarketProfiles(filePath: string | null | undefined = PATHS.PROFILES.MARKET_PROFILES_JSON): { profiles?: Array<Record<string, unknown>> } | null {
-    if (!filePath || !fs.existsSync(filePath)) return null;
-    try {
-        return readJSON(filePath) as { profiles?: Array<Record<string, unknown>> };
-    } catch (err) {
-        console.warn(`[WARN] Failed to parse ${filePath}: ${getErrorMessage(err)}. Falling back to built-in AMA defaults.`);
-        return null;
-    }
-}
-
-function findMarketProfile(profiles: unknown, meta: MarketMeta = {}): Record<string, unknown> | null {
-    const container = profiles as { profiles?: unknown } | null | undefined;
-    const entries: unknown[] = Array.isArray(container?.profiles) ? container.profiles : [];
-    if (!entries.length) return null;
-    const assetA = meta.assetA?.symbol || meta.assetA?.id || meta.assetA;
-    const assetB = meta.assetB?.symbol || meta.assetB?.id || meta.assetB;
-    const intervalSeconds = Number(meta.intervalSeconds);
-    return (entries.find((entry) => {
-        if (!entry || typeof entry !== 'object') return false;
-        const e = entry as Record<string, unknown>;
-        if (assetA && assetB) {
-            // Orientation-insensitive like the other market-profile consumers:
-            // a profile may have been fitted from either side of the pair.
-            const eA = [String(e.assetA), String(e.assetAId)];
-            const eB = [String(e.assetB), String(e.assetBId)];
-            const targetA = String(assetA);
-            const targetB = String(assetB);
-            const matchesPair = (eA.includes(targetA) && eB.includes(targetB))
-                || (eA.includes(targetB) && eB.includes(targetA));
-            if (!matchesPair) return false;
-        } else {
-            return false;
-        }
-        if (Number.isFinite(intervalSeconds) && intervalSeconds > 0 && Number(e.intervalSeconds) !== intervalSeconds) {
-            return false;
-        }
-        return true;
-    }) || null) as Record<string, unknown> | null;
 }
 
 function resolveAmaDefaults({ meta, data, marketProfiles }: { meta?: MarketMeta; data?: AmaDefaultsInput; marketProfiles?: unknown } = {}) {
@@ -1478,10 +1434,16 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             const volume = Number(candle?.volume);
             return {
                 time: candle.time,
-                open: 1 / open,
+                // Same convention as the candle cache
+                // (market_adapter/utils/pair_orientation invertCandleSeries):
+                // reciprocal OHLC with high/low swapped and open/close swapped
+                // — the inverse bucket's open is 1/original close. This matches
+                // what a direct fetch of the inverse pair produces, so the
+                // inverted view's closes agree with the cache's.
+                open: 1 / close,
                 high: 1 / low,
                 low: 1 / high,
-                close: 1 / close,
+                close: 1 / open,
                 // Convert base-asset volume into the inverse pair's base units approximately.
                 volume: Number.isFinite(volume) ? volume * close : 0,
             };
@@ -4331,5 +4293,5 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
 </html>`;
 }
 
-export { generateHTML, normalizeCandle, loadMarketProfiles, findMarketProfile, resolveChartStorageKey, sanitizeStorageComponent, TRADINGVIEW_PREFS_KEY_PREFIX, TRADINGVIEW_SYNC_KEY }
+export { generateHTML, normalizeCandle, resolveChartStorageKey, sanitizeStorageComponent, TRADINGVIEW_PREFS_KEY_PREFIX, TRADINGVIEW_SYNC_KEY }
 

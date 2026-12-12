@@ -42,7 +42,7 @@
 
 import { path } from '../../modules/path_api.js';
 import { getStorage } from '../../modules/storage/index.js';
-import { writeJsonAtomic } from '../utils/atomic_write.js';
+import { canonicalPair, inverseSiblingOutPath, invertCandleSeries } from '../utils/pair_orientation.js';
 import { sleepMs, getErrorName, getErrorMessage } from '../../modules/utils/errors.js';
 import { mergeCandles, higherVolumeWins } from '../candle_utils.js';
 import {
@@ -98,7 +98,7 @@ interface ShardMeta {
     [key: string]: unknown;
 }
 
-interface CacheChunk {
+interface ShardFileData {
     candles: Candle[];
     fetchedAt: unknown;
     file: string;
@@ -201,11 +201,11 @@ function siblingCacheFiles(outPath: string): Array<{ file: string; shardKey: str
     return out;
 }
 
-function readCacheChunk(chunkFile: string, requestKey: unknown, isMatch: (meta: unknown, requestKey: unknown) => boolean): CacheChunk | null {
-    // Same-identity check WITHOUT the timeRange match — any chunk for this
+function readShardFile(shardFile: string, requestKey: unknown, isMatch: (meta: unknown, requestKey: unknown) => boolean): ShardFileData | null {
+    // Same-identity check WITHOUT the timeRange match — any shard for this
     // request can contribute buckets.
     try {
-        const parsed = readJSON(chunkFile) as { meta?: ShardMeta; candles?: Candle[] } | null;
+        const parsed = readJSON(shardFile) as { meta?: ShardMeta; candles?: Candle[] } | null;
         const meta = parsed?.meta || {};
         if (!isMatch(meta, requestKey)) return null;
         if (!parsed || !Array.isArray(parsed.candles)) return null;
@@ -218,7 +218,7 @@ function readCacheChunk(chunkFile: string, requestKey: unknown, isMatch: (meta: 
         // claim is exact and serves as the fallback.
         // `at` = when the covering query actually ran. Shards written before
         // timestamps were recorded carry none, so the FILE's own write time
-        // stands in: `persistCacheChunk` stamps `fetchedAt` at flush time and
+        // stands in: `persistShardFile` stamps `fetchedAt` at flush time and
         // the data in that file was queried in the same run, so the real query
         // time is at most one run-duration earlier. That optimism is minutes
         // against a 6h settle lag and only touches the run's own tail; the
@@ -235,7 +235,7 @@ function readCacheChunk(chunkFile: string, requestKey: unknown, isMatch: (meta: 
         return {
             candles: parsed.candles,
             fetchedAt: meta.fetchedAt || null,
-            file: chunkFile,
+            file: shardFile,
             rangeGte: gte,
             rangeLte: lte,
             queried,
@@ -288,21 +288,21 @@ function loadBucketCache(outPath: string, requestKey: unknown, isMatch: (meta: u
     let files = 0;
     for (const entry of cacheEntriesFor(outPath, inverse, range)) {
         const matcher = entry.foreign && inverse ? inverse.isMatch : isMatch;
-        const raw = readCacheChunk(entry.file, requestKey, matcher);
+        const raw = readShardFile(entry.file, requestKey, matcher);
         if (!raw) continue;
-        const chunk = entry.foreign && inverse
+        const shard = entry.foreign && inverse
             ? { ...raw, candles: inverse.toRequest(raw.candles) }
             : raw;
         files += 1;
-        fileCover.push({ gte: chunk.rangeGte, lte: chunk.rangeLte, count: chunk.candles.length, queried: chunk.queried });
-        for (const c of chunk.candles) {
+        fileCover.push({ gte: shard.rangeGte, lte: shard.rangeLte, count: shard.candles.length, queried: shard.queried });
+        for (const c of shard.candles) {
             if (!Array.isArray(c)) continue;
             const ts = Number(c[0]);
             if (!Number.isFinite(ts)) continue;
             const prev = byTs.get(ts);
             if (!prev || Number(c[5] || 0) > Number(prev[5] || 0)) byTs.set(ts, c);
         }
-        shards.push({ file: entry.file, shardKey: entry.shardKey, candles: chunk.candles.filter((c): c is Candle => Array.isArray(c)), queried: chunk.queried, foreign: entry.foreign });
+        shards.push({ file: entry.file, shardKey: entry.shardKey, candles: shard.candles.filter((c): c is Candle => Array.isArray(c)), queried: shard.queried, foreign: entry.foreign });
     }
     return { byTs, files, fileCover, shards };
 }
@@ -478,7 +478,7 @@ function pruneImmutableGaps(missing: GapRange[], fileCover: FileCover[], nowMs: 
         // before the first local bucket; it once certified a whole month
         // as empty from 5 stray boundary buckets of the next window.)
         // Coverage comes from meta.queriedRanges, not the file's overall
-        // timeRange: a chunk rewritten from reused buckets plus sub-range
+        // timeRange: a shard rewritten from reused buckets plus sub-range
         // fetches only proves its fetched sub-ranges empty, never the
         // ranges it merely copied forward.
         // Immutability is judged per GAP, not per window: a month-old gap at
@@ -588,7 +588,7 @@ function materializeMissingBuckets(candles: Candle[], opts: { gteMs: number; lte
     return out;
 }
 
-function persistCacheChunk(chunkFile: string, meta: ShardMeta, candles: Candle[]): void {
+function persistShardFile(shardFile: string, meta: ShardMeta, candles: Candle[]): void {
     const payload = {
         meta: {
             ...meta,
@@ -598,7 +598,7 @@ function persistCacheChunk(chunkFile: string, meta: ShardMeta, candles: Candle[]
         },
         candles,
     };
-    writeJsonAtomic(chunkFile, payload);
+    storage.writeJSON(shardFile, payload);
 }
 
 function candlesEqual(a: Candle[], b: Candle[]): boolean {
@@ -1115,11 +1115,29 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
             ));
             const after = sortedCandles(state.candles);
             const union = canonicalizeQueriedRanges(state.queried.concat(state.pendingQueried), bucketMs, TAIL_SETTLE_LAG_MS);
+            // Retire the legacy inverse-orientation shard for this month once
+            // the canonical shard on disk holds everything it contributed:
+            // after the fold above, `after` includes every foreign bucket, so
+            // a canonical file that already equals `after` (the unchanged path
+            // below) or was just rewritten by this flush makes the legacy file
+            // redundant. Deleting it here is what makes the migration actually
+            // one-way instead of re-reading the inverse family forever. The
+            // exists() guard keeps empty legacy shards whose canonical
+            // counterpart was never written (their coverage proof is the only
+            // copy, so it stays until a real canonical shard exists).
+            const retireForeignShard = () => {
+                if (!opts.inverse || !storage.exists(state.file)) return;
+                const legacyFile = shardPathFor(opts.inverse.outPath, state.key);
+                if (legacyFile !== state.file && storage.exists(legacyFile)) storage.unlink(legacyFile);
+            };
             // Coverage counts as unchanged only when the recorded verification
             // times are current too: a re-query that returned identical candles
             // still moved the "verified as of" mark forward, and persisting
             // that is what lets the next run shrink its tail refresh.
-            if (candlesEqual(before, after) && coverageSatisfied(state.queried, union)) continue;
+            if (candlesEqual(before, after) && coverageSatisfied(state.queried, union)) {
+                retireForeignShard();
+                continue;
+            }
             const synthWindow = {
                 index: 0,
                 gte: new Date(start).toISOString(),
@@ -1128,13 +1146,100 @@ async function runCachedWindows(opts: RunCachedWindowsOptions): Promise<Candle[]
             const meta: ShardMeta = { ...metaForWindow(synthWindow), fetchedAt, queriedRanges: union };
             meta.timeRange = { gte: synthWindow.gte, lte: synthWindow.lte };
             meta.shard = state.key;
-            persistCacheChunk(state.file, meta, after);
+            persistShardFile(state.file, meta, after);
             state.queried = union;
             state.pendingQueried = [];
+            retireForeignShard();
         }
 
     }
     return merged;
+}
+
+/**
+ * Shared wiring for the three canonical candle fetchers (LP pool, order book,
+ * MPA feed). Each fetcher historically repeated the same block: order the pair
+ * canonically, split the range into fetch windows, resolve the legacy
+ * inverse-orientation sibling as a migration source, run the cached windows,
+ * and invert the result back when the caller asked for the other side. This
+ * helper owns that block; fetchers supply only what actually differs (request
+ * key, range fetch, shard meta, volume inversion mode).
+ */
+interface CanonicalAssetLike {
+    id?: string | null;
+    precision?: unknown;
+    symbol?: string | null;
+}
+
+interface CanonicalFetchContext<AssetType, RequestKey> {
+    storeA: AssetType;
+    storeB: AssetType;
+    flipped: boolean;
+    outPath: string;
+    requestKey: RequestKey;
+    windows: Array<{ index: number; gte: string; lte: string }>;
+}
+
+interface RunCanonicalCachedFetchOptions<AssetType extends CanonicalAssetLike, RequestKey> {
+    assetA: AssetType;
+    assetB: AssetType;
+    outPath: string | ((storeA: AssetType, storeB: AssetType) => string);
+    timeRange: { gte?: unknown; lte?: unknown };
+    chunkMonths: number;
+    buildRequestKey: (storeA: AssetType, storeB: AssetType, outPath: string) => RequestKey;
+    buildFetchRange: (ctx: CanonicalFetchContext<AssetType, RequestKey>) => RunCachedWindowsOptions['fetchRange'];
+    buildMetaForWindow: (ctx: CanonicalFetchContext<AssetType, RequestKey>) => RunCachedWindowsOptions['metaForWindow'];
+    isMatch: RunCachedWindowsOptions['isMatch'];
+    isMatchInverse: RunCachedWindowsOptions['isMatch'];
+    bucketMs: number;
+    /** 'scale' (LP/book: base volume × close) or 'preserve' (feed publish counts). */
+    volumeMode: 'scale' | 'preserve';
+    inverseBaseName?: string | ((storeA: AssetType, storeB: AssetType) => string);
+    allowSubFetch?: boolean;
+    fetchAttempts?: number;
+    fetchBackoffBaseMs?: number;
+    fetchTimeoutMs?: number;
+    onFetchRetry?: RunCachedWindowsOptions['onFetchRetry'];
+    nowMs?: number;
+    onPlan?: (windows: Array<{ index: number; gte: string; lte: string }>) => void;
+}
+
+async function runCanonicalCachedFetch<AssetType extends CanonicalAssetLike, RequestKey>(opts: RunCanonicalCachedFetchOptions<AssetType, RequestKey>): Promise<Candle[]> {
+    const pair = canonicalPair(opts.assetA, opts.assetB);
+    const storeA = pair.assetA as AssetType;
+    const storeB = pair.assetB as AssetType;
+    const outPath = typeof opts.outPath === 'function' ? opts.outPath(storeA, storeB) : opts.outPath;
+    const windows = buildFetchWindowsFromRange(opts.timeRange, opts.chunkMonths)
+        .map((window, idx) => ({ index: idx + 1, gte: window.gte, lte: window.lte }));
+    opts.onPlan?.(windows);
+    const requestKey = opts.buildRequestKey(storeA, storeB, outPath);
+    const ctx: CanonicalFetchContext<AssetType, RequestKey> = {
+        storeA, storeB, flipped: pair.flipped, outPath, requestKey, windows,
+    };
+
+    const inverseBaseName = typeof opts.inverseBaseName === 'function'
+        ? opts.inverseBaseName(storeA, storeB)
+        : opts.inverseBaseName;
+    const legacy = inverseSiblingOutPath(outPath, storeA, storeB, inverseBaseName);
+    const merged = await runCachedWindows({
+        windows,
+        outPath,
+        requestKey,
+        isMatch: opts.isMatch,
+        inverse: legacy
+            ? { outPath: legacy, isMatch: opts.isMatchInverse, toRequest: (c: Candle[]) => invertCandleSeries(c, { volume: opts.volumeMode }) }
+            : undefined,
+        metaForWindow: opts.buildMetaForWindow(ctx),
+        fetchRange: opts.buildFetchRange(ctx),
+        bucketMs: opts.bucketMs,
+        allowSubFetch: opts.allowSubFetch,
+        fetchAttempts: opts.fetchAttempts,
+        fetchBackoffBaseMs: opts.fetchBackoffBaseMs,
+        fetchTimeoutMs: opts.fetchTimeoutMs,
+        onFetchRetry: opts.onFetchRetry,
+        nowMs: opts.nowMs,
+    });
+    return pair.flipped ? invertCandleSeries(merged, { volume: opts.volumeMode }) : merged;
 }
 
 export {
@@ -1149,16 +1254,16 @@ export {
     verifiedAt,
     timestampMs,
     allQueriedRanges,
-    buildFetchWindowsFromRange,
     formatWindowLine,
     runCachedWindows,
+    runCanonicalCachedFetch,
 };
 
 /** Internal seams exercised directly by tests. */
 export const __test = {
     TAIL_REFRESH_HOURS,
     GAP_SETTLE_HORIZON_MS,
-    readCacheChunk,
+    readShardFile,
     loadBucketCache,
     settleCoverage,
     findMissingBucketRanges,
@@ -1166,8 +1271,9 @@ export const __test = {
     materializeMissingBuckets,
     mergeGapRanges,
     pruneImmutableGaps,
-    persistCacheChunk,
+    persistShardFile,
     planWindowReuse,
     fetchRangeWithRetry,
+    buildFetchWindowsFromRange,
 };
 export type { QueriedRange } from '../utils/month_shards.js';

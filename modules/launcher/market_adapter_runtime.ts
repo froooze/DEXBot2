@@ -8,7 +8,7 @@ import { withTimeout } from '../order/utils/timeout.js';
 import { spawn } from 'node:child_process';
 import { getStorage } from '../storage/index.js';
 import { getErrorCode } from '../utils/errors.js';
-import { isLikelyMarketAdapterProcess } from '../../market_adapter/utils/file_lock.js';
+import { isLikelyMarketAdapterProcess } from '../file_lock.js';
 
 const storage = getStorage();
 const { readJSON, unlink: safeUnlink } = storage;

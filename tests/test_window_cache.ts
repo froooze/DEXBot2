@@ -12,7 +12,6 @@ const {
     shardBoundsForKey,
     shardKeysForRange,
     shardPathFor,
-    buildFetchWindowsFromRange,
     runCachedWindows,
     TAIL_SETTLE_LAG_MS,
     __test: {
@@ -21,11 +20,12 @@ const {
         mergeGapRanges,
         planWindowReuse,
         pruneImmutableGaps,
-        persistCacheChunk,
-        readCacheChunk,
+        persistShardFile,
+        readShardFile,
         loadBucketCache,
         settleCoverage,
         fetchRangeWithRetry,
+        buildFetchWindowsFromRange,
         GAP_SETTLE_HORIZON_MS,
         TAIL_REFRESH_HOURS,
     },
@@ -122,12 +122,12 @@ function interiorGapCache(queried: { gte: number; lte: number }[]) {
         const out = path.join(dir, 'feed_x_1h.json');
         const qgte = Date.parse('2026-07-20T00:00:00.000Z');
         const qlte = Date.parse('2026-07-22T00:00:00.000Z');
-        persistCacheChunk(
+        persistShardFile(
             shardPathFor(out, '2026-07'),
             { feed: 'x', shard: '2026-07', timeRange: { gte: '2026-07-01T00:00:00.000Z', lte: '2026-08-01T00:00:00.000Z' }, queriedRanges: [{ gte: qgte, lte: qlte, at: qgte }] },
             [[qgte, 1, 1, 1, 1, 7]],
         );
-        persistCacheChunk(
+        persistShardFile(
             path.join(dir, 'feed_x_1h.chunk_01_2026-06-10_2026-07-10.json'),
             { feed: 'x', timeRange: { gte: '2026-06-10T00:00:00.000Z', lte: '2026-07-10T00:00:00.000Z' } },
             [],
@@ -146,26 +146,26 @@ function interiorGapCache(queried: { gte: number; lte: number }[]) {
         // re-queried, would disable the tail refresh on the whole cache for
         // good. The stand-in is at most one run-duration optimistic.
         const legacyFile = path.join(dir, 'feed_x_1h.shard_2026-08.json');
-        persistCacheChunk(legacyFile, {
+        persistShardFile(legacyFile, {
             feed: 'x', shard: '2026-08',
             timeRange: { gte: '2026-08-01T00:00:00.000Z', lte: '2026-09-01T00:00:00.000Z' },
             queriedRanges: [{ gte: qgte, lte: qlte }],
             fetchedAt: '2026-09-13T10:00:00.000Z',
         }, []);
         assert.deepStrictEqual(
-            readCacheChunk(legacyFile, {}, isMatch).queried,
+            readShardFile(legacyFile, {}, isMatch).queried,
             [{ gte: qgte, lte: qlte, at: Date.parse('2026-09-13T10:00:00.000Z') }],
             'a pre-`at` shard is dated from its write time');
         // With neither `at` nor `fetchedAt` there is nothing to date it with,
         // and the span stays explicitly unknown (which arms the 48h fallback).
         const undatableFile = path.join(dir, 'feed_x_1h.shard_2026-05.json');
-        persistCacheChunk(undatableFile, {
+        persistShardFile(undatableFile, {
             feed: 'x', shard: '2026-05',
             timeRange: { gte: '2026-05-01T00:00:00.000Z', lte: '2026-06-01T00:00:00.000Z' },
             queriedRanges: [{ gte: qgte, lte: qlte }],
         }, []);
         assert.deepStrictEqual(
-            readCacheChunk(undatableFile, {}, isMatch).queried,
+            readShardFile(undatableFile, {}, isMatch).queried,
             [{ gte: qgte, lte: qlte, at: null }],
             'a shard with no write time keeps an explicitly unknown verification time');
 
@@ -596,7 +596,7 @@ async function emptySubrangeMaterializes() {
         const lte = T('2026-06-11T00:00:00.000Z');
         const seeded = [];
         for (let t = gte; t < gte + 24 * H; t += H) seeded.push([t, 2, 2, 2, 2, 3]);
-        persistCacheChunk(shardPathFor(out, '2026-06'), {
+        persistShardFile(shardPathFor(out, '2026-06'), {
             pool: '1.19.77', intervalSeconds: 3600, shard: '2026-06',
             timeRange: { gte: new Date(gte).toISOString(), lte: new Date(lte).toISOString() },
             queriedRanges: [{ gte, lte: gte + 23 * H, at: T('2026-09-13T10:00:00.000Z') }],
@@ -645,7 +645,7 @@ async function monthBoundaryPredecessorSeeds() {
         const T = (s: string) => Date.parse(s);
         const gte = T('2026-06-01T00:00:00.000Z');
         const lte = gte + 72 * H;
-        persistCacheChunk(shardPathFor(out, '2026-05'), {
+        persistShardFile(shardPathFor(out, '2026-05'), {
             pool: '1.19.77', intervalSeconds: 3600, shard: '2026-05',
             timeRange: { gte: new Date(gte - 24 * H).toISOString(), lte: new Date(gte).toISOString() },
             queriedRanges: [],
@@ -696,7 +696,7 @@ async function manyHolesCoarsenNotFullFetch() {
         for (let t = gte; t <= lte; t += H) {
             if (!holes.includes(t)) candles.push([t, 1, 1, 1, 1, 3]);
         }
-        persistCacheChunk(shardPathFor(out, '2026-06'), {
+        persistShardFile(shardPathFor(out, '2026-06'), {
             pool: '1.19.78', intervalSeconds: 3600, shard: '2026-06',
             timeRange: { gte: new Date(gte).toISOString(), lte: new Date(lte).toISOString() },
             queriedRanges: spans, fetchedAt: new Date(at).toISOString(),
@@ -754,7 +754,7 @@ async function tailRefreshConverges() {
                 if (t < gte + 2 * H) continue;
                 candles.push([t, 1, 1, 1, 1, 3]);
             }
-            persistCacheChunk(shardPathFor(out, key), {
+            persistShardFile(shardPathFor(out, key), {
                 pool: '1.19.44', intervalSeconds: 3600, shard: key,
                 timeRange: { gte: new Date(start).toISOString(), lte: new Date(end).toISOString() },
                 queriedRanges: [{ gte, lte, at: verifiedAtMs }],
@@ -848,7 +848,7 @@ async function manyGapsStaySubFetch() {
                 if (holes.includes(t)) continue;
                 candles.push([t, 1, 1, 1, 1, 3]);
             }
-            persistCacheChunk(shardPathFor(out, key), {
+            persistShardFile(shardPathFor(out, key), {
                 pool: '1.19.44', intervalSeconds: 3600, shard: key,
                 timeRange: { gte: new Date(from).toISOString(), lte: new Date(to).toISOString() },
                 queriedRanges: coverageWithoutHoles(from, to),
@@ -901,7 +901,7 @@ async function shardIntegration() {
         const isMatch = () => true;
         const T = (s: string) => Date.parse(s);
         const obsolete = path.join(dir, 'feed_x_1h.chunk_01_2026-06-14_2026-07-14.json');
-        persistCacheChunk(obsolete,
+        persistShardFile(obsolete,
             { feed: 'x', timeRange: { gte: '2026-06-14T00:00:00.000Z', lte: '2026-07-14T00:00:00.000Z' } },
             gridCandles(T('2026-06-14T04:00:00.000Z'), T('2026-07-14T04:00:00.000Z') - H));
 

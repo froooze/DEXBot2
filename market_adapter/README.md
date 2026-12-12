@@ -601,7 +601,6 @@ market_adapter/
 |-- lp_chart_strategy_loader.ts    AMA strategy/profile resolver for charts
 |-- lp_chart_runner.ts             LP chart orchestration
 |-- log_format.ts                  adapter startup and signal log formatting
-|-- test_helpers.ts                test utilities
 |-- core/
 |   |-- asymmetric_bounds.ts       AMA-slope range scaling helpers
 |   |-- market_adapter_service.ts  full signal pipeline service
@@ -636,12 +635,10 @@ market_adapter/
 |   |-- chain.ts                   blockchain query helpers
 |   |-- adapter_client.ts          inter-process credential daemon client
 |   |-- native_history.ts          native BitShares market history fetch
-|   |-- file_lock.ts               single-instance file lock
 |   |-- file_json_cache.ts         write-through JSON read cache
 |   |-- month_shards.ts            calendar-month shard naming + coverage-span primitives (shared by candle and fills caches)
 |   |-- pair_orientation.ts        canonical pair orientation + reciprocal inversion helpers
 |   |-- data_discovery.ts          data directory auto-discovery + shard-family assembly
-|   |-- atomic_write.ts            atomic file write utility
 |   |-- dynamic_grid_snapshot.ts   dynamic grid snapshot helpers
 |   `-- cross_candles.ts           cross-pool candle route/merge helpers
 |-- data/                          runtime candle caches and exports

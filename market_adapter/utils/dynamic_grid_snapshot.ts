@@ -1,11 +1,11 @@
 'use strict';
 
 import { path } from '../../modules/path_api.js';
-import { writeJsonAtomic } from './atomic_write.js';
-import { acquirePathLockSync, releaseFileLockSync } from './file_lock.js';
+import { acquirePathLockSync, releaseFileLockSync } from '../../modules/file_lock.js';
 import { getStorage } from '../../modules/storage/index.js';
 import type { UnknownRecord } from '../../modules/types.js';
-const { ensureDir, readJSON } = getStorage();
+const storage = getStorage();
+const { ensureDir, readJSON } = storage;
 
 interface SnapshotMutationResult {
     write?: boolean;
@@ -59,7 +59,7 @@ function updateDynamicGridSnapshotSync(
             };
         }
 
-        writeJsonAtomic(filePath, snapshot as UnknownRecord);
+        storage.writeJSON(filePath, snapshot as UnknownRecord);
         return {
             ok: true,
             written: true,

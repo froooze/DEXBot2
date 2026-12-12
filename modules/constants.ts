@@ -1433,7 +1433,7 @@ let MARKET_ADAPTER = {
     },
 
     // FILE_LOCK_HEARTBEAT_*_MS: Bounds for the lock-heartbeat interval derived
-    // in market_adapter/utils/file_lock.ts. The beat is clamp(staleMs / 2) so it
+    // in modules/file_lock.ts. The beat is clamp(staleMs / 2) so it
     // always fires strictly inside the holder's staleness window; without it a
     // live-held lock would look stale between beats and be stealable.
     FILE_LOCK_HEARTBEAT_MIN_MS: 1000,

@@ -79,14 +79,14 @@ node dist/analysis/analyze_dynamic_weight.js --bot-key <bot-key>
 npm run analysis:trade-pnl -- 1.2.123456 --hours 168
 ```
 
-> The market adapter source prefers the bot's cached candle file and falls back to `market_adapter/state/market_adapter_centers.json` — run the bot first to populate state.
+> The market adapter source reads the bot's cached candle file; if none exists it errors — run the bot (or the fetchers) first to populate the candle cache.
 > Prefer the `npm run analysis:*` shortcuts; they wrap the compiled runners with the same flags (see [npm Script Shortcuts](#npm-script-shortcuts) for the full mapping).
 
 ## Data Prerequisites
 
 Most runners expect candle data. Two paths to get it:
 
-**Market adapter source** (default for most runners) — resolves the bot's cached candle file first, then falls back to `market_adapter/state/market_adapter_centers.json`. No setup needed; just run the bot first to populate state.
+**Market adapter source** (default for most runners) — resolves the bot's cached candle file (`market_adapter_<botKey>_<interval>.json`). Just run the bot first to populate it; with no candle cache the source errors instead of guessing.
 
 **LP candle files** — for deeper analysis with full OHLC data:
 

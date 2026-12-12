@@ -7,7 +7,7 @@ const { MARKET_ADAPTER } = require('../modules/constants');
 const { computeAmaSlopeWeights } = require('../market_adapter/core/strategies/ama_slope_model');
 const { calculateATR, computeATRSeries } = require('../market_adapter/core/strategies/atr/calculator');
 const { computeVolatilityShift } = require('../market_adapter/core/strategies/volatility_shift');
-const { KalmanTrendAnalyzer } = require('../analysis/trend_detection/kalman_trend_analyzer');
+const { KalmanTrendAnalyzer } = require('../market_adapter/core/signals/kalman_trend_analyzer');
 const { computeRegimeMultiplier } = require('../market_adapter/core/strategies/regime_gate');
 const { getAmaWarmupBars } = require('../market_adapter/core/strategies/ama');
 const { generateHTML } = require('../analysis/trend_detection/dynamic_weight_chart_generator');
@@ -710,7 +710,7 @@ function testVolatilityChartEmbedsCanonicalFunctions() {
 function testEmbeddableDefaultsMirrorMarketAdapterConstants() {
     const { bilinearInterpolate } = require('../market_adapter/core/strategies/regime_interp');
     const { computeVolatilityShift } = require('../market_adapter/core/strategies/volatility_shift');
-    const { KALMAN_VELOCITY_DEFAULTS } = require('../market_adapter/core/signals/kalman_velocity_smoothing');
+    const { __test: { KALMAN_VELOCITY_DEFAULTS } } = require('../market_adapter/core/signals/kalman_velocity_smoothing');
 
     // bilinearInterpolate inline defaults must mirror MARKET_ADAPTER constants so
     // the browser-embedded copy stays aligned with the live regime gate.

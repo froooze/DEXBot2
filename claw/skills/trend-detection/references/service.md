@@ -8,7 +8,7 @@ This is the shared DEXBot/Claw trend service. It is independent of margin-tradin
 
 1. `claw/modules/feed_price_source.ts` fetches the **order-book mid price** (`get_order_book`) and the **feed price** for a market, computing the premium/discount.
 2. `claw/modules/decision_loop.ts` feeds those prices into `KalmanTrendAnalyzer` (per market) and uses the resulting trend for position health assessment.
-3. `market_adapter/core/signals/kalman_trend_analyzer.ts` is the canonical analyzer implementation; `analysis/trend_detection/kalman_trend_analyzer.ts` re-exports it so production, analysis tooling, and tests resolve one shared module.
+3. `market_adapter/core/signals/kalman_trend_analyzer.ts` is the canonical analyzer implementation, imported directly by production, analysis tooling, and tests.
 4. Claw applies supported setting changes through `bot-settings-preview` and `bot-settings-apply`.
 
 Note: the analyzer input is the live order-book mid price plus the feed price — **not** candles.

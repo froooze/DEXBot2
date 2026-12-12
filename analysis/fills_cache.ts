@@ -29,7 +29,6 @@ import path from 'node:path';
 import { getStorage } from '../modules/storage/index.js';
 import { PATHS } from '../modules/paths.js';
 import { isAccountIdRef } from './bot_key_utils.js';
-import { writeJsonAtomic } from '../market_adapter/utils/atomic_write.js';
 import {
     shardKeyForTimestamp,
     shardBoundsForKey,
@@ -198,7 +197,7 @@ async function fetchFillsCached(
         }
 
         if (changed) {
-            writeJsonAtomic(shardFile, {
+            storage.writeJSON(shardFile, {
                 meta: { accountId, fetchedAt: new Date(nowMs).toISOString(), queriedRanges: queried },
                 fills,
             });

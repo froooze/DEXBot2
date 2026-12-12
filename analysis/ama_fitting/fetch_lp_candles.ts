@@ -24,7 +24,7 @@ import { pathToFileURL } from 'node:url';
 import { toIntervalLabel } from '../../market_adapter/interval_utils.js';
 import { MARKET_ADAPTER } from '../../modules/constants.js';
 import { getErrorMessage } from '../../modules/utils/errors.js';
-import { writeJsonAtomic } from '../../market_adapter/utils/atomic_write.js';
+import { getStorage } from '../../modules/storage/index.js';
 import { loadLpSeriesFromBasePath } from '../../market_adapter/utils/data_discovery.js';
 import { canonicalPair, invertCandleSeries } from '../../market_adapter/utils/pair_orientation.js';
 import { normalizePoolId } from '../../market_adapter/utils/chain.js';
@@ -195,7 +195,7 @@ async function main() {
         },
         candles: exportCandles,
     };
-    writeJsonAtomic(outPath, payload);
+    getStorage().writeJSON(outPath, payload);
     console.log(`  Saved:    ${path.relative(process.cwd(), outPath)}`);
     console.log('');
     console.log('Run optimizer:');

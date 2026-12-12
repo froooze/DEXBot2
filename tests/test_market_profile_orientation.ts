@@ -40,7 +40,7 @@ fs.writeFileSync(path.join(TEST_ROOT, 'market_profiles.json'), JSON.stringify({
 }));
 
 const { resolveAmaConfig } = require('../analysis/bot_key_utils');
-const { findMarketProfile } = require('../analysis/tradingview/tradingview_uplot_chart_generator');
+const { findMarketProfile } = require('../modules/market_profiles');
 const { updateAmaProfilesFile } = require('../analysis/ama_fitting/optimizer_high_resolution');
 
 const PROFILES_PATH = path.join(TEST_ROOT, 'market_profiles.json');

@@ -17,7 +17,7 @@ import { MARKET_ADAPTER } from '../../../modules/constants.js';
  * canonical Huber-slope parameters — is centralised in
  * MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_HUBER and aliased here as AMA_SLOPE_HUBER;
  * generated HTML declares the same const from the same constant. Node callers
- * keep their existing import path through strategies/ama_slope_model.ts.
+ * import the slope functions from this module directly.
  */
 
 const AMA_SLOPE_HUBER = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_HUBER;

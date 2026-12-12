@@ -107,7 +107,7 @@ async function testCenterSnapshotWriterUsesOnlyNewCollateralField() {
       capturedWrites.push({ rename: [src, dst] });
     };
 
-    const { writeCenterSnapshot } = require('../market_adapter/test_helpers');
+    const { writeCenterSnapshot } = require('./helpers/market_adapter_test_helpers');
     writeCenterSnapshot({
       bots: {
         testBot: {
@@ -172,7 +172,7 @@ async function testCenterSnapshotWriterIgnoresLegacyCollateralInput() {
       capturedWrites.push({ rename: [src, dst] });
     };
 
-    const { writeCenterSnapshot } = require('../market_adapter/test_helpers');
+    const { writeCenterSnapshot } = require('./helpers/market_adapter_test_helpers');
     writeCenterSnapshot({
       bots: {
         testBot: {
@@ -257,7 +257,7 @@ async function testDynamicGridWritePreservesExistingResetMetadata() {
   }, null, 2) + '\n', 'utf8');
 
   try {
-    const { writeBotDynamicGrid } = require('../market_adapter/test_helpers');
+    const { writeBotDynamicGrid } = require('./helpers/market_adapter_test_helpers');
     assert.strictEqual(writeBotDynamicGrid(botKey, 123.45, {
       amaCenterPrice: 130.25,
     }), true);
@@ -291,7 +291,7 @@ async function testDynamicGridWritePreservesNewerResetCenterWhenAdapterStateIsSt
   }, null, 2) + '\n', 'utf8');
 
   try {
-    const { writeBotDynamicGrid } = require('../market_adapter/test_helpers');
+    const { writeBotDynamicGrid } = require('./helpers/market_adapter_test_helpers');
     assert.strictEqual(writeBotDynamicGrid(botKey, 100, {
       amaCenterPrice: 130.25,
       observedLastGridResetAt: '2026-05-13T18:00:01.190Z',
@@ -331,7 +331,7 @@ async function testGridResetTriggerWriteIsAtomicRename() {
       renames.push({ src: String(src), dst: String(dst) });
     };
 
-    const { writeGridResetTrigger } = require('../market_adapter/test_helpers');
+    const { writeGridResetTrigger } = require('./helpers/market_adapter_test_helpers');
     const triggerPath = writeGridResetTrigger({
       name: 'Atomic Trigger Bot',
       botKey,

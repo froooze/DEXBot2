@@ -1,7 +1,6 @@
 'use strict';
 
 import path from 'node:path';
-import { PATHS } from '../modules/paths.js';
 import { MARKET_ADAPTER } from '../modules/constants.js';
 import { createSource } from './price_sources.js';
 import { resolveCandleFile, resolveAmaConfig, resolveAmaKey, loadBotSettings, computeBotKey } from './bot_key_utils.js';
@@ -14,7 +13,6 @@ interface SourceConfig {
     type?: string;
     botKey?: string;
     filePath?: string;
-    stateDir?: string;
 }
 
 interface SourceResolution {
@@ -23,7 +21,7 @@ interface SourceResolution {
     amaConfig: { erPeriod: number; fastPeriod: number; slowPeriod: number };
     amaKey: string;
     // Candle-file meta when the source is backed by a JSON file (pool id,
-    // asset ids/symbols, intervalSeconds); null for the centers-file fallback.
+    // asset ids/symbols, intervalSeconds); null for assembled inline series.
     meta: Record<string, unknown> | null;
 }
 
@@ -61,16 +59,11 @@ function resolveSource(config: SourceConfig, options: { quiet?: boolean } = {}):
             };
         }
 
-        if (!quiet) console.log(`[Source] No candle cache for '${config.botKey}', using centers file`);
-        const stateDir = config.stateDir || PATHS.MARKET_ADAPTER.STATE_DIR;
-        const source = createSource('market_adapter', { botKey: config.botKey, stateDir });
-        return {
-            source,
-            botKey: config.botKey,
-            amaConfig: resolveAmaConfig(config.botKey),
-            amaKey: resolveAmaKey(config.botKey),
-            meta: null,
-        };
+        // No candle cache: fail loudly instead of falling back to the
+        // centers snapshot, which carries no candle history (a previous
+        // MarketAdapterSource read `history` arrays the writer never emits
+        // and silently produced an empty series).
+        throw new Error(`No candle cache for '${config.botKey}' — run the market adapter first so its candle file exists, or pass --file to specify a data file directly.`);
     }
 
     if (config.type === 'json') {

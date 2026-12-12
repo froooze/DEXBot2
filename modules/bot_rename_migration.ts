@@ -46,7 +46,7 @@ import { getStorage } from './storage/index.js';
 import { PATHS, getRecalculateTriggerFile } from './paths.js';
 import { isSameBotName } from './utils/sanitize_key.js';
 import { getErrorMessage } from './utils/errors.js';
-import { acquireFileLockSync, acquirePathLockSync, releaseFileLockSync } from '../market_adapter/utils/file_lock.js';
+import { acquireFileLockSync, acquirePathLockSync, releaseFileLockSync } from './file_lock.js';
 import type { UnknownRecord } from './types.js';
 
 const storage = getStorage();

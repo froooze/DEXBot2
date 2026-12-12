@@ -11,7 +11,7 @@ import { createHonestEcosystemAdapter } from './honest_ecosystem.js';
 import { loadDexbotOrderSubsystem } from './dexbot_bridge.js';
 import { createDexbotProfileAdapter } from './dexbot_profiles.js';
 import { createCreditRuntimeAdapter } from './credit_runtime_adapter.js';
-import { acquireFileLock } from '../../market_adapter/utils/file_lock.js';
+import { acquireFileLock } from '../../modules/file_lock.js';
 import { clone } from './utils.js';
 const storage = getStorage();
 

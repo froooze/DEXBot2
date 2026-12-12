@@ -14,11 +14,12 @@
 
 import { getErrorMessage } from '../modules/utils/errors.js';
 import path from 'node:path';
-import { KalmanTrendAnalyzer } from './trend_detection/kalman_trend_analyzer.js';
+import { KalmanTrendAnalyzer } from '../market_adapter/core/signals/kalman_trend_analyzer.js';
 import { generateHTML } from './trend_detection/kalman_chart_generator.js';
 import type { KalmanRow } from './trend_detection/kalman_chart_generator.js';
 import { calculateAMA } from '../market_adapter/core/strategies/ama.js';
-import { computeAmaSlopeWeights, computeAmaSlopeEmaSeries } from '../market_adapter/core/strategies/ama_slope_model.js';
+import { computeAmaSlopeWeights } from '../market_adapter/core/strategies/ama_slope_model.js';
+import { computeAmaSlopeEmaSeries } from '../market_adapter/core/strategies/dynamic_weight_series.js';
 import { normalizeAmaSlopeEmaAlpha } from '../market_adapter/core/config_normalizers.js';
 import { MARKET_ADAPTER } from '../modules/constants.js';
 import { getCandleClose } from './math_utils.js';

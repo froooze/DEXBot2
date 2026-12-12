@@ -34,15 +34,13 @@ import { toIntervalLabel } from '../interval_utils.js';
 import { parseJsonWithComments } from '../../modules/order/utils/system.js';
 import { MARKET_ADAPTER } from '../../modules/constants.js';
 import { normalizePoolId, resolveAsset, findPoolByAssets } from '../utils/chain.js';
-import { writeJsonAtomic } from '../utils/atomic_write.js';
 import {
-    buildFetchWindowsFromRange,
     formatWindowLine,
-    runCachedWindows,
+    runCanonicalCachedFetch,
 } from './window_cache.js';
 import { PATHS, preferExistingFile } from '../../modules/paths.js';
 import { loadLpSeriesFromBasePath } from '../utils/data_discovery.js';
-import { canonicalPair, pairFolderSlug, sameAssets, swappedAssets, inverseSiblingOutPath, invertCandleSeries } from '../utils/pair_orientation.js';
+import { canonicalPair, pairFolderSlug, invertCandleSeries, makeShardMatchers } from '../utils/pair_orientation.js';
 import { shardStemFromName } from '../utils/month_shards.js';
 import * as bitsharesClient from '../../modules/bitshares_client.js';
 import { getErrorMessage, resolveSeamMs } from '../../modules/utils/errors.js';
@@ -346,113 +344,81 @@ function loadCachedFetchContext(bot: BotConfig, intervalSeconds: number, dir?: s
 
 // ─── Local-first incremental reuse ────────────────────────────────────────────
 // Bucket-level reuse lives in ./window_cache.js and is shared by all three
-// candle fetchers (pool, book, feed) through the single runCachedWindows
-// entry point. Storage is fixed calendar-month shards, so there is no
+// candle fetchers (pool, book, feed) through the single
+// runCanonicalCachedFetch entry point. Storage is fixed calendar-month
+// shards, so there is no
 // orphan cleanup and no per-run rewrite.
 
-function isLpShardMatch(metaInput: unknown, requestKeyInput: unknown): boolean {
-    const meta = metaInput as { pool?: unknown; intervalSeconds?: unknown; assetA?: AssetRef; assetB?: AssetRef };
-    const requestKey = requestKeyInput as { pool: string; intervalSeconds: number; assetA: AssetRef; assetB: AssetRef };
-    if (meta.pool !== requestKey.pool) return false;
-    if (meta.intervalSeconds !== requestKey.intervalSeconds) return false;
-    return sameAssets(meta, requestKey);
-}
-
-/** Same identity, opposite orientation (legacy pre-canonicalization shard). */
-function isLpShardMatchInverse(metaInput: unknown, requestKeyInput: unknown): boolean {
-    const meta = metaInput as { pool?: unknown; intervalSeconds?: unknown; assetA?: AssetRef; assetB?: AssetRef };
-    const requestKey = requestKeyInput as { pool: string; intervalSeconds: number; assetA: AssetRef; assetB: AssetRef };
-    if (meta.pool !== requestKey.pool) return false;
-    if (meta.intervalSeconds !== requestKey.intervalSeconds) return false;
-    return swappedAssets(meta, requestKey);
-}
+const { isShardMatch: isLpShardMatch, isShardMatchInverse: isLpShardMatchInverse } = makeShardMatchers((metaInput, requestKeyInput) => {
+    const meta = metaInput as { pool?: unknown; intervalSeconds?: unknown } & Record<string, unknown>;
+    const requestKey = requestKeyInput as { pool: string; intervalSeconds: number } & Record<string, unknown>;
+    return meta.pool === requestKey.pool && meta.intervalSeconds === requestKey.intervalSeconds;
+});
 
 async function fetchCandlesSequentially(fullPoolId: string, assetA: AssetRef, assetB: AssetRef, config: LpConfig, outPath: string): Promise<number[][]> {
-    // Pool, book and feed fetches share ONE cache function: runCachedWindows
-    // in window_cache.js. Stable shard files are the only cache format.
-    // Storage is canonical: the fetch queries (and caches) the lower-id leg as
-    // A, and the result is inverted back if the caller asked for the other
-    // side. That makes `bts/iob.xrp` and `iob.xrp/bts` one cache family.
-    const pair = canonicalPair(assetA, assetB);
-    const storeA = pair.assetA;
-    const storeB = pair.assetB;
-    const flipped = pair.flipped;
+    // Pool, book and feed fetches share ONE cache run in window_cache.js
+    // (runCanonicalCachedFetch): canonical storage, stable month shards as the
+    // only cache format, inverted back for an inverse request. Only the
+    // LP-specific wiring (request key, swap fetch, shard meta) remains here.
     const chunkMonths = resolveChunkMonths(config);
     const bucketMs = Number(config.intervalSeconds) * 1000;
     const effectiveTimeRange = config.timeRange
         ? { gte: config.timeRange.gte, lte: config.timeRange.lte }
         : normalizeLookbackRange(config);
-    const requestKey = buildRequestKey(config, fullPoolId, storeA, storeB, effectiveTimeRange, outPath);
 
-    const plainWindows = buildFetchWindowsFromRange(effectiveTimeRange, chunkMonths);
-    // Windows are fetch-planning splits only (query batching + progress);
-    // storage layout is fixed calendar-month shards, so no per-window file.
-    const windows: FetchWindow[] = plainWindows.map((window, idx) => ({
-        index: idx + 1,
-        gte: window.gte,
-        lte: window.lte,
-    }));
-    const total = windows.length;
-
-    if (total > 1) {
-        console.log(`  Auto-splitting fetch into ${total} sequential ${chunkMonths}-month fetch windows`);
-    }
-
-    const fetchRange = async (gte: string, lte: string, window: unknown, signal?: AbortSignal): Promise<number[][] | { candles: number[][]; complete: false }> => {
-        const w = window as FetchWindow;
-        const tag = formatWindowLine('Window', w.index, total, w.gte, w.lte);
-        const attemptStartMs = Date.now();
-        // A partial window (one swap direction failed) is still returned for
-        // this run's output, but flagged so the shared runner withholds it
-        // from disk — persisting it would bake the missing side in as
-        // gap-filled zeros that are never re-queried.
-        let sawPartial = false;
-        const userOnPage = config.onPage;
-        const onPage = (info: LpPageInfo) => {
-            if (info?.event === 'partial') sawPartial = true;
-            // Per-page progress stays silent; only page retries are reported.
-            if (info?.event === 'retry') {
-                const secs = ((Date.now() - attemptStartMs) / 1000).toFixed(1);
-                console.warn(`${tag}: ${info.direction} page ${info.page} retry ${info.attempt} at ${secs}s: ${info.error}`);
-            }
-            try { userOnPage?.(info); } catch (_) { /* progress must never fail the fetch */ }
-        };
-        const candles = await kibanaSource.getLpCandlesForPool(fullPoolId, storeA, storeB, {
-            ...config,
-            // Per-request timeout is the single network timer here: the old
-            // second same-value window timeout was redundant with it (the
-            // runner's attempt/backoff budget plus kibanaMaxPages already
-            // bound a stuck window).
-            timeout: FETCH_TIMEOUT_MS,
-            signal,
-            onPage,
-            timeRange: { gte, lte },
-        });
-        return sawPartial ? { candles, complete: false as const } : candles;
-    };
-
-    const merged = await runCachedWindows({
-        windows,
+    let windowCount = 0;
+    const merged = await runCanonicalCachedFetch({
+        assetA,
+        assetB,
         outPath,
-        requestKey,
-        isMatch: isLpShardMatch,
-        inverse: (() => {
-            const legacy = inverseSiblingOutPath(outPath, storeA, storeB);
-            return legacy
-                ? { outPath: legacy, isMatch: isLpShardMatchInverse, toRequest: (c: number[][]) => invertCandleSeries(c, { volume: 'scale' }) }
-                : undefined;
-        })(),
-        metaForWindow: (window) => ({
-            source: `https://kibana.bitshares.dev (bitshares-*, op_type 63, pool ${requestKey.pool})`,
-            pool: requestKey.pool,
-            assetA: requestKey.assetA,
-            assetB: requestKey.assetB,
-            intervalSeconds: requestKey.intervalSeconds,
+        timeRange: effectiveTimeRange,
+        chunkMonths,
+        buildRequestKey: (storeA, storeB, out) => buildRequestKey(config, fullPoolId, storeA, storeB, effectiveTimeRange, out),
+        buildFetchRange: ({ storeA, storeB, windows }) => async (gte: string, lte: string, window: unknown, signal?: AbortSignal): Promise<number[][] | { candles: number[][]; complete: false }> => {
+            const w = window as FetchWindow;
+            const tag = formatWindowLine('Window', w.index, windows.length, w.gte, w.lte);
+            const attemptStartMs = Date.now();
+            // A partial window (one swap direction failed) is still returned for
+            // this run's output, but flagged so the shared runner withholds it
+            // from disk — persisting it would bake the missing side in as
+            // gap-filled zeros that are never re-queried.
+            let sawPartial = false;
+            const userOnPage = config.onPage;
+            const onPage = (info: LpPageInfo) => {
+                if (info?.event === 'partial') sawPartial = true;
+                // Per-page progress stays silent; only page retries are reported.
+                if (info?.event === 'retry') {
+                    const secs = ((Date.now() - attemptStartMs) / 1000).toFixed(1);
+                    console.warn(`${tag}: ${info.direction} page ${info.page} retry ${info.attempt} at ${secs}s: ${info.error}`);
+                }
+                try { userOnPage?.(info); } catch (_) { /* progress must never fail the fetch */ }
+            };
+            const candles = await kibanaSource.getLpCandlesForPool(fullPoolId, storeA, storeB, {
+                ...config,
+                // Per-request timeout is the single network timer here: the old
+                // second same-value window timeout was redundant with it (the
+                // runner's attempt/backoff budget plus kibanaMaxPages already
+                // bound a stuck window).
+                timeout: FETCH_TIMEOUT_MS,
+                signal,
+                onPage,
+                timeRange: { gte, lte },
+            });
+            return sawPartial ? { candles, complete: false as const } : candles;
+        },
+        buildMetaForWindow: ({ requestKey }) => (window: { index: number; gte: string; lte: string }) => ({
+            source: `https://kibana.bitshares.dev (bitshares-*, op_type 63, pool ${(requestKey as ReturnType<typeof buildRequestKey>).pool})`,
+            pool: (requestKey as ReturnType<typeof buildRequestKey>).pool,
+            assetA: (requestKey as ReturnType<typeof buildRequestKey>).assetA,
+            assetB: (requestKey as ReturnType<typeof buildRequestKey>).assetB,
+            intervalSeconds: (requestKey as ReturnType<typeof buildRequestKey>).intervalSeconds,
             timeRange: { gte: window.gte, lte: window.lte },
             format: '[timestamp_ms, open, high, low, close, volume_A]',
         }),
-        fetchRange,
+        isMatch: isLpShardMatch,
+        isMatchInverse: isLpShardMatchInverse,
         bucketMs,
+        volumeMode: 'scale',
         allowSubFetch: true,
         fetchAttempts: FETCH_MAX_ATTEMPTS,
         // Backoff base is overridable via the same `kibanaRetryDelayMs` seam the
@@ -461,9 +427,15 @@ async function fetchCandlesSequentially(fullPoolId: string, assetA: AssetRef, as
         onFetchRetry: (info: { attempt: number; attempts: number; backoffMs: number; error: unknown; gte: string; lte: string }) => {
             console.warn(`  Window fetch retry ${info.attempt}/${info.attempts} for ${String(info.gte).slice(0, 10)} → ${String(info.lte).slice(0, 10)} in ${info.backoffMs}ms after failure: ${getErrorMessage(info.error)}`);
         },
+        onPlan: (windows) => {
+            windowCount = windows.length;
+            if (windows.length > 1) {
+                console.log(`  Auto-splitting fetch into ${windows.length} sequential ${chunkMonths}-month fetch windows`);
+            }
+        },
     });
-    console.log(`  Merged ${merged.length} candles across ${windows.length} window(s) (month-shard cache)`);
-    return flipped ? (invertCandleSeries(merged, { volume: 'scale' }) as number[][]) : merged;
+    console.log(`  Merged ${merged.length} candles across ${windowCount} window(s) (month-shard cache)`);
+    return merged;
 }
 
 // ─── bots.json helper ─────────────────────────────────────────────────────────
@@ -746,7 +718,7 @@ async function run() {
         candles: exportCandles,
     };
 
-    writeJsonAtomic(outPath, output);
+    storage.writeJSON(outPath, output);
     const kb = ((storage.stat(outPath) as { size: number }).size / 1024).toFixed(1);
     console.log(`  Saved: ${path.relative(process.cwd(), outPath)}  (${kb} KB)`);
 

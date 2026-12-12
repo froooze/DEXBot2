@@ -2,8 +2,7 @@
 
 import { path } from '../modules/path_api.js';
 import { getStorage } from '../modules/storage/index.js';
-import { isExactPair, isSamePair } from './utils/chain.js';
-import { normalizeAssetSymbol } from '../modules/utils/asset_symbols.js';
+import { findMarketProfile } from '../modules/market_profiles.js';
 import { toIntervalLabel } from './interval_utils.js';
 import { PATHS } from '../modules/paths.js';
 
@@ -132,47 +131,19 @@ function loadStrategiesFromProfiles(profilesPath: string | null | undefined, met
     const profiles: ProfileEntry[] = Array.isArray(json?.profiles) ? json.profiles : [];
     if (profiles.length === 0) return null;
 
-    const assetASymbol = normalizeAssetSymbol(meta?.assetA?.symbol);
-    const assetBSymbol = normalizeAssetSymbol(meta?.assetB?.symbol);
-    const assetAId = normalizeAssetSymbol(meta?.assetA?.id);
-    const assetBId = normalizeAssetSymbol(meta?.assetB?.id);
     const intervalSeconds = Number(meta?.intervalSeconds);
     const intervalLabel = inferIntervalLabel(meta);
 
-    const matches = profiles.map((p) => {
-        const pA = normalizeAssetSymbol(p?.assetA);
-        const pB = normalizeAssetSymbol(p?.assetB);
-        const pAId = normalizeAssetSymbol(p?.assetAId);
-        const pBId = normalizeAssetSymbol(p?.assetBId);
-
-        const exactBySymbol = assetASymbol && assetBSymbol && isExactPair(assetASymbol, assetBSymbol, pA, pB);
-        const exactById = assetAId && assetBId && isExactPair(assetAId, assetBId, pAId, pBId);
-        const symmetricBySymbol = assetASymbol && assetBSymbol && isSamePair(assetASymbol, assetBSymbol, pA, pB);
-        const symmetricById = assetAId && assetBId && isSamePair(assetAId, assetBId, pAId, pBId);
-        const matchRank = (exactBySymbol || exactById) ? 2 : ((symmetricBySymbol || symmetricById) ? 1 : 0);
-        return { profile: p, matchRank };
-    }).filter((entry) => entry.matchRank > 0);
-    if (matches.length === 0) return null;
-
-    const exactMatches = matches.filter((entry) => entry.matchRank === 2);
-    const matchedProfiles = (exactMatches.length > 0 ? exactMatches : matches)
-        .map((entry) => entry.profile);
-
-    const sameInterval = matchedProfiles.filter((p) => {
-        if (Number.isFinite(intervalSeconds) && intervalSeconds > 0 && Number(p?.intervalSeconds) === intervalSeconds) {
-            return true;
-        }
-        if (intervalLabel && String(p?.intervalLabel || '').toLowerCase() === intervalLabel.toLowerCase()) {
-            return true;
-        }
-        return false;
-    });
-    const candidates = sameInterval.length > 0 ? sameInterval : matchedProfiles;
-    const profile = [...candidates].sort((a, b) => {
-        const aTs = Date.parse(String(a?.updatedAt || 0)) || 0;
-        const bTs = Date.parse(String(b?.updatedAt || 0)) || 0;
-        return bTs - aTs;
-    })[0];
+    // Canonical matcher (modules/market_profiles): exact orientation beats
+    // symmetric, interval is a preference (a profile fitted at another
+    // interval still beats no profile), newest updatedAt wins ties.
+    const profile = findMarketProfile(profiles, {
+        assetA: { symbol: meta?.assetA?.symbol, id: meta?.assetA?.id },
+        assetB: { symbol: meta?.assetB?.symbol, id: meta?.assetB?.id },
+        intervalSeconds: Number.isFinite(intervalSeconds) && intervalSeconds > 0 ? intervalSeconds : undefined,
+        intervalLabel: intervalLabel ?? undefined,
+    }, { intervalMode: 'prefer' }) as ProfileEntry | null;
+    if (!profile) return null;
 
     const ama1 = profile?.amas?.AMA1;
     const ama2 = profile?.amas?.AMA2;

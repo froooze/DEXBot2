@@ -7,19 +7,19 @@ const { MarketAdapterService } = require('../market_adapter/core/market_adapter_
 const { detectMissingCandleTimestamps, fillCandleGaps, mergeCandles, pruneStaleTail } = require('../market_adapter/candle_utils');
 const { calculateATR } = require('../market_adapter/core/strategies/atr/calculator');
 const { getErrorMessage } = require('../modules/utils/errors');
+const { computeAmaSlopeWeights } = require('../market_adapter/core/strategies/ama_slope_model');
 const {
-    computeAmaSlopeWeights,
     computeAmaSlopeEmaSeries,
     computeHuberWindowSlopePct,
-} = require('../market_adapter/core/strategies/ama_slope_model');
+} = require('../market_adapter/core/strategies/dynamic_weight_series');
 const { normalizeAtrPeriod, normalizeMaxVolatilityOffset, normalizeVolatilityThreshold, normalizeAmaSlopeEmaAlpha } = require('../market_adapter/core/config_normalizers');
 const { computeRegimeMultiplier } = require('../market_adapter/core/strategies/regime_gate');
 const { MARKET_ADAPTER } = require('../modules/constants');
 const { calculateAMA, getAmaWarmupBars } = require('../market_adapter/core/strategies/ama');
-const { KalmanTrendAnalyzer } = require('../analysis/trend_detection/kalman_trend_analyzer');
-const { buildKalmanVelocitySeries } = require('../analysis/trend_detection/kalman_velocity_smoothing');
+const { KalmanTrendAnalyzer } = require('../market_adapter/core/signals/kalman_trend_analyzer');
+const { buildKalmanVelocitySeries } = require('../market_adapter/core/signals/kalman_velocity_smoothing');
 const { computeDynamicWeightSeries } = require('../market_adapter/core/strategies/dynamic_weight_series');
-const { sleepUntilAlignedBoundary, computeStartupDelayMs, evaluateStartupSleep } = require('../market_adapter/test_helpers');
+const { sleepUntilAlignedBoundary, computeStartupDelayMs, evaluateStartupSleep } = require('./helpers/market_adapter_test_helpers');
 const { roundToDecimals } = require('../modules/order/utils/math');
 
 function generateCandles(count, price) {

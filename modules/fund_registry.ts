@@ -6,7 +6,7 @@ const require = createRequire(import.meta.url);
 import { getStorage } from './storage/index.js';
 import { PATHS } from './paths.js';
 import AsyncLock from './order/async_lock.js';
-import { acquireFileLock } from '../market_adapter/utils/file_lock.js';
+import { acquireFileLock } from './file_lock.js';
 import { isSameBotName } from './utils/sanitize_key.js';
 const storage = getStorage();
 const { readJSON, writeJSON } = storage;

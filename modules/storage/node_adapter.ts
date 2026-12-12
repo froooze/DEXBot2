@@ -10,7 +10,6 @@
  *
  * This subsumes the prior implementations (the old fs_utils shim has been removed):
  *   1. bots_file_lock.writeJsonFileAtomic (tmp+rename + crypto.randomBytes + ensureDir)
- *   3. atomic_write.writeJsonAtomic   (tmp+rename + Math.random + ensureDir)
  *   4. chain_keys inline              (openSync 0o600 + writeSync + fsyncSync + renameSync)
  *   5. credential_policy inline       (openSync 0o600 + writeSync + fsyncSync + renameSync)
  *   6. account_orders._persist        (writeFileSync + read-fsync + renameSync)

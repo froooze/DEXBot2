@@ -20,8 +20,8 @@
 
 import { getErrorMessage } from '../modules/utils/errors.js';
 import path from 'node:path';
-import { HurstAnalyzer, classifyHurst }  from './trend_detection/hurst_analyzer.js';
-import { PermutationEntropyAnalyzer } from './trend_detection/permutation_entropy_analyzer.js';
+import { HurstAnalyzer, classifyHurst }  from '../market_adapter/core/signals/hurst_analyzer.js';
+import { PermutationEntropyAnalyzer } from '../market_adapter/core/signals/permutation_entropy_analyzer.js';
 import { MARKET_ADAPTER } from '../modules/constants.js';
 import { PATHS } from '../modules/paths.js';
 import { writeChartFile, toFileUrl } from './chart_utils.js';

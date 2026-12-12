@@ -261,6 +261,32 @@ function fillCandleGaps(candles: unknown, intervalSeconds: unknown, startTs: num
 }
 
 /**
+ * Apply the shared gap-fill policy used by the Kibana candle fetchers
+ * (trade-based and feed-based): `fillGaps === false` returns the consolidated
+ * series untouched; `fillGapsToRequestedRange === false` fills interior gaps
+ * only; otherwise the series is stretched to the requested range resolved by
+ * `resolveRange` (invoked lazily, only on the stretch path).
+ */
+function applyGapFill(
+    consolidated: number[][],
+    intervalSeconds: unknown,
+    opts: {
+        fillGaps?: boolean;
+        fillGapsToRequestedRange?: boolean;
+        resolveRange?: () => { startTs: number | null; endTs: number | null };
+    } = {},
+): number[][] {
+    if (opts.fillGaps === false) {
+        return consolidated;
+    }
+    if (opts.fillGapsToRequestedRange === false) {
+        return fillCandleGaps(consolidated, intervalSeconds);
+    }
+    const { startTs, endTs } = opts.resolveRange ? opts.resolveRange() : { startTs: null, endTs: null };
+    return fillCandleGaps(consolidated, intervalSeconds, startTs, endTs);
+}
+
+/**
  * Detect a stale trailing run of consecutive zero-volume candles with the
  * same close price. Returns the tail range so callers can verify with
  * external sources before committing to a prune.
@@ -343,5 +369,5 @@ function mergeCandles(a: unknown, b: unknown, { onCollision }: { onCollision?: (
     return [...map.values()].sort((x, y) => (x[0] as number) - (y[0] as number));
 }
 
-export { getCandleClose, getCandleTimestamp, normalizeCandle, tradesToCandles, detectMissingCandleTimestamps, fillCandleGaps, detectStaleTail, pruneStaleTail, mergeCandles, higherVolumeWins }
+export { getCandleClose, getCandleTimestamp, normalizeCandle, tradesToCandles, detectMissingCandleTimestamps, fillCandleGaps, applyGapFill, detectStaleTail, pruneStaleTail, mergeCandles, higherVolumeWins }
 

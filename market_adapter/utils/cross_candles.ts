@@ -61,4 +61,4 @@ function synthesizeCrossCandles(leftCandles: unknown, rightCandles: unknown): Ca
     return out;
 }
 
-export { buildSyntheticCandle, synthesizeCrossCandles };
+export { synthesizeCrossCandles };

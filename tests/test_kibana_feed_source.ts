@@ -156,7 +156,10 @@ function testInvertCandles() {
     assert.ok(Math.abs(h - 1 / 1) < 1e-12);
     assert.ok(Math.abs(l - 1 / 4) < 1e-12);
     assert.ok(Math.abs(c - 1 / 2) < 1e-12);
-    assert.deepStrictEqual(invertCandles([[1000, 0, 1, 1, 1, 1]]), []);
+    // Rows with non-positive OHLC pass through untouched (shared
+    // invertCandleSeries contract) instead of being dropped, so
+    // gap-filled continuity survives inversion.
+    assert.deepStrictEqual(invertCandles([[1000, 0, 1, 1, 1, 1]]), [[1000, 0, 1, 1, 1, 1]]);
 }
 
 async function testFeedCandlesForPairOrientation() {

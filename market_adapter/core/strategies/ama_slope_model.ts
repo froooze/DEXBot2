@@ -10,12 +10,9 @@ import {
 } from '../config_normalizers.js';
 import { computeVolatilityShift } from './volatility_shift.js';
 // Canonical AMA slope % lives in dynamic_weight_series.ts (self-contained so the
-// chart generators can embed its exact source); re-exported here for compat.
-import {
-    computeAverageAmaSlopePct,
-    computeAmaSlopeEmaSeries,
-    computeHuberWindowSlopePct,
-} from './dynamic_weight_series.js';
+// chart generators can embed its exact source). Import it there directly —
+// this module no longer re-exports it.
+import { computeHuberWindowSlopePct } from './dynamic_weight_series.js';
 
 
 
@@ -196,8 +193,5 @@ function computeAmaSlopeWeights(amaValues: unknown, weightVariance: number, opts
 
 export {
     computeAmaSlopeWeights,
-    computeAverageAmaSlopePct,
-    computeAmaSlopeEmaSeries,
-    computeHuberWindowSlopePct,
 }
 

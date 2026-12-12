@@ -14,10 +14,9 @@ import * as kibanaSource from './inputs/kibana_source.js';
 import * as kibanaMarketSource from './core/kibana_market_candles.js';
 import { tradesToCandles, detectMissingCandleTimestamps, fillCandleGaps, detectStaleTail, pruneStaleTail, mergeCandles } from './candle_utils.js';
 import { toIntervalLabel, bucketStartMs, latestClosedBucketStartMs, parseChainTimeToMs } from './interval_utils.js';
-import { loadMarketProfiles } from '../analysis/tradingview/tradingview_uplot_chart_generator.js';
+import { loadMarketProfiles, findMarketProfile } from '../modules/market_profiles.js';
 import { candleFileForBot as candleFilePathForLabel } from '../analysis/bot_key_utils.js';
-import { writeJsonAtomic } from './utils/atomic_write.js';
-import { acquireFileLockSync, releaseFileLockSync } from './utils/file_lock.js';
+import { acquireFileLockSync, releaseFileLockSync } from '../modules/file_lock.js';
 import { updateDynamicGridSnapshotSync } from './utils/dynamic_grid_snapshot.js';
 import { PATHS, getRecalculateTriggerFile } from '../modules/paths.js';
 import Logger from '../modules/order/logger.js';
@@ -452,49 +451,20 @@ function isAmaKeyword(raw: unknown) {
 }
 
 function findAmaProfileForBot(bot: Record<string, unknown>, ctx: Record<string, unknown> | null | undefined) {
-    const profiles = loadMarketProfiles()?.profiles || [];
-    if (profiles.length === 0) return null;
+    const profiles = loadMarketProfiles()?.profiles;
+    if (!Array.isArray(profiles) || profiles.length === 0) return null;
 
-    const botAssetA = normalizeAssetSymbol(bot?.assetA);
-    const botAssetB = normalizeAssetSymbol(bot?.assetB);
-    const ctxAssetA = ctx?.assetA as { id?: unknown } | undefined;
-    const ctxAssetB = ctx?.assetB as { id?: unknown } | undefined;
-    const ctxAssetAId = normalizeAssetSymbol(ctxAssetA?.id);
-    const ctxAssetBId = normalizeAssetSymbol(ctxAssetB?.id);
-    if (!botAssetA && !ctxAssetAId) return null;
-    if (!botAssetB && !ctxAssetBId) return null;
+    const ctxAssetA = ctx?.assetA as { symbol?: unknown; id?: unknown } | undefined;
+    const ctxAssetB = ctx?.assetB as { symbol?: unknown; id?: unknown } | undefined;
 
-    const matches = profiles.map((p) => {
-        const pA = p?.assetA;
-        const pB = p?.assetB;
-        const pAId = p?.assetAId;
-        const pBId = p?.assetBId;
-
-        const exactBySymbol = botAssetA && botAssetB && pA && pB && isExactPair(botAssetA, botAssetB, pA, pB);
-        const exactById = ctxAssetAId && ctxAssetBId && pAId && pBId
-            && isExactPairIds(ctxAssetAId, ctxAssetBId, pAId, pBId);
-        const symmetricBySymbol = botAssetA && botAssetB && pA && pB && isSamePair(botAssetA, botAssetB, pA, pB);
-        const symmetricById = ctxAssetAId && ctxAssetBId && pAId && pBId
-            && isSamePairIds(ctxAssetAId, ctxAssetBId, pAId, pBId);
-
-        const matchRank = (exactById || exactBySymbol)
-            ? 2
-            : ((symmetricById || symmetricBySymbol) ? 1 : 0);
-        return { profile: p, matchRank };
-    }).filter((entry) => entry.matchRank > 0);
-    if (matches.length === 0) return null;
-
-    const exactMatches = matches.filter((entry) => entry.matchRank === 2);
-    const matchedProfiles = (exactMatches.length > 0 ? exactMatches : matches)
-        .map((entry) => entry.profile);
-
-    const oneHour = matchedProfiles.filter((p) => Number(p?.intervalSeconds) === RUNTIME_DEFAULTS.intervalSeconds);
-    const candidates = oneHour.length > 0 ? oneHour : matchedProfiles;
-    return [...candidates].sort((a, b) => {
-        const aTs = Date.parse(String(a?.updatedAt || 0)) || 0;
-        const bTs = Date.parse(String(b?.updatedAt || 0)) || 0;
-        return bTs - aTs;
-    })[0] || null;
+    // Canonical matcher (modules/market_profiles): exact pair beats symmetric,
+    // symbols or ids, newest updatedAt. The runtime interval is a preference,
+    // not a hard filter — a pair fitted at another interval still beats the
+    // built-in presets.
+    return findMarketProfile(profiles, {
+        assetA: { symbol: bot?.assetA ?? ctxAssetA?.symbol, id: ctxAssetA?.id },
+        assetB: { symbol: bot?.assetB ?? ctxAssetB?.symbol, id: ctxAssetB?.id },
+    }, { intervalMode: 'prefer', intervalSeconds: RUNTIME_DEFAULTS.intervalSeconds });
 }
 
 function getAmaPresetForKey(key: string, profile: Record<string, unknown> | null) {
@@ -1062,7 +1032,7 @@ function loadJson<T extends Record<string, unknown>>(filePath: string, defaultVa
 }
 
 function saveJson(filePath: string, data: Record<string, unknown>) {
-    writeJsonAtomic(filePath, data);
+    storage.writeJSON(filePath, data);
 }
 
 function candleFileForBot(botKey: string, intervalSeconds: number = RUNTIME_DEFAULTS.intervalSeconds) {
@@ -1372,7 +1342,7 @@ function writeGridResetTrigger(bot: Record<string, unknown>, payload: Record<str
         botKey: bot.botKey,
         ...payload,
     };
-    writeJsonAtomic(triggerPath, content);
+    storage.writeJSON(triggerPath, content);
     return triggerPath;
 }
 

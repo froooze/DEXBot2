@@ -11,11 +11,13 @@
  *   canonical  — the asset with the lower id is leg A (BTS-first for ids
  *                `1.3.0` vs `1.3.5537`). Deterministic and request-independent,
  *                so both directions resolve to the same folder.
- *   inversion  — OHLC reciprocals with high/low swapped. open↔open and
- *                close↔close (NOT swapped): that is exactly what a direct
- *                fetch of the inverse pair produces for a chronological
- *                bucket. Verified against real pool shards (`bts_iob_xrp`
- *                open 0.00099711 ↔ `iob_xrp_bts` open 1002.8976).
+ *   inversion  — OHLC reciprocals with high/low swapped AND open/close
+ *                swapped: the inverse bucket's open is `1 / original close`
+ *                and its close is `1 / original open`. That is exactly what a
+ *                direct fetch of the inverse pair produces for a chronological
+ *                bucket (verified against real pool shards stored in both
+ *                orientations: the inverse family's open equals the reciprocal
+ *                of the canonical family's close).
  *
  * Also the single home for the folder slug, the same/swapped asset-identity
  * checks and the legacy-inverse sibling-path rule, so the three source
@@ -152,4 +154,30 @@ function invertCandleSeries(candles: unknown, opts: { volume?: 'scale' | 'preser
     return out;
 }
 
-export { compareAssetIds, canonicalPair, pairFolderSlug, sameAssets, swappedAssets, inverseSiblingOutPath, invertCandleSeries };
+/**
+ * Build the canonical/inverse shard-identity matchers every cache fetcher
+ * needs. `identity` is the source-specific part (pool id, feed key, book
+ * source+pair, plus interval); this factory adds the shared-assets check for
+ * the canonical orientation and the swapped-assets check for a legacy
+ * pre-canonicalization shard. `swapped=true` is passed for the inverse
+ * matcher so callers can skip orientation-bound identity fields (the book
+ * fetcher's pair slug differs between orientations).
+ */
+function makeShardMatchers(identity: (meta: AssetPairLike & Record<string, unknown>, requestKey: AssetPairLike & Record<string, unknown>, swapped: boolean) => boolean): {
+    isShardMatch: (metaInput: unknown, requestKeyInput: unknown) => boolean;
+    isShardMatchInverse: (metaInput: unknown, requestKeyInput: unknown) => boolean;
+} {
+    const isShardMatch = (metaInput: unknown, requestKeyInput: unknown): boolean => {
+        const meta = metaInput as AssetPairLike & Record<string, unknown>;
+        const requestKey = requestKeyInput as AssetPairLike & Record<string, unknown>;
+        return identity(meta, requestKey, false) && sameAssets(meta, requestKey);
+    };
+    const isShardMatchInverse = (metaInput: unknown, requestKeyInput: unknown): boolean => {
+        const meta = metaInput as AssetPairLike & Record<string, unknown>;
+        const requestKey = requestKeyInput as AssetPairLike & Record<string, unknown>;
+        return identity(meta, requestKey, true) && swappedAssets(meta, requestKey);
+    };
+    return { isShardMatch, isShardMatchInverse };
+}
+
+export { compareAssetIds, canonicalPair, pairFolderSlug, inverseSiblingOutPath, invertCandleSeries, makeShardMatchers };
