@@ -238,6 +238,70 @@ async function testAdapterStateMergePreservesBotResetMetadata() {
   }
 }
 
+async function testAdapterStateMergeSkipsFlippedOrientationSnapshot() {
+  const marketAdapterPath = _resolveAdapterModule();
+  delete require.cache[marketAdapterPath];
+
+  const flippedKey = `adapter-merge-flipped-${Date.now()}`;
+  const matchingKey = `adapter-merge-matching-${Date.now()}`;
+  const legA = { id: '1.3.0', precision: 5, symbol: 'BTS' };
+  const legB = { id: '1.3.5537', precision: 4, symbol: 'IOB.XRP' };
+  const paths = [flippedKey, matchingKey].map((k) => path.join(PATHS.ORDERS_DIR, `${k}.dynamicgrid.json`));
+  await fs.mkdir(path.dirname(paths[0]), { recursive: true });
+  // Snapshot stamped with the flipped orientation vs the state entry.
+  await fs.writeFile(paths[0], JSON.stringify({
+    gridCenterPrice: 999,
+    centerPrice: 999,
+    amaCenterPrice: 999,
+    assetA: legB,
+    assetB: legA,
+    lastGridResetAt: '2026-05-15T00:01:00.327Z',
+    lastGridResetSource: 'dexbot_grid_resync',
+    updatedAt: '2026-05-15T00:01:00.327Z',
+  }, null, 2) + '\n', 'utf8');
+  // Control: snapshot stamped with the state's own orientation.
+  await fs.writeFile(paths[1], JSON.stringify({
+    gridCenterPrice: 123.45,
+    centerPrice: 123.45,
+    amaCenterPrice: 130.25,
+    assetA: legA,
+    assetB: legB,
+    lastGridResetAt: '2026-05-15T00:01:00.327Z',
+    lastGridResetSource: 'dexbot_grid_resync',
+    updatedAt: '2026-05-15T00:01:00.327Z',
+  }, null, 2) + '\n', 'utf8');
+
+  try {
+    const { mergeGridResetMetadataFromDynamicGrid } = require('../market_adapter/market_adapter').__test;
+    const state = {
+      bots: {
+        [flippedKey]: {
+          assetA: legA,
+          assetB: legB,
+          gridCenterPrice: 100,
+          centerPrice: 100,
+        },
+        [matchingKey]: {
+          assetA: legA,
+          assetB: legB,
+          gridCenterPrice: 100,
+          centerPrice: 100,
+        },
+      },
+    };
+
+    mergeGridResetMetadataFromDynamicGrid(state);
+
+    assert.strictEqual(state.bots[flippedKey].gridCenterPrice, 100, 'flipped-orientation snapshot center must not merge');
+    assert.strictEqual((state.bots[flippedKey] as any).lastGridResetAt, undefined, 'flipped-orientation snapshot reset stamp must not merge');
+    assert.strictEqual(state.bots[matchingKey].gridCenterPrice, 123.45, 'matching-orientation snapshot still merges');
+    assert.strictEqual((state.bots[matchingKey] as any).lastGridResetAt, '2026-05-15T00:01:00.327Z');
+  } finally {
+    for (const p of paths) await fs.unlink(p).catch(() => {});
+    delete require.cache[marketAdapterPath];
+  }
+}
+
 async function testDynamicGridWritePreservesExistingResetMetadata() {
   const marketAdapterPath = _resolveAdapterModule();
   delete require.cache[marketAdapterPath];
@@ -358,13 +422,47 @@ async function testGridResetTriggerWriteIsAtomicRename() {
   }
 }
 
+async function testDynamicGridWriteWithStampsAndAbsentFile() {
+  const marketAdapterPath = _resolveAdapterModule();
+  delete require.cache[marketAdapterPath];
+
+  const botKey = `adapter-stamped-absent-${Date.now()}`;
+  const filePath = path.join(PATHS.ORDERS_DIR, `${botKey}.dynamicgrid.json`);
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.unlink(filePath).catch(() => {});
+
+  try {
+    const { writeBotDynamicGrid } = require('./helpers/market_adapter_test_helpers');
+    const assetA = { id: '1.3.0', precision: 5, symbol: 'BTS' };
+    const assetB = { id: '1.3.5537', precision: 4, symbol: 'IOB.XRP' };
+    // Regression: the orientation guard dereferenced a null previous
+    // snapshot, so stamped writes for a bot with no existing file threw
+    // (caught -> false) and the snapshot could never be created.
+    assert.strictEqual(writeBotDynamicGrid(botKey, 123.45, {
+      amaCenterPrice: 130.25,
+      assetA,
+      assetB,
+    }), true);
+
+    const written = JSON.parse(fsSync.readFileSync(filePath, 'utf8'));
+    assert.strictEqual(written.gridCenterPrice, 123.45);
+    assert.deepStrictEqual(written.assetA, assetA);
+    assert.deepStrictEqual(written.assetB, assetB);
+  } finally {
+    await fs.unlink(filePath).catch(() => {});
+    delete require.cache[marketAdapterPath];
+  }
+}
+
 async function main() {
   await testSnapshotReaderExposesCenterOnly();
   await testSnapshotReaderRejectsLegacyEffectiveCenterOnly();
   await testCenterSnapshotWriterUsesOnlyNewCollateralField();
   await testCenterSnapshotWriterIgnoresLegacyCollateralInput();
   await testAdapterStateMergePreservesBotResetMetadata();
+  await testAdapterStateMergeSkipsFlippedOrientationSnapshot();
   await testDynamicGridWritePreservesExistingResetMetadata();
+  await testDynamicGridWriteWithStampsAndAbsentFile();
   await testDynamicGridWritePreservesNewerResetCenterWhenAdapterStateIsStale();
   await testGridResetTriggerWriteIsAtomicRename();
   console.log('ama center snapshot tests passed');

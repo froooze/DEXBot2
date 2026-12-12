@@ -958,6 +958,79 @@ async function testAmaWithFlatCandlesComputesValidPrice() {
     assert.strictEqual(triggerWrites, 1, 'amaPrice drift from centerPrice=100 triggers recenter');
 }
 
+async function testInvalidCandleRowForwardFilledBeforeIndicators() {
+    const logs: string[] = [];
+    // Ascending closes so a dropped/compressed row changes the AMA.
+    const candles = Array.from({ length: 30 }, (_, i) => {
+        const close = 100 + i;
+        return [1700000000000 + i * 3600000, close + 5, close + 5, close - 5, close, 1];
+    });
+    // Corrupt middle row: non-positive OHLC. The close must be
+    // forward-filled (previous valid close) so every close-based channel
+    // stays time-aligned, and ATR must chain-break across the row (its
+    // documented semantics) via NaN substitution instead of consuming a
+    // zero-priced bar. The persisted candle file must drop the row.
+    candles[15] = [candles[15][0], 0, 0, 0, 0, 1];
+    const expectedCloses = candles.map((c, i) => (i === 15 ? 114 : c[4]));
+    const expectedAma = calculateAMA(expectedCloses, { erPeriod: 10, fastPeriod: 2, slowPeriod: 5 }).at(-1);
+    let persistedCandles: any[] | null = null;
+
+    const service = new MarketAdapterService({
+        resolveBotContext: async () => ({
+            assetA: { id: '1.3.1', precision: 4, symbol: 'IOB.XRP' },
+            assetB: { id: '1.3.0', precision: 5, symbol: 'BTS' },
+            poolId: '1.19.133',
+        }),
+        resolveAmaForBot: () => ({ enabled: true, erPeriod: 10, fastPeriod: 2, slowPeriod: 5 }),
+        candleFileForBot: (botKey) => path.join('/tmp', `market_adapter_${botKey}_1h.json`),
+        loadJson: () => ({ candles }),
+        saveJson: (_filePath: string, payload: any) => { persistedCandles = payload?.candles ?? null; },
+        calculateBotThreshold: () => 1000,
+        computeCandleStaleness: () => ({ staleData: false, staleAgeHours: 1.0 }),
+        withRetries: async (fn) => fn(),
+        kibanaSource: { getLpCandlesForPool: async () => [] },
+        fetchNativeTradesSince: async () => ({ trades: [], truncated: false, pages: 1 }),
+        tradesToCandles: () => [],
+        mergeCandles: (existing, incoming) => [...existing, ...incoming],
+        pruneCandles: (candles) => candles,
+        buildAmaRecord: () => [],
+        writeBotDynamicGrid: () => true,
+        isBotDynamicWeightWhitelisted: () => true,
+        isBotAsymmetricBoundsWhitelisted: () => false,
+        logger: { log: (msg) => logs.push(String(msg)) },
+        root: process.cwd(),
+        path,
+    });
+
+    const bot = {
+        name: 'AAA-BBB',
+        botKey: 'aaa-bbb-invalid-row',
+        assetA: 'IOB.XRP',
+        assetB: 'BTS',
+        gridPrice: 'ama',
+        incrementPercent: 0.4,
+    };
+    const state = { bots: { 'aaa-bbb-invalid-row': { centerPrice: 100, amaCenterPrice: 100 } } };
+    const cfg = {
+        intervalSeconds: 3600,
+        bootstrapLookbackHours: 100,
+        nativeBackfillHours: 6,
+        pageLimit: 100,
+        maxPages: 80,
+        sourceRetries: 1,
+        retryDelayMs: 0,
+        maxStaleHours: 6,
+    };
+
+    const result = await service.processBot(bot, state, cfg, new Map(), {});
+    assert.strictEqual(result.ok, true, 'processBot should complete despite the invalid row');
+    assert.ok(Math.abs(Number(result.amaPrice) - expectedAma) < 1e-9,
+        `AMA must equal the forward-filled series AMA (got ${result.amaPrice}, want ${expectedAma})`);
+    assert.strictEqual(result.lastClosedCandleClose, 129, 'last closed close comes from the aligned (filled) series');
+    assert.ok(persistedCandles && persistedCandles.length === 29, 'persisted candle file must drop the invalid row');
+    assert.ok(logs.some((l) => l.includes('Forward-filled closes')), 'the invalid row handling must be logged');
+}
+
 async function testKibanaBackfillFillsHistoricalShortfall() {
     let kibanaCalls = 0;
     const backfillCandles = [];
@@ -6875,6 +6948,42 @@ function testCandleSourceMismatchIsSharedWithFullPath() {
     assert.strictEqual(service.isCandleSourceMismatch({}, 'pool'), false, 'no stored source is not a mismatch');
 }
 
+function testCandleOrientationMismatchDetectsPairFlip() {
+    const service = new MarketAdapterService({});
+    const ctxAB = { assetA: { id: '1.3.0', symbol: 'BTS' }, assetB: { id: '1.3.5537', symbol: 'IOB.XRP' } };
+    const ctxBA = { assetA: { id: '1.3.5537', symbol: 'IOB.XRP' }, assetB: { id: '1.3.0', symbol: 'BTS' } };
+    assert.strictEqual(service.isCandleOrientationMismatch(ctxAB, ctxAB), false, 'same orientation is not a mismatch');
+    assert.strictEqual(service.isCandleOrientationMismatch(ctxAB, ctxBA), true, 'flipped legs are a mismatch');
+    assert.strictEqual(service.isCandleOrientationMismatch(ctxBA, ctxAB), true, 'flip is symmetric');
+    assert.strictEqual(
+        service.isCandleOrientationMismatch({ assetA: { id: '1.3.0' }, assetB: { id: '1.3.9999' } }, ctxAB),
+        true,
+        'different second leg is a mismatch',
+    );
+    assert.strictEqual(service.isCandleOrientationMismatch({}, ctxAB), false, 'no stored orientation cannot prove a flip');
+    assert.strictEqual(service.isCandleOrientationMismatch(ctxAB, {}), false, 'no ctx orientation cannot prove a flip');
+    assert.strictEqual(
+        service.isCandleOrientationMismatch({ assetA: '1.3.0', assetB: '1.3.5537' }, ctxAB),
+        false,
+        'string stored legs compare equal to object ctx legs by id',
+    );
+    assert.strictEqual(
+        service.isCandleOrientationMismatch({ assetA: { symbol: 'bts' }, assetB: { symbol: 'iob.xrp' } }, ctxAB),
+        false,
+        'symbol-only stored legs compare case-insensitively against ctx symbols',
+    );
+    assert.strictEqual(
+        service.isCandleOrientationMismatch({ assetA: { id: '', symbol: 'IOB.XRP' }, assetB: { id: '', symbol: 'BTS' } }, ctxAB),
+        true,
+        'empty-string id falls back to symbol comparison (flipped symbols mismatch)',
+    );
+    assert.strictEqual(
+        service.isCandleOrientationMismatch({ assetA: { id: '1.3.0', symbol: 'BTS' }, assetB: { id: '1.3.5537', symbol: 'IOB.XRP' } }, { assetA: { symbol: 'BTS' }, assetB: { symbol: 'OTHER' } }),
+        true,
+        'symbol comparison applies when ctx legs carry no id',
+    );
+}
+
 async function testNewerDynamicGridResetCenterOverridesStaleAdapterState() {
     const botKey = 'aaa-bbb-newer-reset-center';
     const closedTs = Date.parse('2026-01-01T12:00:00Z');
@@ -6986,6 +7095,7 @@ async function run() {
     await testBookIncrementalFillsVerifiedLongSilenceBeforeLaterNativeActivity();
     await testBookIncrementalIgnoresNativeOverlapWhenVerifyingSilenceBeforeActivity();
     await testAmaWithFlatCandlesComputesValidPrice();
+    await testInvalidCandleRowForwardFilledBeforeIndicators();
     await testKibanaBackfillFillsHistoricalShortfall();
     await testRestartBackfillsOldAma3WindowBeforeWaitingForNextClosedCandle();
     await testRestartBackfillsOldAma3WindowEvenWhenGapRepairWasAttempted();
@@ -7068,6 +7178,7 @@ async function run() {
     testShouldSkipBotForClosedCandleVerdicts();
     testCandleFileCoversClosedBucketGuards();
     testCandleSourceMismatchIsSharedWithFullPath();
+    testCandleOrientationMismatchDetectsPairFlip();
 }
 
 run()

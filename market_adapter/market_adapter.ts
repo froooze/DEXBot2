@@ -1363,11 +1363,21 @@ function writeBotDynamicGrid(botKey: string, gridCenterPrice: number, options: {
     gridPriceOffsetPct?: number;
     dynamicWeights?: Record<string, unknown>;
     observedLastGridResetAt?: string;
+    assetA?: unknown;
+    assetB?: unknown;
     asymmetricBounds?: { rawAsymmetryFactor: number | null; appliedAsymmetryFactor: number; trend: string };
 } = {}) {
     try {
         const filePath = path.join(ORDERS_DIR, `${botKey}.dynamicgrid.json`);
         const preserveGridResetMetadata = (target: Record<string, unknown>, snapshot: Record<string, unknown>) => {
+            // Orientation guard: a snapshot written under the other pair
+            // orientation must not resurrect its center/reset metadata
+            // into a payload computed in this orientation.
+            if ((options.assetA !== undefined || options.assetB !== undefined)
+                && (snapshot?.assetA !== undefined || snapshot?.assetB !== undefined)
+                && (orientationLegsDiffer(options.assetA, snapshot.assetA) || orientationLegsDiffer(options.assetB, snapshot.assetB))) {
+                return target;
+            }
             if (!snapshot?.lastGridResetAt) return target;
             const incomingResetMs = Date.parse(String(snapshot.lastGridResetAt));
             const currentResetMs = Date.parse(String(target.lastGridResetAt || ''));
@@ -1422,6 +1432,8 @@ function writeBotDynamicGrid(botKey: string, gridCenterPrice: number, options: {
                 payload.amaSlopeThresholdPercent = Number(options.amaSlopeThresholdPercent);
             }
             preserveGridResetMetadata(payload, previous);
+            if (options.assetA !== undefined) payload.assetA = options.assetA;
+            if (options.assetB !== undefined) payload.assetB = options.assetB;
             if (options.dynamicWeights && typeof options.dynamicWeights === 'object') {
                 payload.dynamicWeights = options.dynamicWeights;
             }
@@ -1517,6 +1529,28 @@ function writeCenterSnapshot(state: { bots?: Record<string, Record<string, unkno
     saveJson(CENTER_FILE, centers);
 }
 
+// Per-leg orientation compare: asset ids when both sides carry one, else
+// case-insensitive symbols. String legs classify as an id when they look
+// like one (`1.3.x`), else as a symbol. Incomparable legs never differ.
+function orientationLegsDiffer(a: unknown, b: unknown): boolean {
+    const parts = (leg: unknown): { id: string; symbol: string } => {
+        if (leg && typeof leg === 'object') {
+            const o = leg as Record<string, unknown>;
+            return {
+                id: typeof o.id === 'string' && o.id.trim() !== '' ? o.id : '',
+                symbol: typeof o.symbol === 'string' ? o.symbol.toUpperCase() : '',
+            };
+        }
+        const s = typeof leg === 'string' ? leg : '';
+        return /^\d+\.\d+\.\d+$/.test(s) ? { id: s, symbol: '' } : { id: '', symbol: s.toUpperCase() };
+    };
+    const pa = parts(a);
+    const pb = parts(b);
+    if (pa.id && pb.id) return pa.id !== pb.id;
+    if (pa.symbol && pb.symbol) return pa.symbol !== pb.symbol;
+    return false;
+}
+
 function mergeGridResetMetadataFromDynamicGrid(state: Record<string, unknown>) {
     if (!state || typeof state !== 'object' || !state.bots || typeof state.bots !== 'object') {
         return state;
@@ -1531,6 +1565,17 @@ function mergeGridResetMetadataFromDynamicGrid(state: Record<string, unknown>) {
         try {
             snapshot = readJSON(snapshotPath);
         } catch (_) {
+            continue;
+        }
+
+        // Orientation guard: never merge center/reset metadata from a
+        // snapshot written under the other pair orientation into state
+        // stamped with this orientation (botState carries assetA/assetB
+        // since the orientation-stamp change; unstamped legacy snapshots
+        // merge as before).
+        if ((botState.assetA !== undefined || botState.assetB !== undefined)
+            && (snapshot?.assetA !== undefined || snapshot?.assetB !== undefined)
+            && (orientationLegsDiffer(botState.assetA, snapshot.assetA) || orientationLegsDiffer(botState.assetB, snapshot.assetB))) {
             continue;
         }
 

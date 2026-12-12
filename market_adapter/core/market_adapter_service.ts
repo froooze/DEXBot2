@@ -385,6 +385,42 @@ class MarketAdapterService {
     }
 
     /**
+     * Does the stored candle file's pair orientation differ from the bot's
+     * current orientation? The per-bot candle file is keyed by botKey +
+     * interval only, so flipping a bot's assetA/assetB in config would
+     * otherwise reuse old-orientation candles (and persisted grid/slope
+     * baselines) against new-orientation incremental data — a
+     * mixed-orientation series. The meta written each cycle records
+     * ctx.assetA/assetB; a present-but-different stored pair is a mismatch.
+     * Absent stored legs (legacy files) cannot prove a flip and are left to
+     * the source-mismatch gate.
+     */
+    isCandleOrientationMismatch(meta: JsonObj, ctx: JsonObj) {
+        // Compare per leg: asset ids when both sides carry a non-empty id,
+        // else symbols (case-insensitive). Incomparable legs (one side has
+        // neither) never prove a flip.
+        const legParts = (leg: unknown): { id: string; symbol: string } => {
+            if (leg && typeof leg === 'object') {
+                const o = leg as JsonObj;
+                return {
+                    id: typeof o.id === 'string' && o.id.trim() !== '' ? o.id : '',
+                    symbol: typeof o.symbol === 'string' ? o.symbol.toUpperCase() : '',
+                };
+            }
+            const s = typeof leg === 'string' ? leg : '';
+            return /^\d+\.\d+\.\d+$/.test(s) ? { id: s, symbol: '' } : { id: '', symbol: s.toUpperCase() };
+        };
+        const mismatches = (storedLeg: unknown, ctxLeg: unknown): boolean => {
+            const s = legParts(storedLeg);
+            const c = legParts(ctxLeg);
+            if (s.id && c.id) return s.id !== c.id;
+            if (s.symbol && c.symbol) return s.symbol !== c.symbol;
+            return false;
+        };
+        return mismatches(meta?.assetA, ctx?.assetA) || mismatches(meta?.assetB, ctx?.assetB);
+    }
+
+    /**
      * Does the local candle cache already hold the data for a closed bucket?
      *
      * Second half of the off-hour skip verdict (see
@@ -399,10 +435,11 @@ class MarketAdapterService {
      * The state-side mirror of the standing conditions (unresolved gaps, warmup
      * shortfall) is evaluateStateRepairVeto above; keep the two in step.
      */
-    candleFileCoversClosedBucket(candles: unknown, meta: JsonObj, marketSource: unknown, closedBucketStartMs: unknown, requiredCount: number = 0) {
+    candleFileCoversClosedBucket(candles: unknown, meta: JsonObj, marketSource: unknown, closedBucketStartMs: unknown, requiredCount: number = 0, ctx?: JsonObj) {
         const closedBucketMs = Number(closedBucketStartMs);
         if (!Number.isFinite(closedBucketMs) || closedBucketMs <= 0) return false;
         if (this.isCandleSourceMismatch(meta, marketSource)) return false;
+        if (ctx && this.isCandleOrientationMismatch(meta, ctx)) return false;
         if (Number(meta?.unresolvedGapCount) > 0) return false;
         if (!Array.isArray(candles) || candles.length === 0) return false;
         // Short history means the warmup/backfill path still has work to do.
@@ -1367,6 +1404,7 @@ class MarketAdapterService {
         let existingCandles = Array.isArray(existing?.candles) ? existing.candles : [];
         const marketSource = resolveMarketSourceForBot(bot) || 'pool';
         const isBookSource = marketSource === 'book';
+        const orientationMismatch = this.isCandleOrientationMismatch(existingMeta, ctx as JsonObj);
         // Retention targets, derived from the bot's own AMA parameters. Pure and
         // local, so they are computed before the off-hour gate below (which
         // needs the warmup target) and reused by the full path unchanged.
@@ -1401,12 +1439,13 @@ class MarketAdapterService {
             ? state.bots[String(bot.botKey)]
             : null;
         const offHourSkip = this.shouldSkipBotForClosedCandle(bot, persistedBotState as JsonObj, Number(cfg.intervalSeconds), undefined, cfg);
-        const offHourSkipCovered = !!offHourSkip && this.candleFileCoversClosedBucket(
+        const offHourSkipCovered = !!offHourSkip && !orientationMismatch && this.candleFileCoversClosedBucket(
             existingCandles,
             existingMeta,
             marketSource,
             offHourSkip.latestClosedBucketStartMs,
-            rawKeepCount
+            rawKeepCount,
+            ctx as JsonObj
         );
         if (offHourSkip && offHourSkipCovered) {
             const skipNowIso = new Date().toISOString();
@@ -1549,7 +1588,7 @@ class MarketAdapterService {
         }
 
         const sourceMismatch = this.isCandleSourceMismatch(existingMeta, marketSource);
-        if (sourceMismatch) {
+        if (sourceMismatch || orientationMismatch) {
             existingCandles = [];
             existingMeta.nativeRecentTradeSequences = [];
             existingMeta.nativeLastTradeTs = null;
@@ -2198,7 +2237,15 @@ class MarketAdapterService {
         latestClosedCandle = closedCandles[closedCandles.length - 1] || null;
         lastClosedCandleTs = latestClosedCandle ? latestClosedCandle[0] : null;
         botState = this.normalizePersistedBotState(state.bots[String(bot.botKey)], lookbackBars);
-        if (sourceMismatch) {
+        // Durable orientation gate: the persisted bot state itself carries
+        // the legs it was written under (stamped into state.bots below), so
+        // a flip is detected again even if a previous flip cycle exited
+        // before committing new state.
+        const storedStateOrientationMismatch = this.isCandleOrientationMismatch(
+            (persistedBotState && typeof persistedBotState === 'object' ? persistedBotState : {}) as JsonObj,
+            ctx as JsonObj,
+        );
+        if (sourceMismatch || orientationMismatch || storedStateOrientationMismatch) {
             botState = {};
         }
         const stateGridCenterPrice = Number(botState.gridCenterPrice ?? botState.centerPrice);
@@ -2209,8 +2256,13 @@ class MarketAdapterService {
         const dynGridPath = deps.path.join(
             deps.ordersDir, `${bot.botKey}.dynamicgrid.json`,
         );
-        const persistedDynamicGridState = typeof deps.loadJson === 'function'
-            ? this.extractPersistedDynamicGridState(deps.loadJson(dynGridPath, null) as JsonObj, lookbackBars)
+        const dynGridSnapshot = (!orientationMismatch && typeof deps.loadJson === 'function')
+            ? deps.loadJson(dynGridPath, null) as JsonObj | null
+            : null;
+        // The snapshot carries the legs it was written under; a mismatch
+        // means its center/slope baselines belong to the other orientation.
+        const persistedDynamicGridState = dynGridSnapshot && !this.isCandleOrientationMismatch(dynGridSnapshot, ctx as JsonObj)
+            ? this.extractPersistedDynamicGridState(dynGridSnapshot, lookbackBars)
             : null;
         if (persistedDynamicGridState) {
             const persistedResetMs = Date.parse(String(persistedDynamicGridState.lastGridResetAt || ''));
@@ -2254,11 +2306,19 @@ class MarketAdapterService {
             : null;
         hasNewClosedCandle = lastClosedCandleTs !== null && lastClosedCandleTs > previousClosedCandleTs;
 
+        // Persist only valid-OHLC rows: corrupt rows are forward-filled /
+        // chain-broken in memory below, and keeping them on disk would
+        // re-warn and re-distort every cycle until retention prunes them.
+        // State and candle-file candleCount both describe this persisted
+        // set so the state mirror and the file gate stay in step.
+        const persistCandles = nextCandles.filter((c) => Array.isArray(c)
+            && [c[1], c[2], c[3], c[4]].every((v) => Number.isFinite(Number(v)) && Number(v) > 0));
+
         // Fields shared by the persisted bot state and the cycle result.
         // Built on demand so `consumedClosedCandleTs` is read after the
         // retry-baseline adjustment below, rather than frozen early.
         const buildCandleCycleFields = () => ({
-            candleCount: nextCandles.length,
+            candleCount: persistCandles.length,
             analysisCandleCount: closedCandles.length,
             rawKeepCount,
             analysisKeepCount,
@@ -2284,7 +2344,7 @@ class MarketAdapterService {
                 assetA: ctx.assetA,
                 assetB: ctx.assetB,
                 intervalSeconds: Number(cfg.intervalSeconds),
-                candleCount: nextCandles.length,
+                candleCount: persistCandles.length,
                 analysisCandleCount: closedCandles.length,
                 rawKeepCount,
                 analysisKeepCount,
@@ -2305,7 +2365,7 @@ class MarketAdapterService {
                     ? existingMeta.staleTailVerifiedEndTs : null,
                 format: '[timestamp_ms, open, high, low, close, volume_A]',
             },
-            candles: nextCandles,
+            candles: persistCandles,
         };
         deps.saveJson(filePath, candlePayload);
         // The object just serialized IS the file's content now, so the next
@@ -2324,6 +2384,8 @@ class MarketAdapterService {
                 botKey: bot.botKey,
                 poolId: ctx.poolId,
                 marketSource,
+                assetA: ctx.assetA,
+                assetB: ctx.assetB,
                 candleFile: deps.path.relative(deps.root, filePath),
                 ...buildCandleCycleFields(),
                 lastCycleSource: sourceLabel,
@@ -2356,8 +2418,29 @@ class MarketAdapterService {
         // ------------------ MARKET ADAPTER STRATEGIES ------------------
 
         // 1. AMA series and closes — used for price reference and signal computation
-        const analysisCandles = closedCandles;
-        const closes = analysisCandles.map((c) => Number(c[4])).filter((v) => Number.isFinite(v) && v > 0);
+        // One aligned series for every channel: rows are never dropped
+        // (dropping compressed the close-based channels' time axis while
+        // ATR consumed the raw rows). An invalid close is forward-filled
+        // from the previous valid close (leading invalids take the first
+        // valid close), so closes stay index/time-aligned with the candles;
+        // ATR keeps its documented chain-break semantics by seeing NaN in
+        // place of invalid OHLC rows instead of a synthesized multi-bar
+        // true range.
+        const isValidOhlcRow = (c: unknown): boolean => Array.isArray(c)
+            && [c[1], c[2], c[3], c[4]].every((v) => Number.isFinite(Number(v)) && Number(v) > 0);
+        const invalidCandleRows = closedCandles.filter((c) => !isValidOhlcRow(c)).length;
+        const firstValidClose = closedCandles.map((c) => Number(Array.isArray(c) ? c[4] : NaN))
+            .find((v) => Number.isFinite(v) && v > 0);
+        let carryClose = firstValidClose;
+        const closes: number[] = [];
+        for (const c of closedCandles) {
+            const v = Number(Array.isArray(c) ? c[4] : NaN);
+            if (Number.isFinite(v) && v > 0) carryClose = v;
+            if (carryClose !== undefined) closes.push(carryClose);
+        }
+        const atrCandles = closedCandles.map((c) => (isValidOhlcRow(c)
+            ? c
+            : [Array.isArray(c) ? c[0] : undefined, NaN, NaN, NaN, NaN, Array.isArray(c) ? c[5] : undefined]));
 
         const amaValues = calculateAMA(closes, botAma as unknown as AmaParams);
 
@@ -2368,7 +2451,7 @@ class MarketAdapterService {
         // 2. ATR — used only for the symmetric volatility shift. The asymmetrical
         //    trend/Kalman branch stays ATR-free to match the research HTML.
         const atrPeriod = normalizeAtrPeriod(cfg.atrPeriod);
-        const atr = calculateATR(analysisCandles, atrPeriod);
+        const atr = calculateATR(atrCandles, atrPeriod);
         const warn = (message: string) => {
             if (typeof deps.logger?.log === 'function') {
                 deps.logger.log(message, 'warn');
@@ -2378,6 +2461,9 @@ class MarketAdapterService {
                 marketAdapterServiceLogger.warn(message);
             }
         };
+        if (invalidCandleRows > 0) {
+            warn(`Forward-filled closes and chain-broke ATR across ${invalidCandleRows} candle(s) with non-finite/non-positive OHLC for ${bot.botKey}.`);
+        }
         if (!Number.isFinite(atr)) {
             warn(`ATR calculation failed for ${bot.botKey}; disabling volatility penalty for this cycle.`);
         }
@@ -2498,6 +2584,8 @@ class MarketAdapterService {
                 amaSlopeDeltaPercent,
                 amaSlopeThresholdPercent,
                 observedLastGridResetAt: botState.lastGridResetAt,
+                assetA: ctx.assetA,
+                assetB: ctx.assetB,
                 ...(options.previousCenterPrice !== undefined
                     ? { previousCenterPrice: options.previousCenterPrice }
                     : {}),
@@ -2801,6 +2889,8 @@ class MarketAdapterService {
             botKey: bot.botKey,
             poolId: ctx.poolId,
             marketSource,
+            assetA: ctx.assetA,
+            assetB: ctx.assetB,
             candleFile: deps.path.relative(deps.root, filePath),
             ...buildCandleCycleFields(),
             lastAmaPrice: amaPrice,
@@ -2886,7 +2976,7 @@ class MarketAdapterService {
             hasExplicitBaseWeights,
             poolId: ctx.poolId,
             candleFile: deps.path.relative(deps.root, filePath),
-            lastClosedCandleClose: Number(latestClosedCandle?.[4]),
+            lastClosedCandleClose: closes.length > 0 ? closes[closes.length - 1] : Number(latestClosedCandle?.[4]),
             centerPrice,
             amaConfig: {
                 erPeriod: botAma.erPeriod,
