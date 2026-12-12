@@ -11,7 +11,8 @@
  * (identical fetch/target logic as `dexbot dw`). This command renders through
  * the TradingView exporter (analysis/tradingview/analyze_tradingview.js):
  * 1h candles, N months of history (default 3), bot charts pick up the AMA +
- * order overlay from profiles/orders/<botKey>.json automatically.
+ * order overlay from profiles/orders/<botKey>.json automatically. Pool/pair
+ * charts auto-attach the largest-funded bot trading that pair.
  *
  * Target resolution (default: pool-first, orderbook fallback when no pool):
  *   - bot name/key from profiles/bots.json

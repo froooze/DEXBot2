@@ -306,7 +306,9 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         // adapter's config chain (analysis/tradingview/grid_reset_config.ts).
         // Only present for AMA-grid bots, so pool/pair charts stay untouched.
         gridSim: (data.gridSim && data.gridSim.enabled === true) ? data.gridSim : null,
-        gridSimEnabled: data.gridSimEnabled !== false,
+        // Off unless explicitly enabled: the simulation is opt-in per chart
+        // (the in-chart Resets toggle persists the user's choice).
+        gridSimEnabled: data.gridSimEnabled === true,
     };
 
     const assetLabelA = meta.assetA?.symbol || meta.assetA?.id || 'Asset A';
@@ -2686,6 +2688,10 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                     // Slope resets are typically far more frequent than price
                     // resets, so they are drawn fainter to keep clusters readable.
                     const emphasis = reason === GRID_RESET_REASON.slope ? 0.4 : 0.8;
+                    // Behind the already-drawn series (same trick as the sim
+                    // band): the verticals blend into the background instead
+                    // of cutting through candles/AMA where they cross them.
+                    u.ctx.globalCompositeOperation = 'destination-over';
                     u.ctx.strokeStyle = color;
                     u.ctx.globalAlpha = emphasis;
                     u.ctx.lineWidth = 1.5;
@@ -2713,6 +2719,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                     lastLabelX[lane] = x;
                     const labelY = top + 10 + lane * 15;
                     const text = gridSimReasonLabel(reason);
+                    u.ctx.globalCompositeOperation = 'source-over';
                     u.ctx.globalAlpha = 1;
                     const w = u.ctx.measureText(text).width + 6;
                     u.ctx.fillStyle = 'rgba(13,17,23,0.9)';

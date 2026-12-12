@@ -68,7 +68,7 @@ import { muteChainLogs } from '../modules/utils/chain_logs.js';
 import { sanitizeKey } from '../modules/utils/sanitize_key.js';
 import { slugPart, parseChainTimeToMs } from '../market_adapter/interval_utils.js';
 import { monthsToHours } from '../modules/utils/time_range.js';
-import { findBotByTarget, isPoolIdTarget, isPoolTarget, knownTargetsHint } from './chart_targets.js';
+import { botDeployedFundsInChartB, findBotByTarget, findBotsTradingPair, isPoolIdTarget, isPoolTarget, knownTargetsHint, pickLargestFundedBot } from './chart_targets.js';
 import { runAnalysisScript } from './analysis_runner.js';
 
 const INTERVAL_SECONDS = 3600;
@@ -144,6 +144,7 @@ function printUsage(cmd: ChartCmd = 'tv'): void {
     console.log('  --feed           Price-feed candles (MPA pairs; BTS/MPA or MPA/MPA cross)');
     console.log('  --pool           Force LP pool candles (errors when the pair has no pool)');
     console.log('  --book           Force order-book fill candles (--orderbook is an alias)');
+    console.log('  Note: pool/pair charts auto-attach the largest-funded bot trading the pair (tv only); chart a bot directly for a specific one.');
     if (cmd === 'tv') {
         console.log('  --serve [port]   (tv only) Local live-refresh server on 127.0.0.1: the in-chart Refresh button');
         console.log('                   re-runs this command to regenerate the HTML, then reloads the tab (default port 4173).');
@@ -433,6 +434,42 @@ async function run(cmd: ChartCmd, argv: string[] = process.argv.slice(2)): Promi
             }
         }
 
+        // ── Order-overlay bot for pool/pair charts (tv only) ─────────────────
+        // A bot target already carries its botKey. Pool/pair targets resolve
+        // their assets above, so tv auto-attaches the bot trading that pair
+        // (either orientation — pool asset order often differs from the
+        // bot's, and reversed overlays are inverted into chart units by the
+        // tv renderer via --orders-invert). With several candidates the one
+        // using the most funds (deployed grid value) is the default; anyone
+        // wanting a specific bot charts that bot target directly. dw/vol
+        // keep their previous no-bot behavior for pool/pair targets.
+        let overlayInverted = false;
+        if (!botHit && cmd === 'tv') {
+            const candidates = findBotsTradingPair(assetA.symbol, assetB.symbol);
+            if (candidates.length === 1) {
+                // Attach only when a persisted grid exists — otherwise the
+                // log/title/filename would claim an overlay that is not drawn.
+                if (fs.existsSync(path.join(PATHS.ORDERS_DIR, `${candidates[0].botKey}.json`))) {
+                    botKey = candidates[0].botKey;
+                    botMeta = candidates[0].meta;
+                    overlayInverted = candidates[0].reversed === true;
+                    console.log(`[${cmd}] Attaching open-orders/grid overlay for bot '${botKey}' (only bot trading ${assetA.symbol}/${assetB.symbol})${overlayInverted ? ' with prices inverted into chart units (bot pair is reversed)' : ''}`);
+                }
+            } else if (candidates.length > 1) {
+                const deployed: Record<string, number | null> = {};
+                for (const c of candidates) deployed[c.botKey] = botDeployedFundsInChartB(c.botKey, c.reversed === true);
+                const picked = pickLargestFundedBot(candidates, deployed);
+                if (picked) {
+                    botKey = picked.botKey;
+                    botMeta = picked.meta;
+                    overlayInverted = picked.reversed === true;
+                    console.log(`[${cmd}] Attaching open-orders/grid overlay for bot '${picked.botKey}' (largest deployed funds of ${candidates.length} bots trading ${assetA.symbol}/${assetB.symbol}: ${candidates.map((c) => c.botKey).join(', ')})${overlayInverted ? ' with prices inverted into chart units (bot pair is reversed)' : ''}`);
+                } else {
+                    console.warn(`[${cmd}] Warning: ${candidates.length} bots trade ${assetA.symbol}/${assetB.symbol} (${candidates.map((c) => c.botKey).join(', ')}), none with a readable live grid to rank by funds; rendering without the order overlay (chart a bot directly for its overlay)`);
+                }
+            }
+        }
+
         // ── Data pull (the only shared job of this pipeline) ─────────────────
         // All three sources share ONE chunk-cache function (runCachedWindows)
         // in 1-month windows; the LP path additionally sets a per-chunk
@@ -523,11 +560,15 @@ async function run(cmd: ChartCmd, argv: string[] = process.argv.slice(2)): Promi
         const renderer = RENDERERS[cmd];
         const feedSuffix = feedCtx ? '_feed' : '';
         const crossSuffix = crossCtx ? '_cross' : '';
-        const baseName = botKey
+        // A bot attached to a pool/pair chart keeps the
+        // target-based name plus the bot key, so it never collides with the
+        // plain pool/pair chart or the bot-target chart of the same bot.
+        const overlaySuffix = botKey && !botHit ? `_${sanitizeKey(botKey)}` : '';
+        const baseName = botHit && botKey
             ? `${cmd}_${sanitizeKey(botKey)}${feedSuffix}${crossSuffix}`
             : poolId
-                ? `${cmd}_pool_${String(poolId).replace(/^1\.19\./, '')}${crossSuffix}`
-                : `${cmd}_${slugPart(assetA.symbol)}_${slugPart(assetB.symbol)}${feedSuffix}${crossSuffix}`;
+                ? `${cmd}_pool_${String(poolId).replace(/^1\.19\./, '')}${overlaySuffix}${crossSuffix}`
+                : `${cmd}_${slugPart(assetA.symbol)}_${slugPart(assetB.symbol)}${overlaySuffix}${feedSuffix}${crossSuffix}`;
         const chartFile = chart
             ? path.resolve(chart)
             : path.join(PATHS.ANALYSIS.CHARTS_DIR, `${baseName}_1h_${monthsLabel(months)}.html`);
@@ -549,6 +590,9 @@ async function run(cmd: ChartCmd, argv: string[] = process.argv.slice(2)): Promi
         // bounds + order overlay). Explicit --ama-*-period forwarding was
         // dropped on purpose: it duplicated that resolution.
         if (botKey) analyzerArgs.push('--bot-key', botKey);
+        // Only the tv exporter understands --orders-invert (dw/vol have no
+        // order overlay; their --bot-key only feeds AMA config).
+        if (overlayInverted && cmd === 'tv') analyzerArgs.push('--orders-invert');
         runAnalysisScript(renderer.analyzerRel, analyzerArgs, renderer.exporterName);
         try { fs.unlinkSync(tmpFile); } catch (_) { /* keep on failure path only */ }
         tmpFile = null;

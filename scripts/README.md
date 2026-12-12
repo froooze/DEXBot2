@@ -422,8 +422,11 @@ renderer differs. All three write to `analysis/charts/` and support `--month`,
 ### TradingView (`dexbot tv`)
 **File:** `tv.ts`
 One-step 1h chart for a bot, pool or pair, with AMA + order overlay. Bot charts
-load `profiles/orders/<botKey>.json` automatically.
-**Output:** `tv_<bot|pool_<id>|<a>_<b>>_1h_<N>m.html` (`_feed` for feed charts)
+load `profiles/orders/<botKey>.json` automatically. Pool/pair charts attach the
+overlay of the bot trading that pair — when several bots trade it, the one
+using the most funds (largest deployed grid value) is the default; chart a
+bot directly (`dexbot tv <bot>`) to see a specific bot's orders/grid.
+**Output:** `tv_<bot|pool_<id>[_<bot>]|<a>_<b>[_<bot>]>_1h_<N>m.html` (`_feed` for feed charts; `[<bot>]` = auto-attached overlay bot on pool/pair charts)
 ```bash
 dexbot tv <bot>                                  # bot, 3 months
 dexbot tv 133 --month 6                          # pool by id

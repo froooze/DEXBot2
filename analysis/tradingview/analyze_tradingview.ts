@@ -47,7 +47,7 @@ function parseArgs() {
         rangeSpan: number | undefined;
         ordersFile: string | null;
         noOrders: boolean;
-        gridResetEnabled: boolean;
+        ordersInvert: boolean;
         gridDeltaPct: number | undefined;
         gridSlopeDeltaPct: number | undefined;
         gridWarmupBars: number | undefined;
@@ -71,7 +71,7 @@ function parseArgs() {
         rangeSpan: undefined,
         ordersFile: null,
         noOrders: false,
-        gridResetEnabled: true,
+        ordersInvert: false,
         gridDeltaPct: undefined,
         gridSlopeDeltaPct: undefined,
         gridWarmupBars: undefined,
@@ -92,19 +92,16 @@ function parseArgs() {
         else if (arg === '--bot-key') config.source.config.botKey = args[++i];
         else if (arg === '--chart') config.chartFile = args[++i];
         else if (arg === '--title') config.title = args[++i];
-        else if (arg === '--price-scale' || arg === '--scale') config.priceScale = String(args[++i] || 'log');
+        else if (arg === '--price-scale') config.priceScale = String(args[++i] || 'log');
         else if (arg === '--sma-period') config.smaPeriod = Math.max(1, parseInt(args[++i], 10) || 500);
         else if (arg === '--ama-er-period') config.amaErPeriod = Math.max(1, parseInt(args[++i], 10) || DEFAULT_AMA.erPeriod);
         else if (arg === '--ama-fast-period') config.amaFastPeriod = Math.max(0.1, parseFloat(args[++i]) || DEFAULT_AMA.fastPeriod);
         else if (arg === '--ama-slow-period') config.amaSlowPeriod = Math.max(0.1, parseFloat(args[++i]) || DEFAULT_AMA.slowPeriod);
-        else if (arg === '--no-sma') config.smaEnabled = false;
-        else if (arg === '--no-vwap') config.vwapEnabled = false;
         else if (arg === '--vwap-bars') config.vwapBars = Math.max(5, parseInt(args[++i], 10) || 500);
         else if (arg === '--range-span') config.rangeSpan = parseFloat(args[++i]);
         else if (arg === '--orders-file') config.ordersFile = String(args[++i] || '');
         else if (arg === '--no-orders') config.noOrders = true;
-        else if (arg === '--grid-reset') config.gridResetEnabled = true;
-        else if (arg === '--no-grid-reset') config.gridResetEnabled = false;
+        else if (arg === '--orders-invert') config.ordersInvert = true;
         else if (arg === '--grid-delta-pct') {
             const v = parseFloat(args[++i]);
             if (Number.isFinite(v) && v > 0) config.gridDeltaPct = Math.max(0.01, v);
@@ -162,7 +159,7 @@ function resolveOrdersFile(botKey: string | null | undefined, explicit: string |
 // without an on-chain order, so excluding them would shrink the shown
 // grid to the live extremes. Spread-type slots are neither buys nor
 // sells and stay out of both.
-function loadOrdersData(filePath: string | null): { buys: number[]; sells: number[]; low: number | null; high: number | null } {
+function loadOrdersData(filePath: string | null, invert = false): { buys: number[]; sells: number[]; low: number | null; high: number | null } {
     if (!filePath) return { buys: [], sells: [], low: null, high: null };
     try {
         const od = JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -186,6 +183,19 @@ function loadOrdersData(filePath: string | null): { buys: number[]; sells: numbe
         }
         buys.sort((a, b) => a - b);
         sells.sort((a, b) => a - b);
+        // Reversed bot pair (e.g. bot trades TOKENA/TOKENB, chart is
+        // TOKENB/TOKENA because the pool lists assets in that order): prices
+        // invert 1/p into chart units with sides preserved — the same
+        // transform the page's own pair switcher applies — bounds swap ends.
+        if (invert) {
+            const inv = (arr: number[]) => arr.map((p) => 1 / p).sort((x, y) => x - y);
+            return {
+                buys: inv(buys),
+                sells: inv(sells),
+                low: high != null ? 1 / high : null,
+                high: low != null ? 1 / low : null,
+            };
+        }
         return { buys, sells, low, high };
     } catch { return { buys: [], sells: [], low: null, high: null }; }
 }
@@ -246,7 +256,7 @@ async function main() {
         } : null;
         // Order overlay (canonical profiles/orders/<botKey>.json; silent when absent)
         const ordersFile = resolveOrdersFile(botKey, config.ordersFile, config.noOrders);
-        const ordersData = loadOrdersData(ordersFile);
+        const ordersData = loadOrdersData(ordersFile, config.ordersInvert);
         const orderBuys = ordersData.buys;
         const orderSells = ordersData.sells;
         const gridBounds = { low: ordersData.low, high: ordersData.high };
@@ -297,7 +307,8 @@ async function main() {
             rangeSpan: config.rangeSpan,
             grid,
             gridSim,
-            gridSimEnabled: config.gridResetEnabled,
+            // Simulation is opt-in per chart (in-chart Resets toggle).
+            gridSimEnabled: false,
             priceScale: config.priceScale === 'linear' ? 'linear' : 'log',
             defaultTimeframe: '1h',
             marketAdapter: MARKET_ADAPTER,
