@@ -123,8 +123,19 @@ function createMarketAdapterRuntime({
             return { running: true, owned: true, started: false };
         }
 
+        // Snapshot the lock identity before the stale verdict and re-verify
+        // it immediately before unlinking: a successor that re-acquired in
+        // the gap (different pid/owner token) must never be unlinked.
+        const lockSnapshot = ((): string => {
+            const loaded = tryLoadLockInfo(lockFile);
+            return loaded.state === 'ok' ? `ok:${loaded.info.pid}|${loaded.info.ownerId ?? ''}` : loaded.state;
+        })();
         if (isLockStale(lockFile)) {
-            safeUnlink(lockFile)
+            const current = ((): string => {
+                const loaded = tryLoadLockInfo(lockFile);
+                return loaded.state === 'ok' ? `ok:${loaded.info.pid}|${loaded.info.ownerId ?? ''}` : loaded.state;
+            })();
+            if (current === lockSnapshot) safeUnlink(lockFile)
         }
 
         if (isRunningExternally()) {

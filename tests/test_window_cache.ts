@@ -1064,6 +1064,20 @@ async function externalAbortStopsRetries() {
     assert.strictEqual(linkedCalls, 1, 'linked external abort also stops retries');
     assert.ok(sawLinkedSignal, 'fetcher receives a signal when timeout linking is active');
 
+    // Abort DURING the retry backoff: the sleep must resolve immediately
+    // on abort (not wait out the backoff), and no further attempt issues.
+    const backoffController = new AbortController();
+    let backoffCalls = 0;
+    const backoffStarted = Date.now();
+    const backoffResult = fetchRangeWithRetry(async () => {
+        backoffCalls++;
+        throw new Error('transient');
+    }, { gte: 'a', lte: 'b', window: null, label: 'Window 1/1', attempts: 3, backoffBaseMs: 60_000, signal: backoffController.signal });
+    setTimeout(() => backoffController.abort(new Error('sibling failed during backoff')), 20);
+    await assert.rejects(backoffResult, /sibling failed during backoff/);
+    assert.strictEqual(backoffCalls, 1, 'abort during backoff stops the retry loop');
+    assert.ok(Date.now() - backoffStarted < 5000, 'abort during backoff resolves the sleep immediately, not after 60s');
+
     // Ordinary failures still retry as before.
     let flakyCalls = 0;
     const flaky = await fetchRangeWithRetry(async () => {

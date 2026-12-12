@@ -1343,6 +1343,8 @@ export interface OrderManagerLike {
     startPrice?: unknown;
     configuredMinPrice?: unknown;
     configuredMaxPrice?: unknown;
+    minPriceResolved?: unknown;
+    maxPriceResolved?: unknown;
     rangeScalingFactor?: unknown;
     recenteredOnLiveMarket?: unknown;
     liveRecenterAmaCenterPrice?: unknown;

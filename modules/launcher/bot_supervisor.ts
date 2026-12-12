@@ -370,15 +370,23 @@ function candidateRuntimeScriptPaths(scriptSegments: string[]): Set<string> {
     return candidates;
 }
 
-function pidMatchesScriptCandidates(pid: number, expectedPaths: Set<string> | null | undefined): boolean {
+/**
+ * Tri-state form: `null` when argv exists but could not be read for this
+ * (alive) pid — ownership is UNKNOWN, neither proven script nor proven
+ * other. Destructive callers (foreign-daemon cleanup) must defer on null
+ * instead of treating it as a mismatch; kill/act callers use the boolean
+ * form below, where unknown correctly reads as "not proven" (false).
+ */
+function pidMatchesScriptCandidatesStrict(pid: number, expectedPaths: Set<string> | null | undefined): boolean | null {
     if (!expectedPaths || expectedPaths.size === 0) return false;
     const discovery = getProcessDiscovery();
-    // Tri-state read: unreadable argv (alive pid) is UNKNOWN — for the
-    // kill/act decisions built on this check, unknown correctly reads as
-    // "not proven to be the script" (false), never as a match.
-    const args = typeof discovery.readArgsStrict === 'function'
-        ? discovery.readArgsStrict(pid)
-        : readProcArgs(pid);
+    let args: string[] | null;
+    if (typeof discovery.readArgsStrict === 'function') {
+        args = discovery.readArgsStrict(pid);
+        if (args === null) return null;
+    } else {
+        args = readProcArgs(pid);
+    }
     if (!args || args.length === 0) return false;
     // Only Node's script-argument position counts: an ordinary argument
     // mentioning the script path must not qualify (shared matcher).
@@ -390,8 +398,16 @@ function pidMatchesScriptCandidates(pid: number, expectedPaths: Set<string> | nu
     return !!scriptPath && expectedPaths.has(scriptPath);
 }
 
+function pidMatchesScriptCandidates(pid: number, expectedPaths: Set<string> | null | undefined): boolean {
+    return pidMatchesScriptCandidatesStrict(pid, expectedPaths) === true;
+}
+
 function isNodeProcessWithExactScript(pid: number, scriptSegments: string[]): boolean {
     return pidMatchesScriptCandidates(pid, candidateRuntimeScriptPaths(scriptSegments));
+}
+
+function isNodeProcessWithExactScriptStrict(pid: number, scriptSegments: string[]): boolean | null {
+    return pidMatchesScriptCandidatesStrict(pid, candidateRuntimeScriptPaths(scriptSegments));
 }
 
 function readMarketAdapterLockPid() {
@@ -1168,5 +1184,5 @@ function createBotSupervisor({
     };
 }
 
-export { createBotSupervisor, SOCKET_PATH, parseCronExpression, getNextCronDate, forwardSignal, isPidAlive, waitForPidExit, candidateRuntimeScriptPaths, pidMatchesScriptCandidates, isNodeProcessWithExactScript, readMarketAdapterLockPid, stopMarketAdapterFromLock, usesAmaGridPrice, waitForChildSpawn, formatUptime }
+export { createBotSupervisor, SOCKET_PATH, parseCronExpression, getNextCronDate, forwardSignal, isPidAlive, waitForPidExit, candidateRuntimeScriptPaths, pidMatchesScriptCandidates, pidMatchesScriptCandidatesStrict, isNodeProcessWithExactScript, isNodeProcessWithExactScriptStrict, readMarketAdapterLockPid, stopMarketAdapterFromLock, usesAmaGridPrice, waitForChildSpawn, formatUptime }
 

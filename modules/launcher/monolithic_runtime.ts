@@ -23,6 +23,7 @@ import {
     parseCronExpression,
     getNextCronDate,
     isNodeProcessWithExactScript,
+    isNodeProcessWithExactScriptStrict,
 } from './bot_supervisor.js';
 import { buildRuntimeScriptArgs, SCRIPTS_ROOT as CODE_ROOT } from './runtime_entry.js';
 import { LAUNCHER_WORKER_COMMAND } from './launch_modes.js';
@@ -82,7 +83,13 @@ function readLiveMonolithicPid() {
         // rather than declaring it stale on a verification failure.
         const discovery = getProcessDiscovery();
         const strict = typeof discovery.readArgsStrict === 'function' ? discovery.readArgsStrict(pid) : undefined;
-        if (strict === null) return { pid, stale: false };
+        // Defer only when an argv source exists (Linux hidepid/EACCES is
+        // transient). Off Linux there is no argv source at all, so the null
+        // is permanent — deferring would strand this PID file (it has no
+        // mtime-expiry backstop) and report a recycled pid as the live
+        // controller forever. Historical off-Linux behavior applies there:
+        // not proven to be the script reads as stale.
+        if (strict === null && discovery.hasArgvSource === true) return { pid, stale: false };
         safeUnlink(MONOLITHIC_PID_FILE)
         return { pid: 0, stale: true };
     }
@@ -104,6 +111,11 @@ function readMonolithicBotInfo() {
 
 function isLikelyCredentialDaemonProcess(pid: number) {
     return isNodeProcessWithExactScript(pid, ['credential-daemon']);
+}
+
+/** Tri-state form for destructive ownership decisions: null = argv unreadable. */
+function isLikelyCredentialDaemonProcessStrict(pid: number): boolean | null {
+    return isNodeProcessWithExactScriptStrict(pid, ['credential-daemon']);
 }
 
 function isLikelyDexbotProcess(pid: number) {
@@ -232,6 +244,7 @@ async function ensureNoForeignCredentialDaemon({ verbose = true }: { verbose?: b
         readyFilePath: CREDENTIAL_READY_FILE,
         pidFile: MONOLITHIC_CRED_PID_FILE,
         isLikelyProcess: isLikelyCredentialDaemonProcess,
+        isLikelyProcessStrict: isLikelyCredentialDaemonProcessStrict,
         verbose,
     });
 }
@@ -521,6 +534,6 @@ function printControlActionSummary(action: string, botNames: string[], serviceNa
     console.log();
 }
 
-export { MONOLITHIC_PID_FILE, MONOLITHIC_BOT_PID_FILE, MONOLITHIC_BOT_INFO_FILE, MONOLITHIC_CRED_PID_FILE, MONOLITHIC_OUT_LOG, MONOLITHIC_ERROR_LOG, CREDENTIAL_SOCKET_FILE, CREDENTIAL_READY_FILE, cleanupStateFiles, readLiveMonolithicPid, readMonolithicBotInfo, isLikelyCredentialDaemonProcess, isExpectedMonolithicBotPid, readProcStat, isProcessInDstate, stopCredentialDaemonPid, cleanupCredentialRuntimeFiles, stopCredentialDaemon, ensureNoForeignCredentialDaemon, findCredentialSocketOwnerPid, readCredentialDaemonStatus, ensureLogDir, buildDexbotStartArgs, createUpdateScheduler, getActiveAmaBotFingerprint, listConfiguredBots, getControlBotNames, getControlActionLabel, getControlServiceNames, resolveControlRouting, normalizeControlTarget, botNotFoundMessage, statusIgnoresTargetMessage, printControlActionSummary, formatBotCount }
+export { MONOLITHIC_PID_FILE, MONOLITHIC_BOT_PID_FILE, MONOLITHIC_BOT_INFO_FILE, MONOLITHIC_CRED_PID_FILE, MONOLITHIC_OUT_LOG, MONOLITHIC_ERROR_LOG, CREDENTIAL_SOCKET_FILE, CREDENTIAL_READY_FILE, cleanupStateFiles, readLiveMonolithicPid, readMonolithicBotInfo, isLikelyCredentialDaemonProcess, isLikelyCredentialDaemonProcessStrict, isExpectedMonolithicBotPid, readProcStat, isProcessInDstate, stopCredentialDaemonPid, cleanupCredentialRuntimeFiles, stopCredentialDaemon, ensureNoForeignCredentialDaemon, findCredentialSocketOwnerPid, readCredentialDaemonStatus, ensureLogDir, buildDexbotStartArgs, createUpdateScheduler, getActiveAmaBotFingerprint, listConfiguredBots, getControlBotNames, getControlActionLabel, getControlServiceNames, resolveControlRouting, normalizeControlTarget, botNotFoundMessage, statusIgnoresTargetMessage, printControlActionSummary, formatBotCount }
 export type { ControlRouting };
 

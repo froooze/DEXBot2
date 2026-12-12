@@ -413,6 +413,34 @@ async function evaluateStaleGeometryGate(
         }
         const snapshotDynamicWeights = (amaSnapshot?.dynamicWeights ?? null) as { trend?: unknown; minScaleSlots?: unknown } | null;
         const snapshotRootBounds = (amaSnapshot?.asymmetricBounds ?? null) as { trend?: unknown; minScaleSlots?: unknown } | null;
+        // Persisted ladder read up front: its extremes feed the verdict
+        // below, and its per-side level counts (around the genesis start
+        // price) give the resolver the counts generation widened to —
+        // chain-row counts above can differ from generation's slot-N counts.
+        const levels = (persistedGenesis as { priceLevels?: unknown } | null)?.priceLevels;
+        if (!Array.isArray(levels) || levels.length === 0) {
+            bot._log('[STALE-GEOMETRY] persisted genesis has no price ladder to compare — resuming persisted grid', 'debug');
+            return resume;
+        }
+        let genesisMin = Number.POSITIVE_INFINITY;
+        let genesisMax = 0;
+        let persistedBuyLevels = 0;
+        let persistedSellLevels = 0;
+        const genesisStartPrice = Number((persistedGenesis as { startPrice?: unknown } | null)?.startPrice);
+        for (const rawLevel of levels) {
+            const level = Number(rawLevel);
+            if (!Number.isFinite(level) || level <= 0) continue;
+            if (level < genesisMin) genesisMin = level;
+            if (level > genesisMax) genesisMax = level;
+            if (Number.isFinite(genesisStartPrice) && genesisStartPrice > 0) {
+                if (level < genesisStartPrice) persistedBuyLevels++;
+                else if (level > genesisStartPrice) persistedSellLevels++;
+            }
+        }
+        if (!Number.isFinite(genesisMin) || genesisMax <= 0) {
+            bot._log('[STALE-GEOMETRY] persisted genesis ladder is unusable — resuming persisted grid', 'debug');
+            return resume;
+        }
         const expected = gridModule.resolveLiveMarketExpectedBounds({
             amaCenterPrice: amaCenter,
             marketPrice,
@@ -422,6 +450,8 @@ async function evaluateStaleGeometryGate(
             nearSideShare: manager.config?.gridLimits?.LIVE_RECENTER_NEAR_SIDE_SHARE ?? GRID_LIMITS.LIVE_RECENTER_NEAR_SIDE_SHARE,
             requiredBuyLevels,
             requiredSellLevels,
+            persistedBuyLevels: Number.isFinite(genesisStartPrice) && genesisStartPrice > 0 ? persistedBuyLevels : undefined,
+            persistedSellLevels: Number.isFinite(genesisStartPrice) && genesisStartPrice > 0 ? persistedSellLevels : undefined,
             // Mirror the AMA first pass (full range scaling in every start
             // mode; removed only on the market-based retry): whitelisted
             // bots' expected bounds are the tilted bounds.
@@ -452,23 +482,6 @@ async function evaluateStaleGeometryGate(
             return resume;
         }
 
-        const levels = (persistedGenesis as { priceLevels?: unknown } | null)?.priceLevels;
-        if (!Array.isArray(levels) || levels.length === 0) {
-            bot._log('[STALE-GEOMETRY] persisted genesis has no price ladder to compare — resuming persisted grid', 'debug');
-            return resume;
-        }
-        let genesisMin = Number.POSITIVE_INFINITY;
-        let genesisMax = 0;
-        for (const rawLevel of levels) {
-            const level = Number(rawLevel);
-            if (!Number.isFinite(level) || level <= 0) continue;
-            if (level < genesisMin) genesisMin = level;
-            if (level > genesisMax) genesisMax = level;
-        }
-        if (!Number.isFinite(genesisMin) || genesisMax <= 0) {
-            bot._log('[STALE-GEOMETRY] persisted genesis ladder is unusable — resuming persisted grid', 'debug');
-            return resume;
-        }
         const verdict = evaluateStalePersistedGeometry({
             genesisMinPrice: genesisMin,
             genesisMaxPrice: genesisMax,

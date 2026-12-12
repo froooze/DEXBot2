@@ -77,6 +77,45 @@ async function runWrongPidTest() {
     assert.ok(isProcessAlive(process.pid), 'helper must not have killed the test process');
 }
 
+async function runUnreadablePidFileTest() {
+    // A PID file that cannot be read (here: a directory, EISDIR — a
+    // non-ENOENT failure) is UNKNOWN ownership, not "not owned": the
+    // daemon on the socket may be the owned one, so nothing is killed and
+    // no runtime file is unlinked.
+    writeSocketAndReady();
+    const pidDir = path.join(tmpRoot, 'cred.pid.dir');
+    fs.mkdirSync(pidDir, { recursive: true });
+    const cleaned = await fcd.ensureNoForeignCredentialDaemon({
+        ...baseOpts,
+        pidFile: pidDir,
+        verbose: false,
+    });
+    assert.strictEqual(cleaned, false, 'unreadable pid file is not flagged as foreign');
+    assert.strictEqual(fs.existsSync(socketFile), true, 'socket preserved when ownership is unverifiable');
+    assert.strictEqual(fs.existsSync(readyFile), true, 'ready file preserved when ownership is unverifiable');
+    assert.ok(fs.statSync(pidDir).isDirectory(), 'unreadable pid file preserved');
+}
+
+async function runStrictUnknownArgvTest() {
+    // The recorded pid is alive but its argv cannot be read (strict
+    // predicate null, e.g. hidepid): ownership is UNKNOWN even though the
+    // legacy boolean predicate would say false. The PID file must be
+    // preserved and the socket left alone — never mislabel the owned
+    // daemon foreign.
+    writeSocketAndReady();
+    fs.writeFileSync(credPidFile, String(process.pid), { mode: 0o600 });
+    const cleaned = await fcd.ensureNoForeignCredentialDaemon({
+        ...baseOpts,
+        isLikelyProcess: () => false,
+        isLikelyProcessStrict: () => null,
+        verbose: false,
+    });
+    assert.strictEqual(cleaned, false, 'strict-unknown argv is not flagged as foreign');
+    assert.strictEqual(fs.existsSync(credPidFile), true, 'pid file preserved when argv is unreadable');
+    assert.strictEqual(fs.existsSync(socketFile), true, 'socket preserved when argv is unreadable');
+    assert.ok(isProcessAlive(process.pid), 'helper must not have killed the test process');
+}
+
 async function runFindOwnerPidNoSocketTest() {
     cleanup();
     const pid = fcd.findCredentialSocketOwnerPid(socketFile, () => true);
@@ -164,6 +203,8 @@ function isProcessAlive(pid) {
         await runStaleFilesNoLiveDaemonTest();
         await runStalePidTest();
         await runWrongPidTest();
+        await runUnreadablePidFileTest();
+        await runStrictUnknownArgvTest();
         await runFindOwnerPidNoSocketTest();
         await runFindOwnerPidStaleFileTest();
         await runSocketWithoutReadyFileTest();

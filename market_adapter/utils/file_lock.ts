@@ -122,28 +122,72 @@ function sleepAsync(ms: number): Promise<void> {
  * The one benign failure is ENOENT — the holder released between the
  * contender's EEXIST and this stat.
  */
-function _classifyLockHolder(lockPath: string, staleMs: number, now: number, aliveCheck: ((pid: number) => boolean) | null): 'stale' | 'gone' | 'live' {
+interface LockHolderClassification {
+    verdict: 'stale' | 'gone' | 'live';
+    /** Identity of the file that was classified (its mtime + owner token),
+     * captured so a caller stealing a stale lock can re-verify immediately
+     * before unlinking that the file at the path is still the classified
+     * one — a successor that re-acquired in the classify→unlink gap has a
+     * different mtime/token and must never be unlinked. */
+    mtimeMs: number | null;
+    ownerId: unknown;
+}
+
+function _classifyLockHolder(lockPath: string, staleMs: number, now: number, aliveCheck: ((pid: number) => boolean) | null): LockHolderClassification {
     let stat: ReturnType<typeof storage.stat>;
     try {
         stat = storage.stat(lockPath);
     } catch (err) {
-        if (getErrorCode(err) === 'ENOENT') return 'gone';
+        if (getErrorCode(err) === 'ENOENT') return { verdict: 'gone', mtimeMs: null, ownerId: null };
         throw err;
     }
-    if ((now - stat.mtimeMs) > staleMs) return 'stale';
+    const snapshotOwnerId = (): unknown => {
+        try {
+            return loadLockInfo(lockPath)?.ownerId ?? null;
+        } catch (_) {
+            return null;
+        }
+    };
+    if ((now - stat.mtimeMs) > staleMs) return { verdict: 'stale', mtimeMs: stat.mtimeMs, ownerId: snapshotOwnerId() };
     if (aliveCheck) {
         const info = loadLockInfo(lockPath);
         // Unreadable payload: ownership cannot be verified — treat the
         // holder as alive (same rule as a non-numeric owner id below).
-        if (info === null) return 'live';
+        if (info === null) return { verdict: 'live', mtimeMs: stat.mtimeMs, ownerId: null };
         const pid = Number(info.pid);
         // Non-numeric owner ids (UUID fallback when runtime.pid is unusable)
         // cannot be liveness-checked — treat the holder as alive rather than
         // stealing a lock we cannot verify.
-        if (!Number.isInteger(pid) || pid <= 0) return 'live';
-        if (!aliveCheck(pid)) return 'stale';
+        if (!Number.isInteger(pid) || pid <= 0) return { verdict: 'live', mtimeMs: stat.mtimeMs, ownerId: info.ownerId ?? null };
+        if (!aliveCheck(pid)) return { verdict: 'stale', mtimeMs: stat.mtimeMs, ownerId: info.ownerId ?? null };
     }
-    return 'live';
+    return { verdict: 'live', mtimeMs: stat.mtimeMs, ownerId: snapshotOwnerId() };
+}
+
+/**
+ * Re-verify, immediately before unlinking a lock classified stale, that the
+ * file at the path is still the classified one (same mtime and owner token;
+ * a heartbeat between classify and now also changes mtime and preserves the
+ * file). Any verification failure — vanished, unreadable, changed — reads
+ * as "not the classified file": the caller must not unlink. This shrinks
+ * the classify→unlink race to the unlink itself; POSIX offers no atomic
+ * compare-and-unlink for paths, so a successor created in the final instant
+ * remains theoretically removable, but the multi-millisecond classify
+ * window (payload read + liveness probe) no longer is.
+ */
+function _isClassifiedLockFile(lockPath: string, classified: LockHolderClassification): boolean {
+    try {
+        const stat = storage.stat(lockPath);
+        if (classified.mtimeMs === null || stat.mtimeMs !== classified.mtimeMs) return false;
+        const info = loadLockInfo(lockPath);
+        // Unreadable at both reads: identity rests on the matched mtime
+        // alone (an expired-payload lock stays stealable); unreadable now
+        // but readable at classify time is a changed file — preserve it.
+        if (info === null) return classified.ownerId === null;
+        return (info.ownerId ?? null) === classified.ownerId;
+    } catch (_) {
+        return false;
+    }
 }
 
 interface ResolvedLockPayload {
@@ -240,7 +284,8 @@ function _acquireLockCore(lockPath: string, opts: AcquireLockOptions = {}): Acqu
             }
             if (getErrorCode(err) !== 'EEXIST') throw err;
 
-            const lockVerdict = _classifyLockHolder(lockPath, staleMs, Date.now(), aliveCheck);
+            const classified = _classifyLockHolder(lockPath, staleMs, Date.now(), aliveCheck);
+            const lockVerdict = classified.verdict;
             if (lockVerdict === 'gone' && goneRetries < maxAttempts) {
                 // Vanished mid-race: retry the create without unlinking
                 // (a new holder may already have re-acquired the path) and
@@ -253,7 +298,10 @@ function _acquireLockCore(lockPath: string, opts: AcquireLockOptions = {}): Acqu
             }
             attempts++;
             if (lockVerdict === 'stale') {
-                safeUnlink(lockPath);
+                // Only unlink the exact file classified stale: a successor
+                // that re-acquired in the gap (different mtime/token) is
+                // preserved and the loop re-contends against it.
+                if (_isClassifiedLockFile(lockPath, classified)) safeUnlink(lockPath);
                 if (retryMs > 0) sleepSync(retryMs);
                 continue;
             }
@@ -296,6 +344,7 @@ async function _acquireLockCoreAsync(lockPath: string, opts: AcquireLockOptions 
     const timeoutMs = typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 5000;
     const retryMs = typeof opts.retryMs === 'number' && Number.isFinite(opts.retryMs) && opts.retryMs > 0 ? opts.retryMs : 50;
     const aliveCheck = typeof opts.aliveCheck === 'function' ? opts.aliveCheck : null;
+    const contention = opts.contention === 'wait' ? 'wait' : 'throw';
     const { ownerId, buildPayload, resolveRunningMsg, timeoutMsg } = _resolveLockPayload(lockPath, opts, timeoutMs);
 
     const deadline = Date.now() + timeoutMs;
@@ -346,7 +395,8 @@ async function _acquireLockCoreAsync(lockPath: string, opts: AcquireLockOptions 
             if (tryCreate()) return release;
         } catch (err) {
             if (getErrorCode(err) !== 'EEXIST') throw err;
-            const lockVerdict = _classifyLockHolder(lockPath, staleMs, Date.now(), aliveCheck);
+            const classified = _classifyLockHolder(lockPath, staleMs, Date.now(), aliveCheck);
+            const lockVerdict = classified.verdict;
             if (lockVerdict === 'gone') {
                 // Vanished mid-race: retry the create without unlinking
                 // (a new holder may already have re-acquired the path).
@@ -355,8 +405,13 @@ async function _acquireLockCoreAsync(lockPath: string, opts: AcquireLockOptions 
             }
             if (lockVerdict === 'stale') {
                 try {
-                    try { storage.unlink(lockPath); } catch (_) {}
-                    if (tryCreate()) return release;
+                    // Only unlink the exact file classified stale (see the
+                    // sync core): a successor that re-acquired in the gap
+                    // keeps its lock and we re-contend against it below.
+                    if (_isClassifiedLockFile(lockPath, classified)) {
+                        try { storage.unlink(lockPath); } catch (_) {}
+                        if (tryCreate()) return release;
+                    }
                 } catch (err) {
                     // EEXIST = another writer beat us to the re-create:
                     // fall through and retry. Anything else (payload throw,
@@ -368,10 +423,14 @@ async function _acquireLockCoreAsync(lockPath: string, opts: AcquireLockOptions 
                 await sleepAsync(retryMs);
                 continue;
             }
-            if (aliveCheck) {
+            if (aliveCheck && contention !== 'wait') {
                 const message = resolveRunningMsg();
                 throw opts.conflictError ? opts.conflictError(message) : new Error(message);
             }
+            // Wait mode (the public acquireFileLock contract, mirroring the
+            // sync core): a verified-live holder is waited out until the
+            // deadline, which exits via timeoutMsg below — conflictError is
+            // only invoked on the throw path.
             await sleepAsync(retryMs);
         }
     }

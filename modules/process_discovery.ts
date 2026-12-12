@@ -26,6 +26,16 @@ export interface ProcessDiscovery {
      * Optional so test doubles without it keep working via `readArgs`.
      */
     readArgsStrict?(pid: number): string[] | null;
+    /**
+     * Whether this discovery has a real argv source at all (Linux /proc).
+     * Distinguishes a *transient* strict-read null (hidepid/EACCES on a
+     * host whose argv is normally readable — deferring ownership decisions
+     * is right) from a *permanent* null (no argv source exists on this
+     * platform — deferring forever would strand PID-file cleanup; callers
+     * without an expiry backstop must not defer on it). Optional: test
+     * doubles without the flag read as no-source (historical behavior).
+     */
+    hasArgvSource?: boolean;
     readCmdline(pid: number): string;
     readCwd(pid: number): string;
     readRSSBytes(pid: number): number;
@@ -41,6 +51,8 @@ export interface ProcessDiscovery {
 }
 
 export class LinuxProcessDiscovery implements ProcessDiscovery {
+    readonly hasArgvSource = true;
+
     isAlive(pid: number): boolean {
         if (!Number.isInteger(pid) || pid <= 0) return false;
         try {
@@ -337,6 +349,8 @@ export function matchNodeScriptArgs(args: string[], scriptBasenames: ReadonlySet
 }
 
 export class NullProcessDiscovery implements ProcessDiscovery {
+    readonly hasArgvSource = false;
+
     isAlive(_pid: number): boolean { return false; }
     readArgs(_pid: number): string[] { return []; }
     // No readArgsStrict here on purpose: subclasses/test doubles that
@@ -365,6 +379,9 @@ class FallbackProcessDiscovery extends NullProcessDiscovery {
     // alive-check. The isAlive gate matters: callers that distinguish
     // dead (`[]`) from unknown (`null`) without gating isAlive first
     // (monolithic_runtime's PID-file cleanup) must see dead as dead.
+    // `hasArgvSource` stays false (inherited): this null is PERMANENT, so
+    // callers with no expiry backstop (the monolithic PID file) must not
+    // defer on it forever — see readLiveMonolithicPid.
     readArgsStrict(pid: number): string[] | null {
         try {
             if (!this.isAlive(pid)) return [];

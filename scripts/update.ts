@@ -140,11 +140,37 @@ function run(cmd: string) {
  */
 function runGitRemoteCommand(args: string[], display: string) {
     log(`Executing: git ${display}`);
+    gitRun(args, display);
+}
+
+/**
+ * gitRun: argv-form git with inherited stdio (the `run()` equivalent for
+ * git). Every git invocation in the updater goes through the resolved
+ * binary (`resolveGitBinary`) as argv — never a shell string — so PATH
+ * hijacking via relative/empty entries and shell interpolation of branch
+ * names/URLs are both out of the picture. Throws on failure.
+ */
+function gitRun(args: string[], display?: string) {
+    const label = display ?? args.join(' ');
     const res = spawnCli(resolveGitBinary(), args, { stdio: 'inherit', cwd: PATHS.PROJECT_ROOT });
     if (res.error || res.status !== 0) {
-        console.error(updateError(`[ERROR] Command failed: git ${display}`));
-        throw res.error ?? new Error(`Command failed: git ${display}`);
+        console.error(updateError(`[ERROR] Command failed: git ${label}`));
+        throw res.error ?? new Error(`Command failed: git ${label}`);
     }
+}
+
+/** gitOutput: argv-form git capturing stdout; throws on failure. */
+function gitOutput(args: string[]): string {
+    const res = spawnCli(resolveGitBinary(), args, { encoding: 'utf8', cwd: PATHS.PROJECT_ROOT });
+    if (res.error) throw res.error;
+    if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed (exit ${res.status})`);
+    return String(res.stdout ?? '');
+}
+
+/** gitTry: argv-form git that swallows failure (the old `2>/dev/null` sites). */
+function gitTry(args: string[]): boolean {
+    const res = spawnCli(resolveGitBinary(), args, { encoding: 'utf8', cwd: PATHS.PROJECT_ROOT });
+    return !res.error && res.status === 0;
 }
 
 // ── npm-install helpers ──────────────────────────────────────────────
@@ -289,6 +315,20 @@ function resolveGitBinary(): string {
                 return candidate;
             } catch (_) {}
         }
+    }
+    // No absolute PATH entry carries git: fall back to the well-known
+    // install locations before the bare name (whose Windows search order
+    // puts the current directory — the project root here — ahead of PATH).
+    const wellKnown = [
+        path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'cmd', 'git.exe'),
+        path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Git', 'cmd', 'git.exe'),
+        ...(process.env.LOCALAPPDATA ? [path.join(process.env.LOCALAPPDATA, 'Programs', 'Git', 'cmd', 'git.exe')] : []),
+    ];
+    for (const candidate of wellKnown) {
+        try {
+            fs.accessSync(candidate, fs.constants.X_OK);
+            return candidate;
+        } catch (_) {}
     }
     return 'git';
 }
@@ -453,9 +493,9 @@ function startMonolithicRuntime() {
 
 function hasLocalChanges() {
     try {
-        const tracked = execSync('git diff --name-only', { stdio: 'pipe', cwd: PATHS.PROJECT_ROOT }).toString().trim();
+        const tracked = gitOutput(['diff', '--name-only']).trim();
         if (tracked) return true;
-        const untracked = execSync('git ls-files --others --exclude-standard', { stdio: 'pipe', cwd: PATHS.PROJECT_ROOT }).toString().trim();
+        const untracked = gitOutput(['ls-files', '--others', '--exclude-standard']).trim();
         return !!untracked;
     } catch (_) {
         return false;
@@ -473,7 +513,7 @@ function hasLocalChanges() {
  */
 function resolveStashRef(message: string): string {
     try {
-        const list = execSync('git stash list --format="%gd %gs" 2>/dev/null', { stdio: 'pipe', cwd: PATHS.PROJECT_ROOT }).toString().trim();
+        const list = gitOutput(['stash', 'list', '--format=%gd %gs']).trim();
         if (list) {
             for (const line of list.split('\n')) {
                 if (line.includes(message)) {
@@ -511,7 +551,7 @@ function needsDepsInstall(preUpdateHead: string): boolean {
     // Falls back to HEAD@{1} when the SHA capture failed.
     const baseRef = preUpdateHead || 'HEAD@{1}';
     try {
-        const pulled = execSync(`git diff --name-only ${baseRef} HEAD -- package.json package-lock.json 2>/dev/null`, { stdio: 'pipe', cwd: PATHS.PROJECT_ROOT }).toString().trim();
+        const pulled = gitOutput(['diff', '--name-only', baseRef, 'HEAD', '--', 'package.json', 'package-lock.json']).trim();
         if (pulled) {
             log(`Dependency manifests changed in pull: ${pulled.split('\n').join(', ')}`);
             return true;
@@ -520,7 +560,7 @@ function needsDepsInstall(preUpdateHead: string): boolean {
         return true;
     }
     try {
-        const dirty = execSync('git status --porcelain -- package.json package-lock.json 2>/dev/null', { stdio: 'pipe', cwd: PATHS.PROJECT_ROOT }).toString().trim();
+        const dirty = gitOutput(['status', '--porcelain', '--', 'package.json', 'package-lock.json']).trim();
         if (dirty) {
             log('Dependency manifests have local modifications — dependencies need install.');
             return true;
@@ -1001,7 +1041,7 @@ try {
     let currentBranch;
     try {
         // Get detached/attached branch name
-        currentBranch = execSync('git rev-parse --abbrev-ref HEAD').toString().trim();
+        currentBranch = gitOutput(['rev-parse', '--abbrev-ref', 'HEAD']).trim();
     } catch (e) {
         // Fallback if command fails
         currentBranch = 'unknown';
@@ -1038,22 +1078,22 @@ try {
      * URL may carry userinfo credentials.
      */
     const displayRepoUrl = redactRemoteUrl(repoUrl);
-    const remoteNames = execSync('git remote', { stdio: 'pipe', cwd: PATHS.PROJECT_ROOT })
-        .toString().split(/\r?\n/).map((name) => name.trim()).filter(Boolean);
+    const remoteNames = gitOutput(['remote'])
+        .split(/\r?\n/).map((name) => name.trim()).filter(Boolean);
     if (!remoteNames.includes('origin')) {
         // Remote doesn't exist, add it from config
         log(`Adding origin remote: ${displayRepoUrl}`);
         runGitRemoteCommand(['remote', 'add', 'origin', repoUrl], `remote add origin ${displayRepoUrl}`);
     } else {
-        const currentRemote = execSync('git remote get-url origin', { stdio: 'pipe', cwd: PATHS.PROJECT_ROOT }).toString().trim();
+        const currentRemote = gitOutput(['remote', 'get-url', 'origin']).trim();
         const displayCurrentRemote = redactRemoteUrl(currentRemote);
-        const queryLines = (cmd: string): string[] => {
+        const queryLines = (args: string[]): string[] => {
             try {
-                return execSync(cmd, { stdio: 'pipe', cwd: PATHS.PROJECT_ROOT }).toString()
+                return gitOutput(args)
                     .split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
             } catch (_) { return []; }
         };
-        const allUrls = queryLines('git remote get-url --all origin');
+        const allUrls = queryLines(['remote', 'get-url', '--all', 'origin']);
         if (shouldSwitchRemoteToHttps(currentRemote, repoUrl) && allUrls.length > 1) {
             // Verified against git: `remote set-url` REFUSES a multi-valued
             // remote.url ("has multiple values... cannot set"). Collapsing
@@ -1065,7 +1105,7 @@ try {
             // (pushes keep working over it). `get-url --push` falls back to
             // the fetch URLs when no pushurl is set, so distinctness is
             // judged against ALL fetch URLs, not just the first.
-            const pushUrls = queryLines('git remote get-url --push origin');
+            const pushUrls = queryLines(['remote', 'get-url', '--push', 'origin']);
             const hasDistinctPushUrl = pushUrls.some((u) => !allUrls.includes(u));
             // Switch to the configured URL verbatim (a canonicalized form could
             // drop a custom port or userinfo the configured URL carries). If
@@ -1095,7 +1135,7 @@ try {
      * STEP 5: Check for Available Updates
      * Fetches remote branch metadata and compares with local
      */
-    run(`git fetch origin ${branch}`);
+    gitRun(['fetch', 'origin', branch]);
 
     // Get current commit hashes for comparison
 
@@ -1104,7 +1144,7 @@ try {
      * git rev-list --count HEAD..origin/branch = commits that exist remotely but not locally
      * This is the core check: if > 0, updates are available
      */
-    const incomingCommits = parseInt(execSync(`git rev-list --count HEAD..origin/${branch}`).toString().trim(), 10);
+    const incomingCommits = parseInt(gitOutput(['rev-list', '--count', `HEAD..origin/${branch}`]).trim(), 10);
     const updatesAvailable = incomingCommits > 0;
     const branchSwitchNeeded = currentBranch !== branch;
 
@@ -1125,7 +1165,7 @@ try {
         // No updates available - check if branch switch is needed
         if (branchSwitchNeeded) {
             log(`Aligning branch reference: ${currentBranch} -> ${branch} (no incoming updates).`);
-            run(`git checkout ${branch}`);
+            gitRun(['checkout', branch]);
             log('DEXBot2 is now tracking the correct branch.');
         }
         // `git` never reconciles dist/ (it is gitignored); only the build does.
@@ -1155,7 +1195,7 @@ try {
     console.log('\n----------------------------------------------------------------');
     console.log('Incoming Changes:');
     try {
-        execSync(`git log --oneline --graph --decorate HEAD..origin/${branch}`, { stdio: 'inherit', cwd: PATHS.PROJECT_ROOT });
+        gitRun(['log', '--oneline', '--graph', '--decorate', `HEAD..origin/${branch}`]);
     } catch (e) {
         log('Warning: Could not list changes.');
     }
@@ -1177,7 +1217,7 @@ try {
     // switch and pull — the decision itself still happens after).
     let preUpdateHead = '';
     try {
-        preUpdateHead = execSync('git rev-parse HEAD', { stdio: 'pipe', cwd: PATHS.PROJECT_ROOT }).toString().trim();
+        preUpdateHead = gitOutput(['rev-parse', 'HEAD']).trim();
     } catch (_) {}
 
     /**
@@ -1192,7 +1232,7 @@ try {
     const STASH_MESSAGE = 'dexbot-update-auto';
     if (hasLocalChanges()) {
         log('Stashing local changes before pull...');
-        run(`git stash push --include-untracked --message "${STASH_MESSAGE}" 2>/dev/null; true`);
+        gitTry(['stash', 'push', '--include-untracked', '--message', STASH_MESSAGE]);
         stashed = true;
     } else {
         log('No local changes — skipping stash.');
@@ -1204,11 +1244,11 @@ try {
      */
     if (currentBranch !== branch) {
         log(`Switching to branch: ${branch}...`);
-        run(`git checkout ${branch}`);
+        gitRun(['checkout', branch]);
     }
     log(`Pulling latest changes from ${displayRepoUrl} (branch: ${branch})...`);
     // Use --rebase to avoid merge commits and keep clean linear history
-    run(`git pull --rebase origin ${branch}`);
+    gitRun(['pull', '--rebase', 'origin', branch]);
 
     /**
      * Restore stashed changes using apply + explicit drop.
@@ -1229,27 +1269,23 @@ try {
         const stashRef = resolveStashRef(STASH_MESSAGE);
         log('Restoring stashed changes...');
         try {
-            execSync(`git stash apply ${stashRef} 2>/dev/null`, { stdio: 'pipe', cwd: PATHS.PROJECT_ROOT });
+            gitOutput(['stash', 'apply', stashRef]);
         } catch (_) {
             // Apply had conflicts — auto-resolve in favor of the stashed (local) content
             log('Stash apply had conflicts, auto-resolving in favor of local changes...');
-            try {
-                execSync('git checkout --theirs -- . 2>/dev/null', { stdio: 'pipe', cwd: PATHS.PROJECT_ROOT });
-            } catch (_2) {}
+            gitTry(['checkout', '--theirs', '--', '.']);
         }
         // Unconditionally drop the stash entry — no orphan accumulation
-        try {
-            execSync(`git stash drop ${stashRef} 2>/dev/null`, { stdio: 'pipe', cwd: PATHS.PROJECT_ROOT });
-        } catch (_) {
+        if (!gitTry(['stash', 'drop', stashRef])) {
             log('Warning: Could not drop stash entry — it may have been already dropped.');
         }
         // Check for leftover unmerged paths and resolve them
         try {
-            const unmergedRaw = execSync('git diff --name-only --diff-filter=U', { stdio: 'pipe', cwd: PATHS.PROJECT_ROOT }).toString().trim();
+            const unmergedRaw = gitOutput(['diff', '--name-only', '--diff-filter=U']).trim();
             if (unmergedRaw) {
                 const unmerged = unmergedRaw.split('\n').filter(Boolean);
                 log(`Cleaning up ${unmerged.length} unresolved merge marker(s) after stash restore...`);
-                execSync(`git checkout --theirs -- ${unmerged.join(' ')} 2>/dev/null`, { stdio: 'pipe', cwd: PATHS.PROJECT_ROOT });
+                gitTry(['checkout', '--theirs', '--', ...unmerged]);
                 // If package-lock.json was conflicted, regenerate it so it's
                 // consistent with the (potentially updated) package.json
                 if (unmerged.includes('package-lock.json')) {

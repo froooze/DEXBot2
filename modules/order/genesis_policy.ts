@@ -576,12 +576,58 @@ export function applyPricingKeyReloadToContext(
 ): void {
     if (!pricingContext || !entry || typeof entry !== 'object') return;
     const has = (key: string) => Object.prototype.hasOwnProperty.call(entry, key);
-    if (has('minPrice')) pricingContext.configuredMinPrice = entry.minPrice;
-    if (has('maxPrice')) pricingContext.configuredMaxPrice = entry.maxPrice;
+    if (has('minPrice')) {
+        pricingContext.configuredMinPrice = entry.minPrice;
+        // Per-key resolved marker (mirrors startPriceResolved): a numeric
+        // redefinition records itself, a string mode records no numeric
+        // resolved value so it can never match a retained numeric config.
+        pricingContext.minPriceResolved = typeof entry.minPrice === 'number' ? entry.minPrice : Number.NaN;
+    }
+    if (has('maxPrice')) {
+        pricingContext.configuredMaxPrice = entry.maxPrice;
+        pricingContext.maxPriceResolved = typeof entry.maxPrice === 'number' ? entry.maxPrice : Number.NaN;
+    }
     if (has('startPrice')) {
         pricingContext.startPriceRaw = entry.startPrice;
         pricingContext.startPriceResolved = typeof entry.startPrice === 'number' ? entry.startPrice : Number.NaN;
     }
+}
+
+/**
+ * Per-key recovery values a recorded pricing context can restore into a
+ * config, keyed by which raw operator inputs the current config values
+ * still are the resolved forms of. startPrice recovers only under the
+ * numeric-match predicate above (`pricingHintApplies`); min/max recover
+ * independently when the config still holds exactly the numeric bound
+ * the context resolved to (`minPriceResolved`/`maxPriceResolved`,
+ * recorded at generation) — so a reload that redefines startPrice as a
+ * string mode does not strand omitted bounds at their stale resolved
+ * numerics. Legacy contexts recorded before the per-bound resolved
+ * fields existed keep the historical all-or-nothing recovery: when the
+ * startPrice hint applies, min/max restore from the configured fields
+ * as before.
+ */
+export function pricingRecoveryForConfig(
+    pricingContext: unknown,
+    config: { startPrice?: unknown; minPrice?: unknown; maxPrice?: unknown } | null | undefined
+): { startPrice?: unknown; minPrice?: unknown; maxPrice?: unknown } {
+    const recovered: { startPrice?: unknown; minPrice?: unknown; maxPrice?: unknown } = {};
+    if (!pricingContext || typeof pricingContext !== 'object' || !config) return recovered;
+    const pricing = pricingContext as Record<string, unknown>;
+    const startApplies = pricingHintApplies(pricing, config.startPrice);
+    if (startApplies) recovered.startPrice = pricing.startPriceRaw;
+    const boundMatches = (resolvedKey: string, current: unknown): boolean =>
+        typeof current === 'number'
+        && resolvedKey in pricing
+        && Number.isFinite(Number(pricing[resolvedKey]))
+        && Number(current) === Number(pricing[resolvedKey]);
+    if ('configuredMinPrice' in pricing && (startApplies || boundMatches('minPriceResolved', config.minPrice))) {
+        recovered.minPrice = pricing.configuredMinPrice;
+    }
+    if ('configuredMaxPrice' in pricing && (startApplies || boundMatches('maxPriceResolved', config.maxPrice))) {
+        recovered.maxPrice = pricing.configuredMaxPrice;
+    }
+    return recovered;
 }
 
 /**
@@ -649,16 +695,8 @@ export function resolveLivePricingConfigView(
     manager: { config?: Record<string, unknown> | null; _lastGridPricingContext?: Record<string, unknown> | null } | null | undefined
 ): Record<string, unknown> {
     const config = (manager?.config ?? {}) as Record<string, unknown>;
-    const pricing = manager?._lastGridPricingContext;
-    if (pricing && pricingHintApplies(pricing, config.startPrice)) {
-        return {
-            ...config,
-            startPrice: pricing.startPriceRaw,
-            minPrice: pricing.configuredMinPrice,
-            maxPrice: pricing.configuredMaxPrice
-        };
-    }
-    return config;
+    const recovered = pricingRecoveryForConfig(manager?._lastGridPricingContext, config);
+    return Object.keys(recovered).length > 0 ? { ...config, ...recovered } : config;
 }
 
 /**

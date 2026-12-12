@@ -202,6 +202,28 @@ async function run() {
         console.log('✓ EXPECT-06 passed');
     }
 
+    // EXPECT-07: persisted-ladder level counts are another required-level
+    // estimate — generation widened its split to the slot-N counts it saw,
+    // which can differ from the gate's chain-row counts. A split widened to
+    // exactly the persisted counts must appear as a candidate.
+    {
+        const got = Grid.resolveLiveMarketExpectedBounds({
+            amaCenterPrice: 1000, marketPrice: 1100,
+            minPrice: '1.2x', maxPrice: '1.2x',
+            incrementPercent: 1, nearSideShare: 1 / 3,
+            requiredBuyLevels: 8, requiredSellLevels: 8,
+            persistedBuyLevels: 80, persistedSellLevels: 80,
+        });
+        assert(got && got.outsideAmaBounds === false, 'EXPECT-07: inside bounds');
+        const wantMin = 1100 * Math.exp(-80 * -Math.log(1 - 1 / 100));
+        const wantMax = 1100 * Math.exp(80 * Math.log(1 + 1 / 100));
+        assert(
+            got.expectedBoundsCandidates.some((c) => close(c.minPrice, wantMin) && close(c.maxPrice, wantMax)),
+            'EXPECT-07: candidates include the split widened to the persisted level counts',
+        );
+        console.log('✓ EXPECT-07 passed');
+    }
+
     // VERDICT-01: per-side one-step tolerance (genesis bounds are read from
     // extreme LEVELS, which sit up to one step inside the resolved bound).
     {

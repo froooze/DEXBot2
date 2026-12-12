@@ -772,7 +772,27 @@ async function fetchRangeWithRetry(
             if (attempt < attempts) {
                 const backoffMs = backoffBaseMs * attempt;
                 try { opts.onRetry?.({ attempt, attempts, backoffMs, error: lastErr, gte: opts.gte, lte: opts.lte }); } catch (_) { /* logging must never fail the fetch */ }
-                if (backoffMs > 0) await sleepMs(backoffMs);
+                if (backoffMs > 0) {
+                    if (externalSignal) {
+                        // Abort-aware backoff: a sibling failure during the
+                        // sleep resolves it immediately; the loop head then
+                        // throws the external reason instead of retrying.
+                        await new Promise<void>((resolve) => {
+                            const onAbort = (): void => {
+                                clearTimeout(timer);
+                                resolve();
+                            };
+                            const timer = setTimeout(() => {
+                                externalSignal.removeEventListener('abort', onAbort);
+                                resolve();
+                            }, backoffMs);
+                            if (externalSignal.aborted) onAbort();
+                            else externalSignal.addEventListener('abort', onAbort, { once: true });
+                        });
+                    } else {
+                        await sleepMs(backoffMs);
+                    }
+                }
             }
         } finally {
             if (timer) clearTimeout(timer);

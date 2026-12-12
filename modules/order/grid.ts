@@ -581,7 +581,7 @@ import {
     hasGenesisLadder,
     normalizePricingSignature,
     numericBoundAllowsMarket,
-    pricingHintApplies,
+    pricingRecoveryForConfig,
     recordMissingGenesisFault,
     requiredSlotLevels,
     resolvePersistedGenesis
@@ -1803,6 +1803,15 @@ export function resolveLiveMarketExpectedBounds(params: {
     nearSideShare?: unknown;
     requiredBuyLevels?: unknown;
     requiredSellLevels?: unknown;
+    /**
+     * Per-side level counts of the PERSISTED ladder (gate-supplied): another
+     * legitimate required-level estimate — generation widened its split to
+     * the open counts it saw (slot-N orders), which the gate's chain-row
+     * counts can differ from. A split widened to exactly the persisted
+     * counts reproduces the persisted geometry when nothing else moved.
+     */
+    persistedBuyLevels?: unknown;
+    persistedSellLevels?: unknown;
     /** Mirror initializeGrid's tilt branches when supplied (whitelisted bots). */
     rangeScalingWhitelisted?: unknown;
     dynamicWeights?: {
@@ -1966,6 +1975,7 @@ export function resolveLiveMarketExpectedBounds(params: {
         if (hasRelativeBound) {
             pushCandidate(retryBoundsAt(params?.requiredBuyLevels, params?.requiredSellLevels));
             pushCandidate(retryBoundsAt(0, 0));
+            pushCandidate(retryBoundsAt(params?.persistedBuyLevels, params?.persistedSellLevels));
         }
         return {
             amaCenterPrice: ama,
@@ -2030,8 +2040,11 @@ export function resolveLiveMarketExpectedBounds(params: {
         };
     }
     // The unwidened split covers generation required-level estimates the
-    // gate could not reproduce exactly (chain-row counts vs slot counts).
+    // gate could not reproduce exactly (chain-row counts vs slot counts);
+    // the persisted-ladder counts cover a widening fitted to the slot
+    // counts generation actually saw.
     pushCandidate(retryBoundsAt(0, 0));
+    pushCandidate(retryBoundsAt(params?.persistedBuyLevels, params?.persistedSellLevels));
     return {
         amaCenterPrice: ama,
         marketPrice: market,
@@ -2211,13 +2224,16 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         // same manager without a bots.json reload would therefore look
         // fixed-numeric and lose the live-derived containment path. Recover the
         // operator values the previous successful call consumed; a reload
-        // that redefines those keys clears the hint.
+        // that redefines a key updates that key's hint fields per-key.
         const priorPricing = manager._lastGridPricingContext;
-        if (priorPricing && pricingHintApplies(priorPricing, manager.config.startPrice)) {
-            manager.config.startPrice = priorPricing.startPriceRaw as any;
-            manager.config.minPrice = priorPricing.configuredMinPrice as any;
-            manager.config.maxPrice = priorPricing.configuredMaxPrice as any;
-        }
+        // Per-key recovery: startPrice restores only under its numeric-match
+        // predicate, min/max restore independently when the config still
+        // holds the numerics this context resolved to (a reload redefining
+        // startPrice as a string mode must not strand omitted bounds).
+        const recoveredPricing = pricingRecoveryForConfig(priorPricing, manager.config);
+        if ('startPrice' in recoveredPricing) manager.config.startPrice = recoveredPricing.startPrice as any;
+        if ('minPrice' in recoveredPricing) manager.config.minPrice = recoveredPricing.minPrice as any;
+        if ('maxPrice' in recoveredPricing) manager.config.maxPrice = recoveredPricing.maxPrice as any;
         const mpRaw = manager.config.startPrice;
         // Raw operator mode for THIS call, propagated through the recenter
         // recursion: the recursive call starts from the derived numeric value,
@@ -2758,6 +2774,11 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
             startPriceResolved: Number(manager.config.startPrice),
             configuredMinPrice,
             configuredMaxPrice,
+            // Resolved bound numerics (config.min/maxPrice were just set to
+            // resolvedMinP/resolvedMaxP above): the per-key recovery markers
+            // pricingRecoveryForConfig matches retained config values against.
+            minPriceResolved: Number.isFinite(Number(resolvedMinP)) ? Number(resolvedMinP) : Number.NaN,
+            maxPriceResolved: Number.isFinite(Number(resolvedMaxP)) ? Number(resolvedMaxP) : Number.NaN,
             rangeScalingFactor,
             // Generation basis for display (order displays bracket the
             // Bounds line for market-based grids): true only on the

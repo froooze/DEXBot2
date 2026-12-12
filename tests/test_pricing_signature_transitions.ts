@@ -84,6 +84,7 @@ const {
     evaluatePricingSignature,
     normalizePricingSignature,
     pricingHintApplies,
+    pricingRecoveryForConfig,
     resolveLivePricingConfigView
 } = require('../modules/order/genesis_policy');
 const { AccountOrders } = require('../modules/account_orders');
@@ -205,6 +206,46 @@ async function run() {
         console.log('✓ SIG-05b passed');
     }
 
+    // SIG-05c: per-key recovery — a reload redefining startPrice as a string
+    // mode must not strand omitted bounds at their stale resolved numerics:
+    // min/max recover independently when the config still holds exactly the
+    // numerics the context resolved to, and never over a redefined bound.
+    {
+        const ctx: Record<string, unknown> = {
+            startPriceRaw: 'pool', startPriceResolved: 1100,
+            configuredMinPrice: '2x', configuredMaxPrice: '2x',
+            minPriceResolved: 500, maxPriceResolved: 2000,
+        };
+        applyPricingKeyReloadToContext(ctx, { startPrice: 'book' });
+        const config = { startPrice: 'book', minPrice: 500, maxPrice: 2000 };
+        const recovered = pricingRecoveryForConfig(ctx, config);
+        assert.strictEqual(recovered.startPrice, undefined, 'SIG-05c: string startPrice is not recovered over the entry value');
+        assert.strictEqual(recovered.minPrice, '2x', 'SIG-05c: omitted min recovers from the retained resolved numeric');
+        assert.strictEqual(recovered.maxPrice, '2x', 'SIG-05c: omitted max recovers from the retained resolved numeric');
+        const view = resolveLivePricingConfigView({ config, _lastGridPricingContext: ctx });
+        assert.strictEqual(view.startPrice, 'book', 'SIG-05c: view keeps the redefined start mode');
+        assert.strictEqual(view.minPrice, '2x', 'SIG-05c: view recovers the omitted min bound');
+
+        // A redefined numeric bound records itself as resolved and recovers
+        // as itself (never the stale relative multiplier).
+        applyPricingKeyReloadToContext(ctx, { minPrice: 700 });
+        assert.strictEqual(ctx.minPriceResolved, 700, 'SIG-05c: numeric min redefinition records its resolved marker');
+        assert.strictEqual(
+            pricingRecoveryForConfig(ctx, { ...config, minPrice: 700 }).minPrice,
+            700,
+            'SIG-05c: redefined numeric min recovers as the new pin'
+        );
+        // A redefined string bound is never overwritten by the old hint.
+        applyPricingKeyReloadToContext(ctx, { minPrice: '3x' });
+        assert.ok(Number.isNaN(Number(ctx.minPriceResolved)), 'SIG-05c: string min redefinition records no resolved numeric');
+        assert.strictEqual(
+            pricingRecoveryForConfig(ctx, { ...config, minPrice: '3x' }).minPrice,
+            undefined,
+            'SIG-05c: redefined string min is not recovered over'
+        );
+        console.log('✓ SIG-05c passed');
+    }
+
     // SIG-06..08: generation stamps, persist roundtrip, loadGrid restore.
     const runId = `pricing-sig-${process.pid}`;
     const wlFile = whitelistFile();
@@ -289,6 +330,29 @@ async function run() {
         }
         assert.strictEqual((unreadableManager as any)._pricingSignature, null, 'SIG-06c: unreadable whitelist -> no stamp written');
         console.log('✓ SIG-06c passed');
+
+        // SIG-06d: generation-level per-key recovery — a bots.json reload
+        // that redefines startPrice as a string mode while omitting the
+        // bounds leaves the resolved numerics in config; the next
+        // generation must recover the configured relative bounds from the
+        // context, not generate against the stale resolved numerics.
+        {
+            const ctxBefore = (unreadableManager as any)._lastGridPricingContext;
+            assert.strictEqual(ctxBefore.configuredMinPrice, '2x', 'SIG-06d: first generation recorded the configured min');
+            assert.ok(Number.isFinite(Number(ctxBefore.minPriceResolved)), 'SIG-06d: first generation recorded the resolved min numeric');
+            (unreadableManager as any).config.startPrice = 'book';
+            setDerivePriceTestHook(async () => 1100);
+            try {
+                await Grid.initializeGrid(unreadableManager);
+            } finally {
+                setDerivePriceTestHook(null);
+            }
+            const ctxAfter = (unreadableManager as any)._lastGridPricingContext;
+            assert.strictEqual(ctxAfter.startPriceRaw, 'book', 'SIG-06d: redefined string start mode stands');
+            assert.strictEqual(ctxAfter.configuredMinPrice, '2x', 'SIG-06d: omitted min bound recovered per-key despite the string start redefinition');
+            assert.strictEqual(ctxAfter.configuredMaxPrice, '2x', 'SIG-06d: omitted max bound recovered per-key despite the string start redefinition');
+            console.log('✓ SIG-06d passed');
+        }
 
         // SIG-07: persist roundtrip through the snapshot debugInputs blob + clearGrid clears it.
         const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dexbot2-pricing-sig-'));

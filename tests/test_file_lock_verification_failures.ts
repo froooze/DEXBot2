@@ -100,6 +100,31 @@ async function run() {
     stealRelease();
     assert.ok(!fs.existsSync(stealLock), 'async stale-steal release removes our lock');
 
+    // Stale-steal recheck: the file classified stale must still be the file
+    // at the path when the unlink is about to happen. A stat whose mtime
+    // moves on every read simulates a successor that re-acquired in the
+    // classify→unlink gap — the contender must preserve the file and fail
+    // contention instead of unlinking the successor's lock.
+    const recheckLock = path.join(tempRoot, 'recheck-stale.lock');
+    fs.writeFileSync(recheckLock, originalContents);
+    fs.utimesSync(recheckLock, longAgo, longAgo);
+    let statCalls = 0;
+    storage.stat = (p: string) => {
+        statCalls++;
+        const real = originalStat(p);
+        return { ...real, mtimeMs: real.mtimeMs + statCalls * 1000 };
+    };
+    try {
+        assert.throws(
+            () => acquireFileLockSync(recheckLock, { staleMs: 1000 }),
+            /cannot acquire lock/,
+            'changed lock file is never unlinked by a stale steal'
+        );
+    } finally {
+        restoreStat();
+    }
+    assert.strictEqual(fs.readFileSync(recheckLock, 'utf8'), originalContents, 'successor lock preserved when identity changed after classify');
+
     // Async buildPayload failure AFTER our wx create removes our own
     // just-created (empty) orphan instead of leaving it to block
     // contenders until stale expiry — proof-keyed on the successful open,
@@ -192,7 +217,9 @@ async function run() {
     );
     assert.strictEqual(fs.readFileSync(aliveCheckAsyncLock, 'utf8'), originalContents);
 
-    // Public async `acquireFileLock` forwards a custom verified-conflict error.
+    // Public async `acquireFileLock` is wait-mode (mirroring the sync
+    // sibling): a verified-live holder is waited out until the deadline,
+    // which exits via timeoutMsg; conflictError is not invoked in wait mode.
     class Conflict extends Error {}
     const conflictBase = path.join(tempRoot, 'async-conflict');
     const first = await acquireFileLock(conflictBase, { aliveCheck: () => true, staleMs: 60_000 });
@@ -206,9 +233,9 @@ async function run() {
                 retryMs: 10,
                 conflictError: (message) => { conflictConflictFactoryCalls++; return new Conflict(message); },
             }),
-            (err: unknown) => err instanceof Conflict
+            /Could not acquire lock/
         );
-        assert.ok(conflictConflictFactoryCalls >= 1, 'conflictError should create verified live-lock contention');
+        assert.strictEqual(conflictConflictFactoryCalls, 0, 'wait-mode contention exits via timeoutMsg, never the conflict factory');
     } finally {
         first();
     }

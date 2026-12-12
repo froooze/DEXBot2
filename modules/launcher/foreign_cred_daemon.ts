@@ -4,6 +4,7 @@ import { getProcessDiscovery } from '../process_discovery.js';
 import { isPidAlive } from './bot_supervisor.js';
 import { runtime } from '../runtime.js';
 import { sleep } from '../order/utils/system.js';
+import { getErrorCode } from '../utils/errors.js';
 const storage = getStorage();
 const { unlink: safeUnlink } = storage;
 
@@ -33,24 +34,57 @@ function findCredentialSocketOwnerPid(socketPath: string, isLikelyProcess: ((pid
     return getProcessDiscovery().findSocketOwnerPid(socketPath, isLikelyProcess || undefined);
 }
 
-function readOwnedCredentialDaemonPid(pidFile: string | null | undefined, isLikelyProcess: ((pid: number) => boolean) | null | undefined) {
-    if (!pidFile) return 0;
+type OwnedDaemonRead =
+    | { state: 'owned'; pid: number }
+    | { state: 'not-owned' }
+    | { state: 'unknown' };
+
+/**
+ * Ownership read, tri-state: `owned`/`not-owned` are proven (the latter
+ * unlinks the stale PID file as before); `unknown` is any failure that
+ * proves nothing — a non-ENOENT PID-file read error, or a strict predicate
+ * that cannot read the holder's argv. Unknown must preserve the PID file
+ * and, critically, must not let the caller kill or unlink around a daemon
+ * that may be the owned one.
+ */
+function readOwnedCredentialDaemonPid(
+    pidFile: string | null | undefined,
+    isLikelyProcess: ((pid: number) => boolean) | null | undefined,
+    isLikelyProcessStrict?: ((pid: number) => boolean | null) | null
+): OwnedDaemonRead {
+    if (!pidFile) return { state: 'not-owned' };
     let raw;
-    try { raw = storage.readFile(pidFile); } catch (_) { return 0; }
+    try {
+        raw = storage.readFile(pidFile);
+    } catch (err) {
+        // ENOENT: verifiably no ownership record. Anything else (EACCES,
+        // EISDIR, EMFILE…) is UNKNOWN ownership — never collapse it to
+        // "not owned", which would mislabel the owned daemon foreign.
+        return getErrorCode(err) === 'ENOENT' ? { state: 'not-owned' } : { state: 'unknown' };
+    }
     const pid = Number(raw.trim());
     if (!Number.isInteger(pid) || pid <= 0) {
         safeUnlink(pidFile)
-        return 0;
+        return { state: 'not-owned' };
     }
     if (!isPidAlive(pid)) {
         safeUnlink(pidFile)
-        return 0;
+        return { state: 'not-owned' };
+    }
+    if (typeof isLikelyProcessStrict === 'function') {
+        const strict = isLikelyProcessStrict(pid);
+        if (strict === null) return { state: 'unknown' };
+        if (!strict) {
+            safeUnlink(pidFile)
+            return { state: 'not-owned' };
+        }
+        return { state: 'owned', pid };
     }
     if (typeof isLikelyProcess === 'function' && !isLikelyProcess(pid)) {
         safeUnlink(pidFile)
-        return 0;
+        return { state: 'not-owned' };
     }
-    return pid;
+    return { state: 'owned', pid };
 }
 
 async function stopPid(pid: number, timeoutMs: number = 5000) {
@@ -98,12 +132,16 @@ async function ensureNoForeignCredentialDaemon({
     readyFilePath,
     pidFile,
     isLikelyProcess,
+    isLikelyProcessStrict,
     verbose = true,
 }: {
     socketPath?: string;
     readyFilePath?: string;
     pidFile?: string;
     isLikelyProcess?: (pid: number) => boolean;
+    /** Tri-state predicate; null (argv unreadable) defers all destructive
+     * action. Preferred over `isLikelyProcess` when supplied. */
+    isLikelyProcessStrict?: (pid: number) => boolean | null;
     verbose?: boolean;
 } = {}) {
     if (!socketPath || !readyFilePath) return false;
@@ -128,8 +166,28 @@ async function ensureNoForeignCredentialDaemon({
     // daemon). If we skip this case the controller will unlink the
     // socket and start a new daemon, leaving the old one orphaned in
     // memory with a live socket to nobody.
-    const ownedPid = readOwnedCredentialDaemonPid(pidFile, isLikelyProcess);
-    const liveOwnerPid = findCredentialSocketOwnerPid(socketPath, isLikelyProcess);
+    const ownedRead = readOwnedCredentialDaemonPid(pidFile, isLikelyProcess, isLikelyProcessStrict);
+    if (ownedRead.state === 'unknown') {
+        // Ownership unverifiable (PID file unreadable or holder argv
+        // unreadable): the daemon on the socket may be the owned one.
+        // Killing it or unlinking its socket would orphan a live daemon
+        // (or kill our own); leave everything untouched this round.
+        if (verbose) {
+            // eslint-disable-next-line no-console
+            console.warn(`[unlock] Credential daemon ownership on ${socketPath} could not be verified — leaving the daemon and runtime files untouched this round.`);
+        }
+        return false;
+    }
+    const ownedPid = ownedRead.state === 'owned' ? ownedRead.pid : 0;
+    // Socket-owner scan: with a strict predicate, an argv-unreadable holder
+    // (null) still counts as the live owner — it provably holds our socket
+    // inode, and ownership above already proved it is not our recorded
+    // daemon, so it is foreign. (The boolean predicate would filter it out
+    // and the fall-through below would unlink its socket, orphaning it.)
+    const livePredicate = typeof isLikelyProcessStrict === 'function'
+        ? (pid: number) => isLikelyProcessStrict(pid) !== false
+        : isLikelyProcess;
+    const liveOwnerPid = findCredentialSocketOwnerPid(socketPath, livePredicate);
 
     if (ownedPid > 0 && liveOwnerPid === ownedPid) {
         return false;

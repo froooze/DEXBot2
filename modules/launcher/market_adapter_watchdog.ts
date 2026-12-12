@@ -185,10 +185,14 @@ function createMarketAdapterWatchdog({
                     MARKET_ADAPTER.RUNTIME_DEFAULTS.pollSeconds * 1000 +
                     MARKET_ADAPTER.WATCHDOG_DEFAULTS.staleLockGraceMs
                 );
+                const lockPidBefore = readLockPid();
                 if (isLockStale(lockFile, staleGraceMs)) {
-                    const stalePid = readLockPid();
-                    safeUnlink(lockFile)
-                    logWarn(`[market-adapter-watchdog] removed stale lock (was pid=${stalePid})`);
+                    // Re-verify the lock identity before unlinking: a
+                    // successor re-acquiring in the gap must not be removed.
+                    if (readLockPid() === lockPidBefore) {
+                        safeUnlink(lockFile)
+                        logWarn(`[market-adapter-watchdog] removed stale lock (was pid=${lockPidBefore})`);
+                    }
                 }
 
                 if (isLikelyRunning()) {
