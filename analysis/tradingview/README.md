@@ -42,7 +42,7 @@ The sections below cover manual usage (explicit candle files, direct runner flag
 
 - Log-scale price chart
 - Candle timeframe buttons: `1h`, `4h`, `1d`, `1w`, `1M`
-- Pair-orientation switcher for `A/B` and `B/A`
+- Pair-orientation switcher for `A/B` and `B/A` (overlays — AMA/SMA/EMA, range band, grid-reset sim — are computed once on the payload orientation and reciprocated for the inverse view, so toggling mirrors the overlay exactly instead of recomputing nonlinear indicators on inverted closes; candles use the canonical pair-orientation inversion)
 - SMA overlay
 - AMA preset buttons `1–4` (one-click AMA1–4, active preset highlighted); numeric inputs kept
 - Bot-grid range highlight, off by default (the bot's min/max around AMA with live asymmetric tilt; red above AMA, green below). `Range` and `Scale` are AMA-derived, so turning one on opts into what it needs: `Range` → `AMA`, `Scale` → `Range` + `AMA`; turning `AMA` off takes `Range` and `Scale` back down with it, so the toggles never sit in a dead state. One-way opt-in is re-applied on load, so a chart saved with `Scale` on renders its band.

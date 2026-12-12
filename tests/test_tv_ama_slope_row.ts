@@ -233,6 +233,78 @@ check('reset badges scale with pxRatio (device px, not raw CSS px)', () => {
     assert.ok(!html.includes('GRID_RESET_REASON.price ? []'), 'no solid ΔP line remains');
 });
 
+check('inverse view reciprocates overlays computed on the base series (exact mirror)', () => {
+    const html = render();
+    // Overlays compute on the payload-orientation series and map onto the
+    // displayed buckets by time; the inverse view reciprocates the sampled
+    // values (upper/lower swapped) instead of recomputing nonlinear
+    // indicators on inverted closes, which do not mirror (AMA(1/x) != 1/AMA(x)).
+    assert.ok(html.includes("computeAMA(baseState.candles, currentAmaConfig())"), 'AMA computes on the base series in both views');
+    assert.ok(html.includes('function sampleSeriesByEndRow'), 'overlay sampling maps displayed buckets onto base rows by time');
+    assert.ok(html.includes('sampleSeriesByEndRow(baseAma, baseState.candles, currentSeriesCandles, aggregated.idxs)'), 'AMA sampled at each displayed bucket end row');
+    assert.ok(html.includes('const recip = (arr) => arr.map((v) => (Number.isFinite(v) && v > 0 ? 1 / v : null));'), 'reciprocal transform nulls non-positive values instead of passing them through');
+    assert.ok(html.includes('const recipSwap = (upper, lower) => [recip(lower), recip(upper)];'), 'band reciprocal swaps upper/lower');
+    assert.ok(html.includes("[currentRangeUpper, currentRangeLower] = recipSwap(currentRangeUpper, currentRangeLower);"), 'range band reciprocates with upper/lower swapped');
+    assert.ok(html.includes("[currentSimUpper, currentSimLower] = recipSwap(currentSimUpper, currentSimLower);"), 'sim band reciprocates with upper/lower swapped');
+    assert.ok(html.includes("closes: getSeriesState('normal').closeValues"), 'SMA worker computes on base closes');
+    assert.ok(!html.includes("return currentPairMode + '|' + Math.max(1, Math.round(period)) + '|' + currentSeriesCloseValues.length;"), 'SMA cache key is mode-independent (base series)');
+});
+
+check('overlay sampling by end row: normal equivalence and dropped inverse rows', () => {
+    const html = render();
+    const start = html.indexOf('function sampleSeriesByIndex');
+    const end = html.indexOf('function deriveDisplayCandles');
+    assert.ok(start >= 0 && end > start, 'sampling helpers present in generated chart');
+    const factory = new Function(html.slice(start, end) + '; return { sampleSeriesByIndex, sampleSeriesByEndRow };') as any;
+    const { sampleSeriesByIndex, sampleSeriesByEndRow } = factory();
+    const rows = (times: number[]) => times.map((time) => ({ time }));
+    const baseRows = rows([0, 3600, 7200, 10800]);
+    const series = [10, 20, 30, 40];
+    // Normal view: display rows ARE the base rows; bucket-end sampling must
+    // equal index sampling on the aggregated idxs.
+    assert.deepStrictEqual(
+        sampleSeriesByEndRow(series, baseRows, baseRows, [1, 3]),
+        sampleSeriesByIndex(series, [1, 3]),
+        'normal-mode end-row sampling equals index sampling',
+    );
+    // Inverse view with the bucket's trailing row dropped by invertCandle
+    // filtering: the bucket must sample its last SURVIVING row (7200 -> 30),
+    // never the dropped trailing base bar (10800 -> 40).
+    const displayRows = rows([0, 3600, 7200]);
+    assert.deepStrictEqual(
+        sampleSeriesByEndRow(series, baseRows, displayRows, [1, 2]),
+        [20, 30],
+        'dropped trailing inverse row does not leak into the overlay',
+    );
+    assert.deepStrictEqual(
+        sampleSeriesByEndRow(series, baseRows, rows([99999]), [0]),
+        [null],
+        'unknown display row time samples null',
+    );
+    assert.deepStrictEqual(
+        sampleSeriesByEndRow([null, 20, 30, 40], baseRows, baseRows, [0]),
+        [null],
+        'null-valued series entries pass through as null positions',
+    );
+});
+
+check('reset lines paint in drawAxes phase with source-over (not destination-over)', () => {
+    const html = render();
+    // Lines used to paint destination-over in the draw phase, onto the
+    // finished bitmap; in real Firefox they vanished during scroll-zoom
+    // while the source-over badges stayed. Lines and bands now paint
+    // source-over in drawAxes (before candles/series paint over them).
+    assert.ok(html.includes("return { hooks: { drawAxes: [drawSimBand, drawSimResetLines], draw: [drawSimResetBadges] } };"), 'sim band + reset lines registered as drawAxes hooks, badges stay in draw');
+    assert.ok(html.includes("return { hooks: { drawAxes: [drawRangeBand] } };"), 'range band also paints in drawAxes');
+    assert.ok(html.includes('priceOpts.plugins = [rangeBandPlugin(), gridResetPlugin(), plugin];'), 'overlay plugins precede the candle plugin, so their drawAxes paint lands before candles');
+    assert.ok(!html.includes("globalCompositeOperation = 'destination-over'"), 'no overlay painter uses destination-over compositing');
+    assert.ok(html.includes("u.ctx.globalCompositeOperation = 'source-over';"), 'overlay painters use source-over compositing');
+    const linesStart = html.indexOf('function drawSimResetLines');
+    const linesEnd = html.indexOf('function drawSimResetBadges');
+    assert.ok(linesStart >= 0 && linesEnd > linesStart, 'drawSimResetLines defined before badges');
+    assert.ok(!html.slice(linesStart, linesEnd).includes('destination-over'), 'reset line painter never uses destination-over');
+});
+
 check('reset badges label the trigger: ΔP price, ΔR range/slope, init bootstrap', () => {
     const html = render();
     assert.ok(html.includes("return '\u0394P';"), 'price trigger badge is ΔP');
