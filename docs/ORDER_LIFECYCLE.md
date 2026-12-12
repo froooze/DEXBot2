@@ -92,8 +92,10 @@ order. A PHASE CHANGE is new information, so it adopts its own evidence.
 ## Legacy structures are views, not copies
 
 Five of the seven are now live `Map`/`Set` views onto the registry
-(`LifecycleMapView` / `LifecycleSetView`); the seventh, `_committedOrderIdsBuiltAt`,
-is a scalar getter/setter onto the same record (see below):
+(`LifecycleMapView` / `LifecycleSetView`), and a sixth,
+`_committedOrderIdsBuiltAt`, is a scalar getter/setter onto the same record
+(see below). The seventh, `_lastUnmatchedChainOrders`, is deliberately not
+a view:
 
 | Structure | View |
 |---|---|

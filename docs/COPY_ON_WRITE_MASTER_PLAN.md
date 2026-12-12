@@ -135,7 +135,7 @@ NEW FILL ARRIVES
    │
    └─ full side update (divergence / cache threshold)
          │
-         ├─ BROADCASTING  => abort; discard working grid
+         ├─ BROADCASTING  => fill syncs into working grid + marks it stale; commit guard re-plans/adopts (never silently discards the fill set)
          ├─ REBALANCING   => block; wait for fills=0
          └─ NORMAL        => safe to proceed
 ```
@@ -266,7 +266,7 @@ During Rebalance**.
 
 1. **Planning-time budget feasibility:** order sizes are derived from `funds.allocated` via `getSideBudget` / `_getSizingContext`, so a proposed grid cannot exceed the side budget by construction. (The historical `Accountant.validateTargetGrid` dry-run was removed — it had no production caller.)
 2. **Atomic Transaction Semantics:** Large boundary shifts (>5 slots) are inherently safe because the COW pattern only commits after successful blockchain confirmation. If market volatility causes rapid shifts during planning, the plan is caught by the **pre-broadcast staleness guard** (`evaluateCommit` against `_gridVersion`): it re-plans ONCE from the fresh master with the same fills (`replanStaleBatch`, bounded by `STALE_PLAN_REPLAN_LIMIT`), then proceeds + structural resync if still stale — never a silent discard that drops the fill set. If the master changes *during* broadcast, the commit-time guard refuses the commit and the placed orders are adopted from chain so on-chain state never runs ahead of the grid.
-3. **Resync on Error:** If any blockchain action fails (e.g., "Insufficient funds"), the bot discards the working grid and triggers `grid_reconcile.ts` for a fresh blockchain sync ([GRID_RECONCILE.md](GRID_RECONCILE.md)).
+3. **Resync on Error:** Depending on the failure class, the bot discards the working grid and either virtualizes with `stale: true` (stale-only cancel fast-path, no recovery sync), runs a targeted repair (e.g. size-drift), or triggers `grid_reconcile.ts` for a fresh blockchain sync ([GRID_RECONCILE.md](GRID_RECONCILE.md)); see `INV-BATCH-002/003` in [COW_INVARIANTS.md](COW_INVARIANTS.md).
 
 ## Backward Compatibility
 

@@ -111,16 +111,14 @@ Run `git branch -vv` and `git log --oneline main..test | wc -l` / `git log --one
 
 ## Architectural Safety: Copy-on-Write
 
-DEXBot2 uses a **Copy-on-Write (COW)** grid architecture to prevent state corruption during rebalancing. This is relevant to all developers contributing code:
-
-- The master grid (`manager.orders`) is **immutable** — frozen with `Object.freeze()` and never mutated in place.
-- All strategy and rebalancing logic runs on an isolated `WorkingGrid` clone.
-- The master is replaced atomically only after blockchain confirmation (`_commitWorkingGrid()`).
-- On any failure, the working grid is discarded and the master remains unchanged.
-
-This means feature branches that touch rebalancing, grid planning, or order state changes **must** operate on `WorkingGrid`, not `manager.orders` directly. See [COPY_ON_WRITE_MASTER_PLAN.md](COPY_ON_WRITE_MASTER_PLAN.md) for the full specification and [developer_guide.md#copy-on-write-cow-development-rules](developer_guide.md#copy-on-write-cow-development-rules) for coding rules.
-
-Before promoting `test` -> `dev`, review [COW_INVARIANTS.md](COW_INVARIANTS.md) for the current stable-theory contract and confirm touched COW/accounting changes still satisfy those invariants.
+DEXBot2 uses a Copy-on-Write (COW) grid architecture (frozen master,
+isolated `WorkingGrid`, atomic commit). Rule for contributors: feature
+branches touching rebalancing/grid planning/order state **must** operate on
+`WorkingGrid`, not `manager.orders` directly. Full specification:
+[COPY_ON_WRITE_MASTER_PLAN.md](COPY_ON_WRITE_MASTER_PLAN.md); coding rules:
+[developer_guide.md#copy-on-write-cow-development-rules](developer_guide.md#copy-on-write-cow-development-rules).
+Before promoting `test` -> `dev`, review [COW_INVARIANTS.md](COW_INVARIANTS.md)
+for the current stable-theory contract.
 
 ---
 
@@ -181,28 +179,6 @@ git log --oneline main..test | wc -l
 git log --oneline main..dev | wc -l
 ```
 
-### Daily Workflow Summary
-```bash
-# Morning: Start on test
-git checkout test
-git pull origin test
-
-# During day: Make changes
-git add .
-git commit -m "feat: description"
-git push origin test
-
-# When ready to integrate
-git checkout dev
-git pull origin dev
-git merge --no-ff test
-git push origin dev
-
-# Back to test for next cycle
-git checkout test
-git pull origin test
-```
-
 ## Recommended Runtime: `start`
 
 DEXBot2 runs as a **monolithic daemon** (`dexbot start`). This is the production-
@@ -244,45 +220,8 @@ are treated as different accounts.
 
 ### Overview of CLI Commands
 
-The `dexbot <subcommand>` family provides runtime management. Run
-`dexbot --help` for the full canonical list. Aliases are accepted but
-the canonical name is preferred in scripts and docs.
-
-| Command (canonical) | Aliases | Purpose |
-|---------|---------|---------|
-| `dexbot test <bot>` | — | Run a single bot in live mode (one-shot; not a dry run) |
-| `dexbot drystart <bot>` | — | Same as `test` but forces dry-run execution |
-| `dexbot reset <bot>` | — | Trigger a clean-slate grid reset, including last-fill guard state (applies live or on next start; `reset all` for all) |
-| `dexbot default` | `defaults` | Reset settings to defaults (deletes generated settings files) |
-| `dexbot disable <bot>` | — | Mark a bot inactive in config (`disable all` for all) |
-| `dexbot enable <bot>` | — | Mark a bot active in config (`enable all` for all) |
-| `dexbot key` | `keys` | Launch the chain key helper (`modules/chain_keys.ts`) |
-| `dexbot bot` | `bots` | Launch the interactive bot configurator |
-| `dexbot pm2` | — | Start all active bots via PM2 |
-| `dexbot update` | — | Update DEXBot2 from the repository and restart active bots |
-| `dexbot export <bot>` | — | Export bot trades/settings to CSV/JSON for local analysis/ |
-| `dexbot order` | `orders` | Analyze persisted order grids (spread, increment, funds); `--export` for HTML |
-| `dexbot order [<bot|account>]` | — | Analyze only the specified bot's order grid — or every grid on that account (`<bot|account>`) |
-| `dexbot credit` | — | Live summed MPA + borrowed-credit positions per asset per bot (`[<bot|account>]` — a bot name/key, or the account the bot trades from, name or `1.2.x` id) |
-| `dexbot rich <asset...>` | — | Top holder(s) per asset via the chain asset-holders API (`--top N`, `--json`/`--csv`) |
-| `dexbot tv <target>` | — | TradingView 1h chart for `<bot|pool|AssetA/AssetB>` over `--month N` (default 3); pool = id (133 / 1.19.133) or pool token (LP share-asset symbol) |
-| `dexbot dw <target>` | — | Dynamic-weight research chart: same targets/flags as `tv` |
-| `dexbot vol <target>` | — | ATR volatility research chart (symmetric weight shift): same targets/flags as `tv` |
-| `dexbot liquid <target>` | `liq` (default shorthand), `liqu`, `liquidity` | Blended order-book + AMM pool liquidity depth chart for `<bot|pool|AssetA/AssetB>` (`--range`, `--depth`, `--steps`); a pool target (id or pool token) derives both legs |
-| `dexbot pnl <account>` | — | HTML PnL report for a bot/account over `--month N`, optional `--pair BASE/QUOTE` filter |
-| `dexbot asset <bts\|symbol\|1.3.x>` | `a` | Supply distribution: `bts` for the core asset (collateral, pools, locks, residual), a bare symbol/id for an issued asset; `--json`, `--html`/`--no-html`, `--detail`, `--holders` |
-| `dexbot git` | — | Analyze repository git history and write an added/deleted-lines HTML chart (`repo-stats.html`; source checkouts only) |
-| `dexbot status` | `stat`, `stats` | Unified runtime health — daemon, adapter, bots. Whole-runtime: an optional bot name is validated, then ignored |
-| `dexbot start` | `unlock` | Run credential daemon + bot (equivalent to running the `unlock` runtime, `dist/unlock.js`) |
-| `dexbot stop [<bot>]` | `stp`, `stopall` | Stop the runtime. Monolithic: whole runtime (a bot argument folds into it with a notice); `--isolated`: just that bot |
-| `dexbot reload [<bot>]` | `reloadall` | Reload without touching the credential daemon. Same per-bot target rules as `stop` |
-| `dexbot restart [<bot>]` | `restartall` | Restart and re-unlock the credential daemon. Same per-bot target rules as `stop` |
-| `dexbot delete` | — | Shut down and clean up the monolithic runtime. Whole-runtime only; rejects a bot argument |
-| `dexbot clear` | — | Delete `*.log`, rotated `*.log.*` and `*.jsonl*` from the logs directory (`<profiles>/logs`) |
-| `dexbot clear-orders` | — | Delete all persisted order files (`<profiles>/orders`); grids regenerate on next start |
-| `dexbot clear-market-adapter` | — | Delete market adapter data, state (incl. `market_adapter.lock`), and adapter logs |
-| `dexbot clear-all` | — | Delete orders, logs, market adapter, and claw data (all of the above) |
-| `dexbot help` | — | Print the full CLI reference (grouped by Runtime/Trading/Config/Analysis/Files) |
+The `dexbot <subcommand>` family provides runtime management. The full
+canonical command/alias list is `dexbot --help` (grouped by Runtime/Trading/Config/Analysis/Files; source: `CLI_COMMANDS`/`COMMAND_ALIASES` in `dexbot.ts`). This doc intentionally does not re-enumerate it — the table it used to carry drifted on every new subcommand (most recently `vol`). Two warnings that `--help` does not carry:
 
 > ⚠️ **The `clear*` commands are offline-only** — stop the runtime first
 > (`dexbot stop` / `dexbot pm2 stop all`). They detect a live runtime (pid files
@@ -342,34 +281,6 @@ mid-script, and `pmain`'s `--atomic` push keeps `dev`/`main` together — a
 refusal moves neither. Bypass the check with `DEXBOT_SKIP_GIT_PREFLIGHT=1`.
 
 Note: `pmain` does **not** create a release tag. Run `git tag -a v0.X.Y -m "..."` manually after `pmain` if you need a tagged release point.
-
-## Commands Summary
-
-```bash
-# Setup - Start on test (primary branch)
-git checkout test
-git pull origin test
-
-# Feature work - Use feature branches for organized work
-git checkout -b feature/xyz test
-# ... make changes ...
-git push -u origin feature/xyz
-# ... create PR for review ...
-
-# Merge to test - Integrate feature into primary branch
-git checkout test && git pull && git merge --no-ff feature/xyz && git push origin test
-
-# Quick: Push local test to origin/test (checks out test if needed)
-npm run ptest
-
-# Force-mirror test onto dev (no merge commit; sees Script Details above)
-npm run pdev
-
-# Force-mirror test onto dev + main (no merge commit, no tagging)
-npm run pmain
-# Tag a release manually afterward if needed:
-git tag -a v0.X.Y -m "Release version 0.X.Y" && git push origin v0.X.Y
-```
 
 ## Troubleshooting
 

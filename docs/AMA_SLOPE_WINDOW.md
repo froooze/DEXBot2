@@ -139,7 +139,10 @@ Paired persistent-grid runs (`simulatePersistentGrid`, geometry fixed,
 **with no stable sign across pools**: on a long-lived liquid pair 16h beat 12h
 on realized drawdown (−8.9 pts, lower in 108/108 geometries) and net capture
 (+26 pts) at equal activity, while on a shorter pair the ordering reversed. So
-it supports keeping the shipped 16h without being a general economic proof.
+the 16h measurement supported the window change at the time without being a
+general economic proof. (Historical note: the shipped lookback is now 1 bar —
+see the header's current-state values; this section records the original
+20→16 measurement, not the current default.)
 Trust the paired delta, not the absolute level (realized-equity DD is
 model-shaped and can exceed capital).
 
@@ -165,8 +168,9 @@ So it was removed completely in favour of the zero-migration window change.
 ## Interactions updated
 
 - `modules/constants.ts` — the two defaults + comments.
-- `profiles/general.settings.json` — the local (gitignored) override set to `16`
-  so the running config agrees with the code default.
+- `profiles/general.settings.json` — the local (gitignored) override then set
+  to `16` so the running config agreed with the code default at the time
+  (both are `1` now — see header).
 - `market_adapter/core/strategies/dynamic_weight_series.ts` — comments.
 - `analysis/tradingview/grid_reset_config.ts` — resolves `slopePersistBars`
   (per-bot override → global enable/value → legacy 1) and exports it in
@@ -194,9 +198,10 @@ So it was removed completely in favour of the zero-migration window change.
 
 ## Operational notes
 
-- **Live behaviour change.** Both edits are active by default. The window change
-  moves `readyBars = erPeriod + lookbackBars` by −4 bars (faster post-restart
-  convergence).
+- **Live behaviour change (historical).** Both edits were active by default at
+  the time. The original 20→16 window change moved
+  `readyBars = erPeriod + lookbackBars` by −4 bars (faster post-restart
+  convergence); the lookback has since been reduced further (see header).
 - **Restart transient.** The gate counters persist across restarts; a pending
   count is cleared by any successful reset.
 - **Baseline transient.** The persisted `gridRangeScalingAmaSlope` baseline was

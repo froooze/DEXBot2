@@ -111,7 +111,8 @@ node dist/scripts/analyze-credit.js <account>
 Credit deals report per-pair and average CR, but only for pairs whitelisted in `bots.json` (`debtPolicy.lending`) and listed on the current credit offer; everything else is shown as ignored/unpriced and excluded from the average. A borrow-now preview per configured pair shows today's rate.
 
 ### Asset Rich List / Top Holder
-**File:** `rich_list.ts` (CLI: `dexbot rich`, npm: `npm run richlist`)
+**Files:** `rich_list.ts` (CLI: `dexbot rich`, npm: `npm run richlist`) and
+`asset.ts` (dispatcher behind `dexbot asset` / `dexbot a` and `npm run asset`)
 **Purpose:** Report the top holder(s) per asset using the chain's `asset_api`
 (`get_asset_holders`). Holders come back balance-descending, so this is a live
 rich list. Nodes must expose `asset_api` to anonymous logins; the script tries
@@ -247,7 +248,7 @@ The corpus report lands in `<profiles>/native_validation/mainnet_corpus_report.j
 
 ### Test Suite Setup
 Tests use native Node `assert` — no test framework needed. Sources compile to
-`dist/tests/` via `npm run build:tests`, and `npm test` runs them sequentially
+`dist/tests/` via `npm run build:tests`, and `npm test` runs them in parallel by default (`min(cores, 4)`; `DEXBOT_TEST_CONCURRENCY=1` forces sequential)
 through `dist/scripts/run-tests.js` (with a per-test watchdog and diagnostics
 summary). See [tests/README.md](../tests/README.md) for details.
 
@@ -429,6 +430,7 @@ dexbot tv 133 --month 6                          # pool by id
 dexbot tv <pool-token-symbol> --month 6          # pool by its LP share-asset symbol
 dexbot tv TOKENA/TOKENB --month 1 --chart analysis/charts/custom.html
 dexbot tv TOKENA/BTS --feed --month 1            # MPA price feed
+dexbot tv <target> --serve [--port N]            # live-refresh localhost server (`scripts/tv_serve.ts`)
 ```
 
 When a pair has no direct pool and no direct order-book fills, `tv`/`dw`/`vol`
@@ -464,6 +466,15 @@ dexbot vol 133 --month 6
 dexbot vol <pool-token-symbol> --month 6
 dexbot vol TOKENA/TOKENB --month 1 --chart analysis/charts/custom.html
 dexbot vol TOKENA/BTS --feed --month 1
+```
+
+### Liquidity Depth (`dexbot liquid`, aliases `liq`/`liqu`/`liquidity`)
+**File:** `liquid.ts` (thin wrapper; analyzer: `analysis/analyze_liquidity.ts` + `analysis/liquidity/`)
+**Purpose:** Live order-book + AMM pool depth chart for a bot, pool (id or LP token) or pair target. Flags: `--range`, `--depth`, `--steps`, `--pool`, `--chart`, `--json`, `--quiet`. Also available as `npm run analysis:liquidity`. Full flag/output reference: [analysis/README.md](../analysis/README.md) (Liquidity Depth Chart).
+```bash
+dexbot liquid <bot>
+dexbot liquid 133
+dexbot liq TOKENA/TOKENB --range 0.5 --depth 300
 ```
 
 ### PnL Report (`dexbot pnl`)

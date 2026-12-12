@@ -98,76 +98,26 @@ coins from other blockchains, and **market-pegged assets (MPAs)** are backed by
 BTS collateral and tracked to an external reference by on-chain price feeds.
 The main gateway operators are:
 
-#### ioxbank — [https://www.ioxbank.com/](https://www.ioxbank.com/)
+External asset inventories change faster than this tutorial — this section
+names the operators and points at the maintained lists instead of copying
+them (copied tables here drifted on every gateway change):
 
-Instant gateway settling deposits/withdrawals as soon as the external chain
-confirms them. No KYC, no limits, 0% maker/taker market fee.
+- **ioxbank** ([ioxbank.com](https://www.ioxbank.com/)) — instant gateway
+  (settles on external-chain confirmation, no KYC/limits). IOB.* assets.
+- **XBTS DEX** ([xbts.io](https://xbts.io)) — issues `XBTSX.*` assets across
+  native/ERC-20/BEP-20/TON networks. Full live asset list with deposit/
+  withdrawal status: [xbts.io/assets](https://xbts.io/assets).
+- **HONEST.Assets** — market-pegged assets (MPAs) collateralized by BTS with
+  committee price feeds (crypto, fiat, commodities, plus `*SHORT` inverses);
+  borrowable/shortable with a collateral position. Maintained inventory:
+  `claw/skills/margin-trading/references/honest-asset-list.md`; fees/MCR/feed
+  behaviour: `claw/skills/margin-trading/references/honest-assets.md`.
+- **Classic bitAssets** — the original core-genesis MPAs (`bitUSD`, `bitBTC`,
+  `bitGOLD`, …; see [bitshares-core](https://github.com/bitshares/bitshares-core)).
+  Same mechanics as HONEST.Assets; trade like any pair (e.g. `bitUSD / BTS`).
 
-| Asset | Min. deposit | Notes |
-| :--- | :--- | :--- |
-| **IOB.XRP** | 10 XRP | Instant gateway |
-| **IOB.XLM** | 50 XLM | Instant gateway |
-
-#### XBTS DEX — [https://xbts.io](https://xbts.io)
-
-XBTS issues **XBTSX.** assets across multiple networks (native, ERC-20,
-BEP-20, TON). The noteworthy, actively traded ones:
-
-| Asset | Networks | Asset | Networks |
-| :--- | :--- | :--- | :--- |
-| XBTSX.BTC | native / BEP-20 | XBTSX.USDT | ERC-20 / BEP-20 / TON |
-| XBTSX.ETH | native / ERC-20 / BEP-20 | XBTSX.USDC | ERC-20 / BEP-20 |
-| XBTSX.BNB | BEP-20 | XBTSX.XAUT (gold) | ERC-20 |
-| XBTSX.SOL | BEP-20 | XBTSX.DAI | BEP-20 |
-| XBTSX.AVAX | BEP-20 | XBTSX.LTC | native |
-| XBTSX.DOGE | native / BEP-20 | | |
-| XBTSX.STH | native / ERC-20 / BEP-20 / TON | XBTSX.BCH | native / BEP-20 |
-| XBTSX.GRAM | native / TON | XBTSX.ETC | native / BEP-20 |
-| XBTSX.HIVE | native | XBTSX.ZEC | native / BEP-20 |
-| XBTSX.PEPE | ERC-20 | XBTSX.MANA | ERC-20 / BEP-20 |
-| XBTSX.SHIB | BEP-20 | | |
-
-The full live list (100 assets across 6 networks, with per-asset deposit and
-withdrawal status) is at [xbts.io/assets](https://xbts.io/assets).
-
-#### HONEST.Assets (MPA)
-
-HONEST.Assets are **market-pegged assets** collateralized by BTS with price
-feeds published by the HONEST committee. They behave like any other pair for
-grid trading, and can be borrowed/shorted with a collateral position:
-
-- **Crypto:** HONEST.BTC, HONEST.ETH, HONEST.LTC, HONEST.XRP, HONEST.SOL,
-  HONEST.XLM, HONEST.DOT, HONEST.ADA, HONEST.ATOM, HONEST.EOS, ...
-- **Fiat:** HONEST.USD, HONEST.EUR, HONEST.CNY, HONEST.GBP, HONEST.JPY,
-  HONEST.KRW, HONEST.RUB
-- **Commodities:** HONEST.XAU, HONEST.XAG
-- **Reference bridge:** HONEST.MONEY (prices HONEST pairs against BTS)
-
-See `claw/skills/margin-trading/references/honest-asset-list.md` for the full
-inventory (46 MPAs incl. inverse `*SHORT` tokens) and
-`claw/skills/margin-trading/references/honest-assets.md` for fee structure,
-maintenance collateral ratio, and feed behavior.
-
-#### Classic bitAssets (MPA)
-
-The original BitShares MPAs from the core genesis
-([bitshares-core](https://github.com/bitshares/bitshares-core)) — still the
-reference MPA set on the network. Same mechanics as HONEST.Assets:
-
-| bitAsset | Tracks | bitAsset | Tracks |
-| :--- | :--- | :--- | :--- |
-| bitUSD | US dollar | bitBTC | Bitcoin |
-| bitCNY | Chinese yuan | bitGOLD | Gold (1 oz) |
-| bitEUR | Euro | bitSILVER | Silver (1 oz) |
-| bitGBP | Pound sterling | bitJPY | Japanese yen |
-| bitRUB | Russian ruble | bitKRW | South Korean won |
-| bitTRY | Turkish lira | bitHKD | Hong Kong dollar |
-| bitSGD | Singapore dollar | bitSEK | Swedish krona |
-| bitCAD | Canadian dollar | bitAUD | Australian dollar |
-| bitCHF | Swiss franc | bitNZD | New Zealand dollar |
-
-Trade them like any other pair (e.g. `bitUSD / BTS`); borrowable/shortable with
-a collateral position just like the HONEST set.
+For a first bot you only need one liquid `ASSET / BTS` pair from any of these
+sources — start small (§2.2).
 
 ---
 

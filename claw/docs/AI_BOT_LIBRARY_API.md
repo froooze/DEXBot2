@@ -182,7 +182,7 @@ Add the MCP server to `~/.hermes/config.yaml`:
 mcp_servers:
   claw:
     command: "node"
-    args: ["/absolute/path/to/claw/scripts/claw_mcp_server.js", "--profile-root", "/path/to/DEXBot2"]
+    args: ["/absolute/path/to/claw/dist/claw/scripts/claw_mcp_server.js", "--profile-root", "/path/to/DEXBot2"]
 ```
 
 > The generated skill file emits the `node` + `.js` form so it works against the compiled build (`npm run build`) without `tsx` installed.
@@ -327,21 +327,27 @@ Creates a shared runtime object for Claw ([../modules/claw_infra.ts](../modules/
 
 ```ts
 type RuntimeContextOptions = {
-  name: string;
+  name?: string;
   accountName?: string;
   socketPath?: string;
   readyFilePath?: string;
   dataDir?: string;
   stateDir?: string;
   profileRoot?: string;
-  logger?: unknown;
+  logger?: Logger;
   config?: Record<string, unknown>;
 };
 ```
 
 This is the central bootstrap helper for a consistent runtime shape.
 
-### 2. `createBitsharesClient(options)`
+### 2. `createBitsharesClient(options)` — internal factory
+
+> Not exported standalone. `createBitsharesClient`, `createCredentialClient`,
+> `createMarketAdapter`, and `createOrderTools` (below) are internal factories
+> in `claw_infra.ts`, exposed only as properties of the object returned by
+> `createClawInfrastructure()`; the module exports just
+> `createClawInfrastructure`, `createRuntimeContext`, `createStateStore`.
 
 Returns a read/write BitShares client wrapper ([../modules/claw_infra.ts](../modules/claw_infra.ts)).
 
@@ -581,7 +587,11 @@ The Claw infrastructure layer should not be responsible for:
 
 ## Minimal JSON Contract
 
-If you want the simplest possible integration, use one request and one response for infrastructure wiring.
+If you want the simplest possible integration, use one request and one
+response for infrastructure wiring. The shapes below are **illustrative** —
+an example of the wiring inputs/outputs described above, not a wire format
+emitted verbatim by any function in this doc (real bridge responses come
+from `npm run claw:bridge -- manifest`).
 
 ### Request
 

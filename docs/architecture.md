@@ -58,7 +58,7 @@ graph TB
         FUNDS["Accounting - SSOT for funds<br/>available, virtual, committed<br/>btsFeesOwed<br/>Avail = max 0 ChainFree minus Virtual minus Fees"]
         TARGET[Strategy Engine<br/>calculateTargetGrid<br/>boundary-crawl pivot<br/>partial correction, rotation]
         WORKGRID[WorkingGrid - COW copy<br/>all mutations here only<br/>commit to Master on confirmation]
-        FILLQUEUE[Fill Queue<br/>AsyncLock + dedup 5-60 min]
+        FILLQUEUE[Fill Queue<br/>AsyncLock + dedup lease 5s / retention 7d]
         BATCHER[Fixed-Cap Batcher<br/>queue within cap: unified batch<br/>queue above cap: chunk at cap size<br/>cap = gapSlots + 1]
     end
 
@@ -228,6 +228,7 @@ DEXBot2 ships both a **Node CLI runtime** and the building blocks for an in-brow
 |--------|--------|
 | `modules/launcher/*` | Credential daemon, bot supervisor, market-adapter runtime, monolithic runtime |
 | `modules/dexbot_maintenance_runtime.ts` | Direct `fs` / `child_process` / `os` use |
+| `modules/dexbot_fill_runtime.ts`, `modules/dexbot_cow_runtime.ts`, `modules/dexbot_state_recovery.ts`, `modules/dexbot_startup_runtime.ts`, `modules/credential_runtime.ts` | Runtime/orchestration modules mapped `false` in `package.json` `"browser"` (see that field for the exhaustive list) |
 | `modules/dexbot_class.ts` | Imports `dexbot_maintenance_runtime` |
 | `unlock.ts`, `bot.ts`, `dexbot.ts`, `pm2.ts`, `credential-daemon.ts` | CLI entry points |
 | `market_adapter/lp_chart_runner.ts` | `import { exec } from 'node:child_process'` for chart rendering |
@@ -238,7 +239,7 @@ DEXBot2 ships both a **Node CLI runtime** and the building blocks for an in-brow
 import { isBrowser, hasProcess } from './env';
 ```
 
-The previous 6+ inline ternaries that existed in `bitshares-native/*` and `runtime.ts` were consolidated into those helpers; do not reintroduce them.
+Inline `typeof process` ternaries in `bitshares-native/*` were consolidated into those helpers; do not reintroduce them. (`modules/runtime.ts` is the one deliberate exception: its `getuid()` probe keeps a direct `typeof process.getuid` check because `env.ts` has no equivalent.)
 
 ---
 
@@ -1075,7 +1076,7 @@ A **phantom order** is an illegal state where an order exists as ACTIVE/PARTIAL 
 | **Sync Cleanup** | `sync_engine.ts` | Detect orders without orderId and convert to SPREAD placeholders; prevent phantom fills from triggering rebalancing |
 
 **Verification**:
-- Direct state assignment in code review: All transitions go through `_updateOrder()` (cannot bypass)
+- Direct state assignment in code review: transitions go through `_updateOrder()` (a `_gridLock` wrapper delegating to `_applyOrderUpdate`) or `_applyOrderUpdate` directly at the audited sites (e.g. sync engine) — no other mutation path
 - Automated tests: `tests/repro_phantom_orders.ts` confirms all prevention layers work
 - Logging: Any phantom creation attempt is logged as ERROR with context
 
@@ -1298,7 +1299,7 @@ sequenceDiagram
 
 ### Lock Lifetime
 
-- **Default timeout**: 5-10 seconds
+- **Default timeout**: 10 seconds (`LOCK_TIMEOUT_MS`)
 - **Auto-expiry**: Prevents deadlocks from crashes
 - **Best practice**: Always use try/finally to ensure unlock
 

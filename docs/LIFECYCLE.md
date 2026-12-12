@@ -133,7 +133,7 @@ sequenceDiagram
     participant CO as chain_orders
     participant STORE as Storage
 
-    MA->>CL: AMA center snapshot updated
+    MA->>CL: AMA center snapshot updated (timer path; trigger-file path separate, see below)
     CL->>CL: _performPeriodicGridChecks()  (dexbot_class.ts)
     CL->>RT: performPeriodicGridChecks()  (dexbot_maintenance_runtime.ts)
     RT->>RT: _runGridMaintenance('periodic')  (dexbot_class.ts, called from maintenance)
@@ -148,9 +148,14 @@ sequenceDiagram
 
 Two triggers feed this loop:
 1. **Timer** — periodic fund sync + grid checks (`_performPeriodicGridChecks`).
-2. **AMA center change** — `market_adapter` recomputes the adaptive moving average;
-   when the center moves enough it promotes to the grid center and forces a recalc
-   (`modules/dexbot_maintenance_runtime.ts`, `market_adapter/market_adapter.ts`).
+2. **AMA center change / recalc trigger** — this does **not** travel the
+   periodic chain diagrammed above. `market_adapter` writes a trigger file;
+   the fs-watcher (`setupTriggerFileDetection`,
+   `dexbot_maintenance_runtime.ts`) debounces it and runs
+   `handlePendingTriggerReset → performGridResync → recalculateGrid` under
+   the fill-processing lock with `skipIdle: true`, bypassing
+   `_performPeriodicGridChecks → executeMaintenanceLogic`. The diagram above
+   is the timer-driven path only.
 
 The AMA signal stack (AMA/Kalman/Hurst/PE) is *research-tuned* in `analysis/` and
 *consumed* here at runtime — see `analysis/README.md` for the tooling that produces

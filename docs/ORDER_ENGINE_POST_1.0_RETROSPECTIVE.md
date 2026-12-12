@@ -5,7 +5,12 @@
 > `CONSOLIDATED_ORPHAN_FIX_SUMMARY.md`.
 >
 > **Sources:** `CHANGELOG.md` v1.0.0 → v1.7.3 (plus the post-1.7.3 arc on `test`);
-> `docs/GRID_PRICE_INVARIANT.md`; `docs/COW_INVARIANTS.md`; `docs/ORDER_LIFECYCLE.md`.
+> current through §9.17 (2026-12-10) and the v1.8.1 release; later `test` commits
+> (live-market recenter, stale-geometry gate, Bounds basis, `tv --serve`) are not
+> covered — this is a dated snapshot, not a living ledger. Superseded blocks in
+> §9.12–§9.16 are kept as the incident record; §9.16 is the current policy.
+> Also drawn on: `docs/GRID_PRICE_INVARIANT.md`, `docs/COW_INVARIANTS.md`,
+> `docs/ORDER_LIFECYCLE.md`.
 > Generic terms only — no live markets, accounts, or order ids.
 >
 > **Scope / snapshot:** v1.0.0 → v1.7.1 (`2a85a501`, 2026-11-04), extended through the
@@ -17,8 +22,9 @@
 > review, §9.13 records the post-1.7.3 out-of-spread incident and its fixes, and §9.14
 > records the LAST-FILL-GUARD audit-side defect and the post-1.0 residuals; §9.16
 > records the fill-authoritative counter policy that supersedes the refusal machinery
-> described in §9.12/§9.13/§9.15 (as design intent — the amending change is in flight).
-Extended for the v1.7.4 → v1.8.0 regression arc (commit `efa313bd`, 2026-12-01):
+> described in §9.12/§9.13/§9.15 (implemented; cleanup complete — see §9.16).
+Extended for the v1.7.4 → v1.8.0 regression arc (commit `3d145a49`, 2026-12-01;
+> the same-subject `efa313bd` is not on this branch):
 cross-bot fill-credit leak skip, honest fund-recovery gating, startup-align credit
 rollback, queued-fill deferral, COW phase-tagged vanished-target counters, unmatched-
 warning downgrade, and heal enabled for solo accounts (see `CHANGELOG.md` / `EVOLUTION.md`).
@@ -66,6 +72,7 @@ warning downgrade, and heal enabled for solo accounts (see `CHANGELOG.md` / `EVO
   - 9.14 Fix plan — LAST-FILL-GUARD audit-side defect and post-1.0 residuals
    - 9.15 Post-v1.7.3 propagation fixes: guard generation and gate ownership
    - 9.16 Fill-authoritative policy: every fill is market evidence, one counter per fill
+   - 9.17 Pricing-geometry signature: mode transitions across restarts (2026-12-10)
 - A. Grid-Price Invariant — former failure trace (appendix)
 
 ---

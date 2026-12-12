@@ -630,7 +630,8 @@ market_adapter/
 |   |-- kibana_feed_source.ts      MPA feed candle source
 |   |-- window_cache.ts            shared month-shard candle cache
 |   |-- fetch_cex_synthetic_data.ts  public CEX synthetic-candle seed importer
-|   `-- cex_candle_parsing.ts      CEX OHLC row layouts and parsing
+|   |-- cex_candle_parsing.ts      CEX OHLC row layouts and parsing
+|   `-- cross_pool_candles.ts      cross-pool candle fetch (used by `dexbot tv` cross-pool fallback)
 |-- utils/
 |   |-- chain.ts                   blockchain query helpers
 |   |-- adapter_client.ts          inter-process credential daemon client
@@ -642,6 +643,7 @@ market_adapter/
 |   |-- data_discovery.ts          data directory auto-discovery + shard-family assembly
 |   |-- atomic_write.ts            atomic file write utility
 |   |-- dynamic_grid_snapshot.ts   dynamic grid snapshot helpers
+|   `-- cross_candles.ts           cross-pool candle route/merge helpers
 |-- data/                          runtime candle caches and exports
 `-- state/                         runtime state, centers, and lock file
 ```
@@ -972,13 +974,16 @@ the built-in presets is:
 
 | Preset | Candles | Days |
 |--------|---------|------|
-| `AMA1` | `1,602` | `66.8` |
-| `AMA2` | `1,677` | `69.9` |
-| `AMA3` | `1,764` | `73.5` |
-| `AMA4` | `1,844` | `76.8` |
+| `AMA1` | `1,594` | `66.4` |
+| `AMA2` | `1,669` | `69.5` |
+| `AMA3` | `1,756` | `73.2` |
+| `AMA4` | `1,853` | `77.2` |
 
 These totals include the ER buffer, the convergence window, and the default
-9-bar lookback used by the dynamic-weight logic. If the candle timeframe is
+1-bar lookback (`DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS: 1`) used by the
+dynamic-weight logic. Recompute after changing presets or
+`AMA_CONVERGENCE_ER_AVG` — `getAmaWarmupBars` in
+`market_adapter/core/strategies/ama.ts` is the source of truth. If the candle timeframe is
 not 1 hour, scale the total by the candle duration.
 
 **How `slowPeriod` affects the warm-up:** the estimate blends the smoothing

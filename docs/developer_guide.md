@@ -659,7 +659,7 @@ if (Math.abs(order.size - expected) <= slack) {
 ```javascript
 // Only place orders that are truly safe
 const ordersToPlace = orders.filter(o =>
-    isOrderHealthy(o, minSize) && !isOrderPlaced(o)
+    isOrderHealthy(o.size, o.type, assets, idealSizeFor(o)) && !isOrderPlaced(o)
 );
 ```
 
@@ -1100,52 +1100,13 @@ The bot performs a **Periodic Configuration Refresh** (every 4 hours by default)
 
 ## Debt Policy Configuration
 
-Bots can declare a `debtPolicy` block for native MPA and credit-offer workflows.
-
-### Example `debtPolicy`
-
-```json
-{
-  "name": "credit-bot-1",
-  "debtPolicy": {
-    "lending": [
-      {
-        "asset": "HONEST.USD",
-        "collateralAsset": "BTS",
-        "type": "mpa",
-        "maxBorrowAmount": 1000,
-        "maxCollateralAmount": 25000,
-        "minCollateralRatio": 2.0,
-        "maxCollateralRatio": 2.5,
-        "targetCollateralRatio": 2.2,
-        "minCollateralIncreaseThreshold": 5
-      },
-      {
-        "asset": "HONEST.CNY",
-        "collateralAsset": "BTS",
-        "type": "creditOffer",
-        "allowedOfferIds": ["1.18.42"],
-        "disallowedDealIds": ["1.22.5", "1.22.12"],
-        "maxBorrowAmount": 1000,
-        "maxCollateralAmount": 25000,
-        "maxFeeRatePerDay": 0.001,
-        "maxCollateralRatio": 2.5,
-        "minCollateralIncreaseThreshold": "5%",
-        "autoReborrow": true,
-        "autoRepay": 2
-      }
-    ]
-  }
-}
-```
-
-### Key Rules
-- No separate runtime switch — active when `debtPolicy.lending` is present, non-empty, and each item declares `collateralAsset`
-- Credit and MPA checks run from the dedicated credit watchdog interval
-- Every successful CR adjustment triggers a grid rebuild via `requestGridReset()`
-- Runtime policy enforces `maxFeeRatePerDay`, `maxCollateralRatio`, `allowedOfferIds`, `disallowedDealIds` (reborrow only), `maxBorrowAmountPerOperation` (per-op cap with oversized-deal splitter), and allowed assets before broadcasting
-- **Collateral switching**: Changing `lendingItem.collateralAsset` on a `creditOffer` item causes the proactive expiry reborrow to switch the deal's collateral to the new asset (requires the offer to accept it). MPA collateral is fixed.
-- Full usage details live in [MPA and Credit Usage](MPA_CREDIT_USAGE.md)
+Bots declare native MPA / credit-offer workflows via a `debtPolicy` block
+(active when `debtPolicy.lending` is present, non-empty, and each item
+declares `collateralAsset`; every successful CR adjustment triggers a grid
+rebuild via `requestGridReset()`). The full field reference, example config,
+per-item rules (including collateral switching), and runtime policy
+enforcement live in [MPA and Credit Usage](MPA_CREDIT_USAGE.md) — that doc
+is canonical; do not duplicate its examples here.
 
 ---
 
@@ -1239,18 +1200,9 @@ runTests();
 ## Testing Strategy
 
 ### Test Files
-Located in `tests/` (with `helpers/` subdirectory):
-- `test_accounting_logic.ts` - Fund calculation and accounting tests
-- `test_grid_logic.ts` - Grid creation, sizing, and divergence tests
-- `test_manager.ts` / `test_manager_logic.ts` - State management and COW tests
-- `test_sync_logic.ts` - Blockchain synchronization tests
-- `test_strategy_logic.ts` - Rebalancing and rotation logic
-- `test_bts_fee_logic.ts` - BTS fee deduction and settlement
-- `test_market_adapter_signal_gates.ts` - Market adapter signal validation
-- `test_dynamic_weight_override_wiring.ts` - Dynamic weight config wiring
-- `test_cr_planner.ts` - Collateral ratio planner tests
-- `test_dexbot_credit_wiring.ts` - Credit runtime integration tests
-- `test_credential_daemon.ts` / `test_credential_session_cache.ts` - Credential security tests
+Located in `tests/` (helpers in `tests/helpers/`). The category map lives in
+[tests/README.md](../tests/README.md) — this guide does not re-list files
+(a copied list here drifted from the tree repeatedly).
 
 **Run tests**:
 ```bash
@@ -1620,261 +1572,14 @@ console.log('Locked?', manager.isOrderLocked(order.id));
 
 ## Testing Fund Calculations
 
-Fund calculations are critical to system stability. This section covers how the test suite validates fund logic and how to add tests for new features.
-
-### What Gets Tested
-
-The test suite validates the following fund-related behaviors:
-
-**Order State Transitions:**
-```javascript
-✓ VIRTUAL → ACTIVE → PARTIAL lifecycle
-✓ Fund movement between pools during transitions
-✓ Index consistency during state changes
-✓ Invariant preservation during transitions
-```
-
-**Fund Pool Integrity:**
-```javascript
-✓ virtual.buy + virtual.sell = sum of all VIRTUAL orders
-✓ committed.chain.buy = sum of ACTIVE orders with orderId
-✓ committed.grid.buy = sum of ACTIVE + PARTIAL orders
-✓ available.buy = max(0, chainFree - virtual - cache - fees)
-```
-
-**Critical Invariants:**
-```javascript
-✓ Invariant 1: chainTotal = chainFree + chainCommitted
-✓ Invariant 2: available ≤ chainFree
-✓ Invariant 3: gridCommitted ≤ chainTotal
-```
-
-**Edge Cases:**
-```javascript
-✓ Zero-size orders
-✓ Very large orders (precision handling)
-✓ Multiple concurrent state changes (atomicity)
-✓ Fund deductions and additions
-```
-
-### Running Tests
-
-```bash
-# All tests (native assert)
-npm test
-
-# Specific logic area
-node dist/tests/test_accounting_logic.js
-
-# Specific integration test
-node dist/tests/test_fills.js
-```
-
-### Understanding Test Structure
-
-Tests use a consistent pattern for fund validation. They use native `assert` with `console.log` blocks (no Jest dependency):
-
-```javascript
-const assert = require('assert');
-async function runTests() {
-    console.log(' - Testing virtual funds from VIRTUAL orders...');
-
-    // Setup manager with known initial state
-    const manager = new OrderManager(config);
-    await manager.setAccountTotals({ buy: 10000, sell: 100 });
-    manager.resetFunds();
-
-    {
-        // Add VIRTUAL order
-        await manager._updateOrder({
-            id: 'virtual-1',
-            state: ORDER_STATES.VIRTUAL,
-            type: ORDER_TYPES.BUY,
-            size: 500,
-            price: 100
-        });
-
-        // Assert fund pool updated
-        assert.strictEqual(manager.funds.virtual.buy, 500);
-        assert(manager.funds.total.grid.buy >= 500);
-    }
-
-    console.log('Virtual funds tests passed.');
-}
-```
-
-### Key Test Files
-
-| File | Purpose |
-|------|---------|
-| `tests/test_strategy_logic.ts` | Rebalancing, placement, rotation |
-| `tests/test_accounting_logic.ts` | Fund tracking, fees, precision |
-| `tests/test_grid_logic.ts` | Grid creation, sizing, divergence |
-| `tests/test_manager_logic.ts` | State machine, indexing |
-| `tests/test_sync_logic.ts` | Blockchain reconciliation | Startup reconcile is `tests/test_grid_reconcile*.ts` |
-
-### Adding Tests for Fund-Related Features
-
-When adding features that affect funds, follow this checklist:
-
-**1. Identify Fund Impact**
-```javascript
-// What fund pools are affected?
-// - virtual (VIRTUAL orders)
-// - committed.chain (ACTIVE orders with orderId)
-// - committed.grid (ACTIVE + PARTIAL orders)
-// - available (available pool)
-// - available (spending power)
-```
-
-**2. Create Test Case**
-```javascript
-console.log(' - Testing [action] updates [fund pool]...');
-{
-    // Setup
-    const initialFunds = manager.funds[poolName][side];
-
-    // Action
-    await performAction();
-
-    // Assert
-    const finalFunds = manager.funds[poolName][side];
-    assert.strictEqual(finalFunds, expectedValue);
-    assertOrdersStructurallySound(manager);  // Order Map structurally sound?
-}
-```
-
-**3. Verify Invariants**
-```javascript
-// After your action, verify invariants
-assert(
-    manager.funds.total.chain.buy ===
-    manager.funds.chainFree.buy + manager.funds.committed.chain.buy
-);
-```
-
-**4. Test Edge Cases**
-```javascript
-// Test with:
-✓ Zero funds available
-✓ Very large orders (precision)
-✓ Multiple concurrent updates
-✓ State transitions
-```
-
-### Common Test Patterns
-
-**Pattern 1: Batch Fund Updates**
-```javascript
-manager.pauseFundRecalc();  // Batch mode
-await manager._updateOrder(order1, 'test-batch', { skipAccounting: false, fee: 0 });
-await manager._updateOrder(order2, 'test-batch', { skipAccounting: false, fee: 0 });
-await manager._updateOrder(order3, 'test-batch', { skipAccounting: false, fee: 0 });
-manager.resumeFundRecalc();  // Recalc once
-
-// Verify final state
-assert.strictEqual(manager.funds.total.grid.buy, order1.size + order2.size + order3.size);
-```
-
-**Pattern 2: Fund Transitions**
-```javascript
-// VIRTUAL → ACTIVE
-await manager._updateOrder({
-    id: 'order-1',
-    state: ORDER_STATES.VIRTUAL,
-    size: 500,
-    price: 100
-}, 'test-setup');
-
-const virtualBefore = manager.funds.virtual.buy;
-
-await manager._updateOrder({
-    id: 'order-1',
-    state: ORDER_STATES.ACTIVE,
-    orderId: 'chain-001',
-    size: 500,
-    price: 100
-}, 'test-transition');
-
-// Verify movement
-assert(manager.funds.virtual.buy < virtualBefore);
-assert(manager.funds.committed.chain.buy > 0);
-```
-
-**Pattern 3: Atomicity Check**
-```javascript
-// Verify operation is atomic (no partial state)
-manager.lockOrders(['order-1']);
-try {
-    // Perform operation
-    await fundDependentOperation();
-    // Check state consistency
-    assertOrdersStructurallySound(manager);
-} finally {
-    manager.unlockOrders(['order-1']);
-}
-```
-
-### Recent Test Coverage
-
-The test suite provides comprehensive coverage of fund calculations and rebalancing logic:
-
-**Key Areas Tested:**
-- ✅ VIRTUAL order placement with zero available pool
-- ✅ PARTIAL order updates during rebalancing
-- ✅ Grid divergence detection with stale cache
-- ✅ BoundaryIdx persistence and recovery
-- ✅ BUY side geometric weighting
-- ✅ Real-time commitment accounting (CacheFunds removed)
-- ✅ Rotation completion and skip prevention
-- ✅ Fee calculation with isMaker parameter
-- ✅ Market and blockchain taker fees
-- ✅ Fund precision and delta validation
-
-**Running Tests**:
-```bash
-# Test strategy rebalancing
-node dist/tests/test_strategy_logic.js
-
-# Test grid divergence
-node dist/tests/test_grid_logic.js
-
-# Test accounting precision
-node dist/tests/test_accounting_logic.js
-
-# Run full suite
-npm test
-```
-
-See [tests/README.md](../tests/README.md) for detailed test coverage documentation.
-
-### Debugging Fund Issues in Tests
-
-If a test fails due to fund calculation issues:
-
-```javascript
-// 1. Print fund state
-console.log('Fund state:', JSON.stringify(manager.funds, null, 2));
-
-// 2. Check invariants
-console.log('Invariants valid?', manager.accountant._verifyFundInvariants(
-    manager,
-    ...values
-));
-
-// 3. Trace order state
-manager.orders.forEach(order => {
-    console.log(`Order ${order.id}: state=${order.state}, size=${order.size}`);
-});
-
-// 4. Check index consistency
-assertOrdersStructurallySound(manager);  // throws if any order entry is corrupt
-
-// 5. Examine specific fund pool
-console.log('Virtual buy:', manager.funds.virtual.buy);
-console.log('Committed buy:', manager.funds.committed.grid.buy);
-console.log('Available buy:', manager.funds.available.buy);
-```
+Fund-logic test coverage (order-state transitions, fund pools, fee
+accounting, invariant preservation) is documented in
+[tests/README.md](../tests/README.md) and the contract in
+[FUND_MOVEMENT_AND_ACCOUNTING.md](FUND_MOVEMENT_AND_ACCOUNTING.md). To add a
+fund test: mirror an existing `tests/test_*accounting*` / `test_*fee*` file
+under the harness in `tests/helpers/`, assert on `funds.available` /
+committed pools after the transition under test, and run
+`npm run build:tests && node dist/tests/<your-test>.js` (or full `npm test`).
 
 ---
 

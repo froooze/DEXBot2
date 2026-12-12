@@ -177,9 +177,11 @@ the **bot** recovers transparently from `modules/key_store.ts`:
    daemon PID, and sends `SIGHUP` to the daemon to trigger a policy reload.
 3. Bot fetches a fresh `sessionId` via `probe-account`.
 4. Bot injects the new `sessionId` into the `signingToken`.
-5. For `SOURCE_AUTH_DENIED` only, the bot sleeps 500ms so the daemon's
-   `SIGHUP`/`fs.watch` policy reload settles before replaying; for a plain
-   `SESSION_EXPIRED` no sleep is needed.
+5. For `SOURCE_AUTH_DENIED` only, the bot first reloads `botHmacSecret`
+   from disk (`credentialPolicy.loadBotHmacSecret`, `key_store.ts`) when it
+   changed, then sleeps 500ms so the daemon's `SIGHUP`/`fs.watch` policy
+   reload settles before replaying; for a plain `SESSION_EXPIRED` no sleep
+   is needed.
 6. Bot replays the pending operation.
 
 On the daemon side, `SIGHUP` only triggers a strict reload of
@@ -380,9 +382,18 @@ At startup, `unlock` scans for credential daemons left by a different user or a
 stale session. If a foreign daemon is found (wrong UID or mismatched runtime
 directory):
 
+Ownership is tri-state (`readOwnedCredentialDaemonPid`,
+`modules/launcher/foreign_cred_daemon.ts`): `owned` (matches this session),
+`not-owned` (stale/absent or positively another session's), and `unknown`
+(non-ENOENT read failure or unreadable process argv). Only on a positive
+`not-owned` verdict:
+
 - The foreign daemon is gracefully terminated.
 - Its socket, ready file, and runtime artifacts are cleaned up.
 - A fresh daemon is started under the correct user context.
+
+On `unknown` the PID file is preserved and nothing is killed or unlinked —
+an unreadable owner is never treated as proof of a foreign daemon.
 
 This prevents credential cross-contamination when switching between user
 accounts or after an unclean exit.

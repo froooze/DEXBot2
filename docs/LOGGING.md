@@ -63,7 +63,15 @@ The default `LOG_LEVEL` is `"info"`. For production or minimal output, set to `"
 
 ## Logging Categories
 
-6 independently enablable categories:
+> **Implementation status (read first):** the six categories below are defined
+> in `modules/constants.ts` (`LOGGING.CATEGORIES`) but are **not yet consumed**
+> by the logger — `Logger.log()` filters only by severity level (and the
+> global floor). Toggling `categories.*.enabled` currently has no effect on
+> output. The defaults in the table match the constants; treat the toggles as
+> reserved for a future logger revision, and use `LOG_LEVEL` (below) as the
+> working volume knob today.
+
+6 defined categories (defaults only — see status note above):
 
 | Category | Default Level | Default | Purpose |
 |----------|--------------|---------|---------|
@@ -74,7 +82,11 @@ The default `LOG_LEVEL` is `"info"`. For production or minimal output, set to `"
 | **errorWarnings** | warn | on | Critical issues, all errors and warnings |
 | **edgeCases** | warn | on | Unusual conditions that don't cause errors |
 
-### Production config (-90%)
+### Production config (quiet)
+
+The working lever today is `LOG_LEVEL` — the `categories` block below is
+accepted in config but not yet enforced (see status note above), so it is
+shown for forward-containment only and must not be relied on for volume:
 
 ```json
 {
@@ -151,7 +163,7 @@ The default `LOG_LEVEL` is `"info"`. For production or minimal output, set to `"
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `enabled` | `true` | Enable/disable rotation |
+| `enabled` | `true` | **Not consumed** — rotation cannot be disabled via config; `_drainQueue` always rotates. Accepted in config but ignored by `modules/order/logger.ts` |
 | `maxSize` | 1.1GB | **Total** disk budget for all log files (current + rotated). Per-file limit = `maxSize / (maxFiles + 1)`. |
 | `maxFiles` | `10` | Rotated files to keep; older files pruned |
 
@@ -169,7 +181,10 @@ pm2 set pm2-logrotate:retain 10
 
 ## JSON Structured Output
 
-When enabled, each `log()` call writes a JSON line to the log file:
+When enabled outside PM2, each `log()` call writes a JSON line to the log
+file **instead of** the plain-text line. Under PM2 the logger's own file
+writes are suppressed entirely (PM2 owns the files), so neither JSON nor
+text file output occurs:
 
 ```json
 {"timestamp":"2026-06-12T10:30:00.123Z","level":"INFO","category":"DEXBot","message":"Fill processed: 100 OPEN @ 0.5432","correlationId":"fill-abc-123"}
@@ -415,8 +430,10 @@ If the message recurs across many cycles **without any new fills being detected*
 ## FAQ
 
 **Q: How much output reduction can I expect?**
-- Standard config: 40-50%
-- Production config: 90%+
+- Standard config: 40-50% (level + change-tracking)
+- Production (`LOG_LEVEL: warn`): the `warn` floor drops `debug`/`info`
+  volume; the oft-quoted 90%+ figure also assumed the not-yet-enforced
+  category toggles above — do not budget on it until categories are wired up
 - Debug config: 0% (all logs)
 
 **Q: Do I need to change my code?**

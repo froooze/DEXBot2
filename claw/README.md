@@ -162,6 +162,12 @@ npm run service:position-watch -- --account your-account
 npm run pm2:start
 ```
 
+Note: the direct `service:position-watch` invocation honours `--account`,
+but the PM2 app (`claw/ecosystem.config.cjs`) is defined with no args — under
+PM2 the account comes from the `BITSHARES_ACCOUNT` environment variable, not
+from a CLI flag. (All `npm run` commands in this README run from `claw/` —
+they are defined in `claw/package.json`, not the root one.)
+
 ## Skill Packs
 
 The `skills/` tree is intentionally split by responsibility:
@@ -169,6 +175,8 @@ The `skills/` tree is intentionally split by responsibility:
 - `bitshares-guide` is presentation-only and should stay free of operational instructions.
 - `margin-trading` is concept-reference only and should stay free of launcher or deployment content.
 - `launcher-ops` owns PM2 startup, `unlock`, `--claw-only`, Docker-friendly startup, and launcher validation.
+- `trend-detection` is the concept-reference pack for the trending/regime tooling.
+- `memu-memory` is the presentation/memory-integration pack.
 
 Shared boundary notes live in `skills/shared/references/skill-boundaries.md`.
 
@@ -483,25 +491,9 @@ The decision loop (`modules/decision_loop.ts`) is exposed as a module API. Its `
 
 ## Bot Settings
 
-Read, preview, and apply DEXBot2 bot settings through the locked profile adapter. Settings writes are serialized through the profile lock, ensuring concurrent updates do not clobber each other. The recalc trigger is written atomically after each apply.
-
-Inspect the default policy:
-
-```bash
-npm run claw:bridge -- bot-settings --payload '{"botRef":"default"}'
-```
-
-Preview an update without applying:
-
-```bash
-npm run claw:bridge -- bot-settings-preview --payload '{"botRef":"default","patch":{"weightDistribution":{"sell":0.7,"buy":0.4}}}'
-```
-
-Apply the update and write the recalc trigger:
-
-```bash
-npm run claw:bridge -- bot-settings-apply --payload '{"botRef":"default","patch":{"weightDistribution":{"sell":0.7,"buy":0.4}}}'
-```
+See [Bot Settings](#bot-settings) under Shared Bridge — read/preview/apply
+run through the locked profile adapter (serialized writes, atomic recalc
+trigger after each apply). (This section used to repeat that block verbatim.)
 
 ## High-Level Actions
 

@@ -54,7 +54,7 @@ These docs fall into three tiers:
 - **Purpose**: Exposes BitShares capabilities and DEXBot2 infrastructure through JSON/CLI bridges, MCP, and runtime-native skill packaging for OpenClaw and compatible runtimes (see [claw/README.md](../claw/README.md) for the full list).
 - **API Boundary**: Responsibility split between the AI decision layer and the DEXBot2 execution substrate ([AI_BOT_LIBRARY_API.md](../claw/docs/AI_BOT_LIBRARY_API.md))
 - **Tuning Reference**: Practical grid-tuning baselines ([DEXBOT2_TUNING_CHEAT_SHEET.md](../claw/docs/DEXBOT2_TUNING_CHEAT_SHEET.md))
-- **Position Management**: Short-position tracking, position health monitoring (3-zone CR model), and shared CR planning via `cr_planner.ts`
+- **Position Management**: Short-position tracking, position health monitoring (3-zone CR model); shared CR planning lives in root `modules/cr_planner.ts` (no claw module imports it)
 - **Skills**: Presentation-only, concept-reference, and launcher-orchestration skill packs for bitshares-guide, margin-trading, launcher-ops, memu-memory, trend-detection, and shared references
 
 ## Operational & Security
@@ -74,7 +74,7 @@ These docs fall into three tiers:
 
 ### 📉 [AMA-Slope Window](AMA_SLOPE_WINDOW.md)
 *Why the Huber slope window is 16h and gated by a 4-bar persistence check.*
-- **Decision**: `DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS` 20 → 16, `AMA_SLOPE_PERSIST_ENABLED` false → true (`AMA_SLOPE_PERSIST_BARS` initially 3, raised to 4 on 2026-12-02)
+- **Decision**: `DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS` 20 → 16 originally, since reduced to the shipped `1`; `AMA_SLOPE_PERSIST_ENABLED` true (`AMA_SLOPE_PERSIST_BARS` now `5`, EMA α=0.077)
 - **Rationale**: shorter, more responsive window plus the persistence gate cuts slope-reset churn (~35%) and whipsaw without changing the estimator
 - **Evidence**: measured reset/lag/whipsaw table from a live 1h pool via `backtest_ama_slope_huber.ts`
 
@@ -90,7 +90,7 @@ These docs fall into three tiers:
 - **5 Severity Levels**: `debug`, `info`, `warn`, `error`, `critical`.
 - **Rotation**: Size-based (1.1GB total budget default), auto-prune (10 rotated files).
 - **JSON Output**: Structured lines for log aggregators (opt-in).
-- **Categories**: 6 independently enablable category groups.
+- **Categories**: 6 defined category groups (not yet consumed by the logger — see LOGGING.md implementation-status note).
 - **Change Detection**: Skips redundant logs (40-50% reduction).
 - **Batch Processing Logs**: Fill batching, recovery retry, and orphan-fill deduplication messages.
 - **Fill History Scans**: The `Subscriptions` logger emits `fetchFillHistoryEntries: maxPages (X) reached` at `debug` level when the history scan hits its page cap — normal on busy accounts; see LOGGING.md for the `--partial-operations` diagnostic.
@@ -141,7 +141,7 @@ These docs fall into three tiers:
 ### 🔒 [COW Invariants](COW_INVARIANTS.md)
 *Stable theory contract for COW pipeline.*
 - **Non-negotiable invariants**: Master immutability, commit atomicity, projection rules, accounting separation
-- **Subsystem Scope**: 15 `INV-*` prefix groups mapping each invariant to its runtime subsystem
+- **Subsystem Scope**: 16 `INV-*` prefix groups mapping each invariant to its runtime subsystem (`INV-FILL` defined in FILL_PIPELINE.md)
 - **Change Policy**: Required steps for an intentional invariant change — same-PR doc update, rationale, and regression tests
 
 ### 🧭 [Order Lifecycle Registry](ORDER_LIFECYCLE.md)
@@ -227,7 +227,7 @@ These docs fall into three tiers:
 
 ### 📏 [DEXBot2 vs the Power-Law Liquidity Curve](DEXBOT2_VS_POWER_LAW_CURVE.md)
 *Design proposal comparing DEXBot2's weight + range allocation with AMM liquidity curves.*
-- **Scope**: Constant-product, weighted-geometric-mean, and Reciprocal-CES curves vs the bot's order-book allocation
+- **Scope**: Constant-product, weighted-geometric-mean, CES (single/dual-ρ), AB pool, and StableSwap curves vs the bot's order-book allocation
 - **Audience**: Protocol designers evaluating an AMM that reproduces DEXBot2's allocation
 
 ### 🧮 [DEXBot vs DEXBot2 Comparison](DEXBOT_COMPARISON.md)

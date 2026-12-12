@@ -114,12 +114,13 @@ This is the number of live orders kept near the market on each side.
 These define the outer range of the grid.
 
 - make the range only as wide as needed for the expected move until the next reset
-- `3x` is a conservative default, not a target
+- the shipped default is `2x` (`minPrice`/`maxPrice: "2x"` in
+  `modules/constants.ts`) — a competitive starting point, not a target width
 - mature and frequently reset markets often do not need that much width
 - wider ranges make sense only if the bot must survive larger drift between resets
-- practical range bands:
+- practical range bands (editor legend: green ≥2x, yellow ≥1.55x, orange 1.4x–1.55x, red <1.4x):
   - below `2x` = very competitive
-  - around `2x` = competitive
+  - around `2x` = competitive (shipped default)
   - around `3x` = conservative
   - above `3x` = very conservative
 - treat range ratio as a slow-moving setting driven by former price action, not a fast tactical knob
@@ -213,7 +214,7 @@ For a conservative starting point:
 - `targetSpreadPercent: 2.0`
 - `coreOrders: 20 / 20`
 - `weightDistribution: 1.0 / 1.0` — the shipped default (mountain); flatten toward `0.5 / 0.5` only if you deliberately want a flatter ladder
-- `minPrice` and `maxPrice`: as narrow as the expected drift allows, not blindly `3x`
+- `minPrice` and `maxPrice`: as narrow as the expected drift allows; shipped default `2x`, not blindly wider
 
 For a more competitive market:
 

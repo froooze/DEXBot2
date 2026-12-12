@@ -11,7 +11,8 @@
 > safe to do now is the four-item **bug-only queue** in §4 — see the
 > **Review verdict** table there for the reasoning per item. Status of that queue:
 > B1, B3 and B4 are fixed in this commit (no behaviour change beyond B1's reset),
-> and B2 is resolved as a comment correction (route a). No P3–P5 code was touched.
+> and B2 was resolved by landing route (b) (`pipelineSource` — `tests/test_reconcile_pipeline_source.ts`);
+> B5 (post-v1.7.3 tracked-fill/counter gaps, `dcfc7319`) is also closed. No P3–P5 code was touched.
 >
 > **Baseline:** `71eb39ba` (`test`, 2026-11-04), the last production-code commit. The
 > ratchet was introduced in `b2f43d8a`; `e92b27da` is the doc integration that follows it,
@@ -53,7 +54,7 @@ consumer that carries the invalidating evidence exists (C4 → P3/P4).
 
 ## 2. Contract
 
-### 2.1 The six stages
+### 2.1 The stages (six numbered stages; chain read and observe bookend them)
 
 ```
 chain read ──► ingest ──► ledger ──► pivot/geometry ──► plan ──► lease ──► commit ──► observe
@@ -350,7 +351,7 @@ The recovery request log now distinguishes "unreadable" from an actual duplicate
 ### P4 — Epoch fence (5 d, depends on P3)
 
 - **Current state (verified `71eb39ba`):** not started. No `gridEpoch` exists, and even the
-  log-only pre-step is missing — `replanStaleBatch` (`modules/dexbot_cow_runtime.ts:3543`)
+  log-only pre-step is missing — `replanStaleBatch` (`modules/dexbot_cow_runtime.ts:3605`)
   logs the reason string only, not the four signals; `recon_fuzz` has no
   `mutate-before-commit` op.
 - Before the fence lands: log the "proceed anyway" branch once per batch with its four
@@ -420,7 +421,7 @@ key builder, the applied-amount boolean, the dead boolean wrapper.
 | **D5** fail-closed escalation | **B** — block, escalate after N cycles | an indefinitely blocked trader is not acceptable; C (whitelist) is the fail-open bug | A risks an indefinite stall; C re-opens the bug |
 | **D6** timer-removal scope | **B (amended)** — four fill-path windows | the other two are placement/broadcast policy | removing them without evidence trades a timer for a lost-state bug |
 | **D7** epoch scope | **A** — grid only | no evidence a second number is needed; P4's fuzz op will say | adds a second fence before the first is proven |
-| **D8** single consumer location | **B** — new `dexbot_fill_pipeline.ts` | `fill_runtime` is already ~1,700 lines; the boundary stays review-visible | the runtime becomes the pipeline and ingest loses its name |
+| **D8** single consumer location | **B** — new `dexbot_fill_pipeline.ts` | `fill_runtime` is already ~2,240 lines; the boundary stays review-visible | the runtime becomes the pipeline and ingest loses its name |
 | **D9** contract strictness | **A** — ratchet test | the tree proves review discipline alone does not hold (C1, C5) | the contract becomes prose again |
 | **D10** pivot representation | **B** — keep two representations | the generation-scoped live pivot (`_lastFilled*` + `lastFillPivotSource`) is authoritative in memory and may be book-seeded, in which case it must not persist; the bot-scoped last fill (`_lastMarketFill*`) must survive an automatic grid regeneration and feeds the spread floor; an explicit `dexbot reset` is the one operator override that clears both representations | an event log replaces two explicit representations with replay/prune state and re-opens the clock-inheritance class |
 | **D11** "the band" | **B** — one live gate, three named layers | live orders/geometry decides; batch rails, analyzer buckets and `_spreadCountKnown` describe different layers | collapsing them makes at least one consumer wrong; the defect is the shared word |
@@ -492,6 +493,8 @@ B4 is a declaration.
 | 2026-11-04 | grid arc (`8238e904`, `71eb39ba`) | Not fill-pipeline phases: rebuild/load boundary is anchored to the last fill, and the fund-constrained spread repair rotates any unfunded tightening candidate (orphaned rail slots included). The fill contract is unchanged; baseline moved past them. |
 | 2026-11-04 | review at `71eb39ba` (docs only) | Verdict recorded: P0–P2 stay closed; P3–P5 and the D2 flip are deferred refactors with their own stop conditions; the four-item bug-only queue is split out with file references. No production code touched. |
 | 2026-11-04 | bug-only queue (this commit) | B1: reset `noteGridUpdateBlockers` on the trigger-less path (+ `test_targeted_drift_reconcile` case); B3: read-only `gc:false` intent comment (+ `test_grid_update_blockers` [4] case); B4: `_gridUpdateBlockedCycles` declared/initialised; B2(a): the reconcile gate comment now names what a bare manager can see. No credit, order-count, sizing or boundary change; P3–P5 untouched. |
+| 2026-11-19 | `c2bebf4c` | B2 route (b) landed: `options.pipelineSource` passed to `_reconcileStartupSide` so the startup/targeted reconcile gate sees the real fill queue (supersedes the B2(a) comment-only step above; pinned by `tests/test_reconcile_pipeline_source.ts`). B5 also closed here. |
+| 2026-11-30 | `dcfc7319` | Tracked-fill/counter gaps closed: tracked-drain accounting errors no longer silently dropped, null-price proof gate made bidirectional, pass-1 blockless debt aliasable by the history writer, owed counters survive restart via the snapshot row (§2.3). Growth gate (§2.3 note) pins the single-owner surface. |
 
 Gates at `e92b27da`: `npm test` 357/357 non-live files, 14 live skipped; `npm run test:live`
 executes the live set (366 pass, 5 diagnostics need a configured account in this

@@ -33,8 +33,8 @@ Tools that inspect DEXBot trading behavior and the market data it operates on. O
 | [`analyze_volatility.ts`](#volatility-analyze_volatilityts) | "Both weights clipped too hard / not enough?" | `dexbot vol <bot-key>` |
 | [`analyze_regime.ts`](#supporting-sub-signals) | "Is the trend/chaos gate too aggressive?" | `node dist/analysis/analyze_regime.js --bot-key <bot-key>` |
 | [`analyze_kalman.ts`](#supporting-sub-signals) | "Is Kalman's contribution to the blend right?" | `node dist/analysis/analyze_kalman.js --bot-key <bot-key>` |
-| [`ama_fitting/`](#ama-fitting) | "Which AMA preset fits this market?" | `node dist/analysis/ama_fitting/optimizer_high_resolution.js --data <lp-file>` |
-| [`bot_fitting/`](#bot-fitting) | "What spread / increment / ratio for my grid?" | `node dist/analysis/bot_fitting/backtest_ama_sweep.js --data <lp-file>` |
+| [`ama_fitting/`](#ama_fitting) | "Which AMA preset fits this market?" | `node dist/analysis/ama_fitting/optimizer_high_resolution.js --data <lp-file>` |
+| [`bot_fitting/`](#bot_fitting) | "What spread / increment / ratio for my grid?" | `node dist/analysis/bot_fitting/backtest_ama_sweep.js --data <lp-file>` |
 
 > `<account-id>` = a BitShares `1.2.x` account ID or name. `<bot-key>` = a key from `profiles/bots.json`. `<lp-file>` = a JSON file under `market_adapter/data/lp/<pair>/lp_pool_<id>_<interval>.json`.
 
@@ -461,6 +461,7 @@ dexbot tv 133                     # pool by id
 dexbot tv <pool-token-symbol>     # pool by its LP share-asset symbol
 dexbot tv TOKENA/TOKENB
 dexbot tv BTS/HONEST.USD --feed   # opt-in: MPA price-feed history instead of market candles
+dexbot tv <target> --serve        # live-refresh localhost server (`scripts/tv_serve.ts`); `--port N` to pick the port
 # Manual: bot-key (auto-resolves candle file and AMA settings)
 npm run analysis:tradingview -- --source market_adapter --bot-key <bot-key>
 
@@ -591,6 +592,9 @@ Shared analyzers and chart renderers for the dynamic-weight signal path. Core en
 | `permutation_entropy_analyzer.ts` | Re-export shim → `market_adapter/core/signals/permutation_entropy_analyzer.ts` |
 | `volatility_chart_generator.ts` | ATR volatility / symmetric shift chart generator |
 | `regime_chart_generator.ts` | Regime classification chart generator |
+| `benchmark_ama_slope_smoothing.ts` | AMA-slope smoothing benchmark (`npm run analysis:smoothing-bench`) |
+| `backtest_ama_slope_huber.ts` | Huber-window lookback backtest for the AMA-slope estimator |
+| `huber_scale_variants.ts` | Research-only Huber scale variants for the canonical slope estimator |
 
 </details>
 
@@ -611,6 +615,7 @@ AMA parameter optimization and comparison tools.
 | `analyze_ama_price_changes.ts` | AMA price-change analysis |
 | `fetch_lp_candles.ts` | LP candle data fetcher |
 | `calibrate_convergence_er.ts` | Calibrate AMA_CONVERGENCE_ER_AVG from LP data |
+| `analyze_lambda_vs_slow.ts` | λ-vs-slow smoothing analysis for fitted AMA presets |
 
 The AMA implementation itself lives at `market_adapter/core/strategies/ama.ts`.
 
@@ -643,6 +648,7 @@ Parameter sweep backtests that simulate grid fills for the AMA winners from `ama
 | `backtest_bot_fitting.ts` | Lightweight sweep across spread / increment / ratio with basic risk scoring |
 | `backtest_ama_sweep.ts` | Persistent grid simulation with fixed-chain-price mechanics, reposition thresholds, and worker-thread parallelization |
 | `shared_utils.ts` | Candle normalization and shared backtest utilities |
+| `backtest_lookback_drawdown.ts` | Lookback → fill-model drawdown backtest (`--lookbacks`, persistent-grid sim) |
 
 ```bash
 node dist/analysis/bot_fitting/backtest_bot_fitting.js \
@@ -664,6 +670,10 @@ Details: [bot_fitting/README.md](bot_fitting/README.md)
 | `discover_bot_accounts.ts` | Discover DEXBot accounts on-chain |
 | `kibana_bot_queries.ts` | Kibana query helpers for bot activity |
 
+`analysis/legacy/` holds the superseded derivative analyzers
+(`analyze_derivatives.ts`, `derivative_analyzer.ts`, `derivative_chart_generator.ts`)
+with its own README — kept for reference, not part of the headline runners.
+
 ## Shared Helpers
 
 | File | Purpose |
@@ -680,6 +690,12 @@ Details: [bot_fitting/README.md](bot_fitting/README.md)
 | `fills_source.ts` | Shared `fill_order` Kibana fetch/query and the static asset-precision table + on-chain cache |
 | `fills_cache.ts` | Per-account month-shard cache for `fill_order` fetches (settled months reused, unsettled tail refreshed); month-shard naming comes from `market_adapter/utils/month_shards.ts` |
 | `pnl_report.ts` | Self-contained HTML PnL renderer: hero, card blocks, metrics grid, realized-lots table |
+| `analyze_args.ts` | Shared command-line parsing for the analysis runners |
+| `pivot_timeline.ts` | Standalone runtime-pivot timeline mirror (LAST-FILL-GUARD state over time) |
+| `worker_pool.ts` | Worker-thread pool shared by the parallel backtests |
+| `resolve_bot_accounts.ts` | Batch account-ID backfill for local bot profiles (`npm run analysis:resolve-accounts`) |
+| `liquidity/` (`liquidity_chain.ts`, `liquidity_chart_generator.ts`, `liquidity_depth_model.ts`, `liquidity_view.ts`) | Liquidity-depth model, chain/pool resolution, chart and view rendering behind `dexbot liquid` |
+| `tradingview/` (`grid_reset_config.ts`, `grid_reset_sim.ts`, `tradingview_uplot_chart_generator.ts`) | Grid-reset replay config/simulation and the uPlot chart generator behind `dexbot tv` |
 
 On-chain account and asset lookups in the fill-based tools go through `account_resolver.ts` / `fills_source.ts` (both built on `chain_pool.ts`): tool scripts must not open their own read-only clients or carry their own node list. The batch backfill `resolve_bot_accounts.ts` is the exception — it reuses the production chain client over one connection.
 
@@ -694,6 +710,8 @@ These npm scripts wrap common analysis runners:
 | `npm run analysis:grid-check` | `node dist/analysis/grid_correction_check.js` |
 | `npm run analysis:liquidity` | `node dist/analysis/analyze_liquidity.js` |
 | `npm run ama:chart:lp-local` | `node dist/analysis/ama_fitting/generate_unified_comparison_chart.js` (chart also auto-generated by optimizer) |
+| `npm run analysis:smoothing-bench` | `node dist/analysis/trend_detection/benchmark_ama_slope_smoothing.js` |
+| `npm run analysis:resolve-accounts` | `node dist/analysis/resolve_bot_accounts.js` |
 
 All accept `--` forwarded flags.
 

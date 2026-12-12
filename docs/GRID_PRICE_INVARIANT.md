@@ -170,7 +170,7 @@ every BUILT op:
   so a dropped CREATE cannot leave the uncertain-broadcast reconcile adopting
   a matched chain order into the wrong slot.
 
-Tested by FG-1..11 (`tests/test_final_pivot_gate.ts`), including the incident
+Tested by FG-1..14 (`tests/test_final_pivot_gate.ts`), including the incident
 replay (FG-2) and the index-remap hygiene (FG-7/FG-11).
 
 ### The pivot rides the grid snapshot
@@ -220,7 +220,7 @@ Rules that keep the mirror honest:
   gate is not silently suppressed by a stale mirror), and `AccountOrders.clearGrid`
   drops the persisted row with the snapshot.
 
-Tested by LFP-1..8 (`tests/test_last_fill_pivot_persistence.ts`) for the
+Tested by LFP-1..10 (`tests/test_last_fill_pivot_persistence.ts`) for the
 store/load round-trip shape gates, null-clears vs undefined no-ops, the
 provenance gate, `fillsAt` preservation, TTL and genesis-mismatch erasure, and
 off-ladder refusal.
@@ -365,7 +365,7 @@ resting grid.
 
 | Event | Action |
 |---|---|
-| Market moves beyond configured bounds | Keep the grid as-is. Do not recenter, rescale, or extend the boundary. **Exception:** an explicit/manual recenter reset may rebuild relative AMA bounds around live market when stale relative bounds no longer cover price; explicit numeric hard bounds are never widened. |
+| Market moves beyond configured bounds | Keep the grid as-is. Do not recenter, rescale, or extend the boundary. **Exceptions:** (a) an explicit/manual recenter reset may rebuild relative AMA bounds around live market when stale relative bounds no longer cover price; (b) live-derived generation auto-recenters via containment (`containmentBaseEligible`, `modules/order/grid.ts`); (c) the pricing-signature / stale-geometry gates (`genesis_policy.ts`, startup runtime) may refuse a stale-generation snapshot. Explicit numeric hard bounds are never widened. |
 | Chain order exists outside the grid range | Hold untouched (`out-of-grid-deferred`). Do not adopt, do not cancel. |
 | Fill occurs while out of bounds | Apply its accounting; do **not** let its price become grid evidence. |
 | A slot *inside* the grid empties | Refill at `priceForSlot(idx)` — **this continues even out of bounds.** |
@@ -470,8 +470,8 @@ genesis was written) can reach it. Given such a snapshot:
 
 `modules/order/genesis_policy.ts` owns the single question "can this snapshot
 have a ladder?" (`resolvePersistedGenesis`) and the policy
-(`resolveOnMissingGenesisPolicy`). Three call sites, one verdict — they cannot
-drift:
+(`resolveOnMissingGenesisPolicy`). Three verdict call sites (plus the
+`loadGenesis` schema row below), one verdict — they cannot drift:
 
 | Site | Mechanism | What it does on a refusal |
 |---|---|---|
@@ -548,7 +548,7 @@ a supported flow.
 - **Keep the tolerance matcher as the E2 fallback** — it is the corruption path
   the invariant exists to close; E2 refuses instead.
 
-## Key constants (`modules/constants.ts`, `TIMING`)
+## Key constants (`modules/constants.ts` — `GRID_LIMITS` and `TIMING` groups)
 
 | Constant | Value | Meaning |
 |---|---|---|
@@ -614,10 +614,10 @@ reported.
   (`tests/test_last_fill_guard.ts`, PIVOT-001..003); the final pre-broadcast
   pivot gate re-checks BUILT ops on a refreshed pivot, drops violators into the
   skipped-slot restore paths, remaps pending indexes on compaction, and never
-  gates cancels or size-updates (`tests/test_final_pivot_gate.ts`, FG-1..11,
+  gates cancels or size-updates (`tests/test_final_pivot_gate.ts`, FG-1..14,
   including the 2026-09-13 stale-pivot incident replay).
 - **Unit:** pivot snapshot round-trip and its restore validation chain
-  (`tests/test_last_fill_pivot_persistence.ts`, LFP-1..8) — shape gates,
+  (`tests/test_last_fill_pivot_persistence.ts`, LFP-1..10) — shape gates,
   provenance, TTL, genesis binding, off-ladder refusal, full-family reset.
 - **Unit:** the missing-genesis policy — T1 adoption, T2/T3/T4 refusals, the
   ratio boundary, policy resolution, `loadGrid` refusing before it mutates

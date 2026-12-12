@@ -25,7 +25,7 @@ rebuild around that snapshot.
 | **Initial AMA Snapshot** | Market adapter | Bot has no accepted AMA `gridCenterPrice` yet | Write `dynamicgrid.json`, then write a trigger file | Full grid resync around the first accepted AMA center |
 | **AMA Center Move** | Market adapter | Current AMA center moves past the configured delta threshold | Write `dynamicgrid.json`, then write a trigger file | Full grid resync around the new accepted AMA center |
 | **AMA Slope Range Move** | Market adapter | Range-scaling bot's accepted AMA-slope baseline moves past threshold | Write range-scaling fields to `dynamicgrid.json`, then write a trigger file | Full grid resync with updated asymmetric range/offset data |
-| **RMS Structural Divergence** | Bot runtime maintenance | Current grid shape diverges from persisted grid (ACTIVE + VIRTUAL) by RMS threshold | Refresh `gridCenterPrice` from latest `amaCenterPrice`, then run full grid resync | Full grid resync from latest market-adapter snapshot |
+| **RMS Structural Divergence** | Bot runtime maintenance | Current grid shape diverges from persisted grid (ACTIVE + VIRTUAL) by RMS threshold | Run full grid resync **without** refreshing the center (`shouldRefreshCenterPrice: false` — geometry-preserving state repair) | Full grid resync from latest market-adapter snapshot |
 | **Available-Funds Resize** | Bot runtime maintenance | Filled-order proceeds exceed `GRID_REGENERATION_PERCENTAGE` (grow), or grid-tracked size exceeds allocation by that threshold after fund removal (shrink) | Recalculate affected side/order sizes through maintenance logic | Order-size/grid maintenance update, not an AMA recenter trigger |
 
 Each source is evaluated independently. Market-adapter full-resync requests are
@@ -466,15 +466,22 @@ old shape.
 The RMS calculation compares the runtime grid (calculated from the bot's
 config and live dynamic weights) against the persisted grid state
 (ACTIVE + VIRTUAL).
-Crossing the threshold only changes the follow-up action: the bot refreshes
-`gridCenterPrice` from the latest `amaCenterPrice` in `dynamicgrid.json`,
-then runs the full resync path.
+Crossing the threshold only changes the follow-up action: the bot runs the
+full resync path **without** refreshing `gridCenterPrice` from
+`amaCenterPrice` — `rms_structural_grid_resync` carries
+`shouldRefreshCenterPrice: false` (and the COW-guard caller passes
+`refreshCenterPrice: false` explicitly), so the rebuild preserves the
+existing geometry as state repair rather than re-anchoring. (The generic
+`requestGridReset` defaults to refreshing when callers omit the flag; the
+RMS paths opt out.) Refreshing the center is reserved for full-recenter
+reset reasons (§1 step 4).
 
 #### Two RMS trigger paths
 
 Both paths use the same `resetSource: "rms_structural_grid_resync"` and
-both refresh the AMA center before rebuilding, but they fire from different
-code paths and log differently:
+neither refreshes the AMA center before rebuilding
+(`shouldRefreshCenterPrice: false`), but they fire from different code
+paths and log differently:
 
 | Path | Fires from | Trigger | Log signature |
 |------|-----------|---------|---------------|
@@ -536,8 +543,8 @@ with no free balance to grow into they would re-trigger every tick. It uses
    ```
 4. If `RMS >= RMS_PERCENTAGE`:
    - Logs the structural divergence metrics
-   - Refreshes `gridCenterPrice` in `dynamicgrid.json` from the latest
-     `amaCenterPrice`
+   - Runs the resync **without** refreshing `gridCenterPrice` from
+     `amaCenterPrice` (`shouldRefreshCenterPrice: false`)
    - Calls `_performGridResync()` with
      `resetSource: "rms_structural_grid_resync"`
    - Persists the rebuilt grid and records reset metadata in `dynamicgrid.json`
@@ -601,7 +608,7 @@ GRID_LIMITS: {
 ### How It Works
 
 1. **OrderManager** tracks available funds per side (BUY and SELL separately)
-2. Allocated capital = number of active orders × size per order
+2. Allocated capital = the bot's configured per-side share of total funds (`funds.allocated.{buy,sell}`, see §1.3) — not `orders × size`
 3. When `availableFunds / allocatedCapital × 100 >= GRID_REGENERATION_PERCENTAGE`, OR a drift leg flags the side (on-chain orders ≥threshold off their geometric ideal, or the whole-side ladder ≥threshold off the geometric ideal):
    - Triggers `Grid.recalculateGrid()` on that side only; a stepped whole-side ladder instead triggers `funds_ladder_grid_resync`, which rebuilds the whole grid from one budget
    - Recalculates order sizes to incorporate freed capital (commit-visible VIRTUAL rungs re-ladder in memory; only on-chain rungs past the emission gate are broadcast)

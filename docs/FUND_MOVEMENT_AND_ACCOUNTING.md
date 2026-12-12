@@ -13,7 +13,7 @@ The accounting system is designed around a **Single Source of Truth** principle 
 | **ChainFree** | `accountTotals.buyFree` | **Liquid Capital**. The unallocated balance on the blockchain. <br> *Balanced:* Deducted pre-emptively on fills to offset state release. |
 | **Virtual** | `funds.virtual` | **Planned Capital**. Sum of sizes for orders in `VIRTUAL` state. <br> *Purpose:* Prevents `ChainFree` from being re-spent on overlapping grid layers. |
 | **Committed (Chain)** | `funds.committed.chain` | **Locked Capital**. Sum of sizes for `ACTIVE` + `PARTIAL` orders (including those without `orderId` yet). <br> *Source:* Real-time grid state + on-chain orders. |
-| **Committed (Grid)** | `funds.committed.grid` | **Strategy Capital**. Alias for `committed.chain` in the current engine. |
+| **Committed (Grid)** | `funds.committed.grid` | **Strategy Capital**. Grid-only committed sums. **Not** always an alias for `committed.chain`: on the deferred-live path the unmatched live orders are share-scaled into `chainBuy`/`chainSell` only, and `committed.grid`/`committed.chain` are assigned separately (`accounting.ts`). |
 | **Allocated** | `funds.allocated.{buy,sell}` | **Capital Budget**. The bot's configured share of total capital per side. <br> *Source:* `applyBotFundsAllocation()` applies `botFunds` config (percentage or absolute) against `chainTotal` (free + committed). <br> *Purpose:* All order sizing (`getSideBudget`, `_getSizingContext`) reads from `Allocated`, not raw `ChainFree`, ensuring the bot never exceeds its configured capital share. |
 | **FeesOwed** | `funds.btsFeesOwed` | **Liability**. Accumulated blockchain fees (BTS) that must be settled. |
 | **FeesReservation** | `btsFeesReservation` | **Safety Buffer**. Reserved BTS to ensure future grid operations (creation/cancellation) don't fail. |
@@ -83,9 +83,15 @@ for (const op of operations) {
     peakRequiredFunds[sellAssetId] = max(peak, running);   // high-water mark
 }
 
+// The snapshot's chainFree* are account-wide; the gate share-scales them
+// to this bot and clamps to the configured allocation (dexbot_cow_runtime.ts):
+const sellAvailable = Number.isFinite(allocatedSell)
+    ? Math.min(allocatedSell, (snap.chainFreeSell || 0) * shares.sell)
+    : (snap.chainFreeSell || 0) * shares.sell;
+// (buyAvailable symmetric)
 const availableFunds = {
-    [assetA.id]: quantizeFloat(snap.chainFreeSell, assetA.precision),
-    [assetB.id]: quantizeFloat(snap.chainFreeBuy,  assetB.precision)
+    [assetA.id]: quantizeFloat(sellAvailable, assetA.precision),
+    [assetB.id]: quantizeFloat(buyAvailable,  assetB.precision)
 };
 
 // Precision-aware comparison: int-cast both sides before comparing.
@@ -392,18 +398,12 @@ Rotations move capital from "Surplus" (useless) to "Shortage" (needed).
 
 **Reason**: Maintains 1-to-1 mapping between grid slots and blockchain orders in the Edge-First system, preventing "ghost" capital on-chain.
 
-**Implementation**:
-```javascript
-// If rotation target slot has an order (victim), cancel it first
-if (targetSlot.orderId) {
-    scheduleCancel(targetSlot);
-    targetSlot.state = VIRTUAL;  // Prepare slot for new order
-}
-
-// Then place new order at target
-targetSlot.state = ACTIVE;
-targetSlot.orderId = newOrderId;
-```
+**Implementation**: rotation/placement is COW-engine territory
+(`modules/order/strategy.ts`): when a rotation targets an occupied slot, the
+planned batch cancels the victim slot as part of the same COW rebalance
+before reusing the level — there is no standalone `scheduleCancel` helper or
+direct `targetSlot.state` assignment on this path (state changes go through
+the COW commit funnel, `_applyOrderUpdate`).
 
 **Impact**:
 - ✅ Prevents "ghost" capital lingering on-chain
@@ -423,7 +423,7 @@ timestamp. A late orphan fill for that id is skipped while the mark is inside th
 window (the funds were already freed by cleanup); once the mark ages out it is deleted and
 the fill is credited as an ordinary orphan.
 
-**Data Structure** (`modules/dexbot_class.ts:160`):
+**Data Structure** (`modules/dexbot_class.ts:163`, initialised `:349`):
 ```javascript
 // Map of orderId → mark timestamp (ms)
 _staleCleanedOrderIds = new Map();   // Map<string, number>
@@ -432,7 +432,7 @@ _staleCleanedOrderIds = new Map();   // Map<string, number>
 _staleCleanupRetentionMs = Math.max(_fillDedupeWindowMs, 5 * 60 * 1000);  // ≥5 minutes
 ```
 
-**Cleanup Process** (in `_recoverExplicitStaleOrders()`, `modules/dexbot_state_recovery.ts:223,229`):
+**Cleanup Process** (in `_recoverExplicitStaleOrders()`, `modules/dexbot_class.ts:591`):
 ```javascript
 1. Parse error message for stale order IDs (e.g., "Limit order 12345 does not exist")
 2. For each stale ID (with or without a matching grid slot):
@@ -440,7 +440,7 @@ _staleCleanupRetentionMs = Math.max(_fillDedupeWindowMs, 5 * 60 * 1000);  // ≥
    - Record: _staleCleanedOrderIds.set(orderId, Date.now())
 ```
 
-**Orphan-Fill Handler Check** (in the drain loop, `modules/dexbot_fill_runtime.ts:1249–1261`):
+**Orphan-Fill Handler Check** (in the drain loop, `modules/dexbot_fill_runtime.ts:1744`):
 ```javascript
 const staleMarkedAt = _staleCleanedOrderIds.get(orderId);
 if (staleMarkedAt != null) {
@@ -458,7 +458,7 @@ await adjustTotalBalance(orderType, proceeds, `orphan-fill-${orderId}`);
 
 1. **Delayed Orphans**: Fill events can arrive minutes after batch failure (network latency); the retention window covers the dedupe interval.
 2. **No Tombstones**: A mark is a timestamp only. There is no grid-id field, no recycled-slot guard, and no indefinite retention — a recycled slot does not change the decision.
-3. **Bounded Entry Pruning**: A post-cycle pruning pass (`modules/dexbot_fill_runtime.ts:1603–1618`) deletes every entry past the retention window and logs `[STALE-CLEANUP] Pruned N expired stale-cleaned order IDs` at `debug` level.
+3. **Bounded Entry Pruning**: A post-cycle pruning pass (`modules/dexbot_fill_runtime.ts:2155–2171`) deletes every entry past the retention window and logs `[STALE-CLEANUP] Pruned N expired stale-cleaned order IDs` at `debug` level.
 4. **ID-Based**: Works with any error format (different BitShares versions have different error messages).
 5. **Explicit Logging**: `[ORPHAN-FILL] Skipping double-credit …` is logged at `warn` for a suppressed credit, so the decision is auditable.
 
@@ -573,14 +573,14 @@ getAssetFees('BTS', amount, isMaker=true)
 {
     netProceeds: 45450,      // amount + refund = 45000 + 450
     total: 45450,            // aliased to netProceeds for downstream use
-    refund: 450,              // orderCreationFee * MAKER_REFUND_PERCENT = 500 * 0.9
+    refund: 450,              // orderCreationFee * refundPercent (cached makerFeeDiscountPercent, else fallback 0.9) = 500 * 0.9
     isMaker: true            // Flag: is this a maker fee?
 }
 ```
 
 #### netProceeds Calculation
 
-**For Makers** (isMaker = true, gets `MAKER_REFUND_PERCENT` of `orderCreationFee` back):
+**For Makers** (isMaker = true, gets a refund of `orderCreationFee` back — the cached `makerFeeDiscountPercent` when present, else the `MAKER_REFUND_PERCENT` (0.9) fallback; `math.ts`):
 ```
 netProceeds = assetAmount + (orderCreationFee * MAKER_REFUND_PERCENT)
 // Example: 45,000 asset + (500 fee * 0.9 refund) = 45,450
@@ -760,18 +760,11 @@ Quantization has a single source of truth: `quantizeFloat()` in `modules/order/u
 
 #### 5.5.4 Relationship to Fund Validation
 
-The corrected fund validation in `validateOperationFunds()` uses quantized values:
-
-```javascript
-// Check: Does required amount fit in available balance?
-const availableBalance = snap.chainFreeSell;  // Quantized by accounting
-const requiredAmount = quantizeFloat(totalRequired, precision);  // Quantize for comparison
-
-if (requiredAmount > availableBalance) {
-    // Reject batch before broadcasting
-    return { valid: false, reason: 'Insufficient funds' };
-}
-```
+The corrected fund validation in `validateOperationFunds()` uses quantized,
+share-scaled, allocation-clamped values (§1.4): the snapshot's account-wide
+`chainFree*` are scaled by this bot's fund share and clamped with
+`min(allocated, shareScaledFree)` before the peak-requirement comparison —
+raw `chainFree` is never the gate value on a shared account.
 
 This prevents the bug where `available = chainFree + required` created a tautology (`required > chainFree + required` always false). Quantized comparisons now accurately reflect blockchain constraints.
 

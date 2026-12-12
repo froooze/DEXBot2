@@ -32,6 +32,7 @@ This document defines the non-negotiable behavioral invariants for the DEXBot2 s
 | `INV-SUB` | Subscriptions |
 | `INV-BROADCAST` | Broadcast |
 | `INV-TIME` | Timing windows |
+| `INV-FILL` | Fill pipeline contracts (defined in [FILL_PIPELINE.md](FILL_PIPELINE.md) §2) |
 
 ---
 
@@ -331,9 +332,8 @@ not by the seven per-site structures that used to disagree
 
 - `INV-BATCH-001` Illegal state batch abort
   - `executeBatch` throws `ILLEGAL_SPREAD_STATE` on an illegal grid layout (emitted at `modules/order/utils/validate.ts`, propagated via `modules/order/manager.ts` `_throwOnIllegalState`).
-  - The `_handleBatchHardAbort` catch for `ILLEGAL_ORDER_STATE` (`dexbot_class.ts`) is a test-only dead branch — production never emits that code; only a test stub uses it.
-  - In production, recovery + cooldown are armed on the next maintenance tick via `_abortFlowIfIllegalState` (the `INV-MAINT-002` path), returning `abortedForIllegalState: true` to the caller. The caller does not need to return immediately; the maintenance tick handles recovery.
-  - Hard abort triggers one immediate recovery sync (`_triggerStateRecoverySync`) plus arms one maintenance cooldown cycle (`_maintenanceCooldownCycles = Math.max(current, 1)`).
+  - `DEXBot._handleBatchHardAbort` (`dexbot_class.ts`) delegates to `handleBatchHardAbort` in `modules/dexbot_state_recovery.ts`: on `consumeIllegalStateSignal()` it **immediately** triggers `_triggerStateRecoverySync`, arms one maintenance cooldown cycle (`_maintenanceCooldownCycles = Math.max(current, 1)`), and returns `abortedForIllegalState: true`. The COW catch (`dexbot_cow_runtime.ts`) calls it, and `_processFillsWithBatching` returns immediately — recovery does not wait for the next maintenance tick.
+  - `_abortFlowIfIllegalState` is the separate maintenance-tick path (`INV-MAINT-002`), not the batch-abort path.
 
 - `INV-BATCH-002` Stale-only cancel fast path
   - When a cancel-only batch fails with "order does not exist" (stale), the handler must:

@@ -97,7 +97,24 @@ DEXBOT_GID=1000
 mkdir -p profiles market_adapter/data market_adapter/state
 ```
 
-3. Start the bot:
+3. Point the container at the mounted profiles directory. This step is
+   required for persistence: profile resolution (`modules/paths.ts`) only
+   keeps a repo `profiles/` dir when it already contains marker state
+   (`bots.json`/`keys.json`/settings). A fresh, empty mount therefore falls
+   back to the in-container home config (`~/.config/dexbot2/profiles`),
+   which is lost when the container is recreated. Setting
+   `DEXBOT_PROFILE_ROOT=/app/profiles` makes the mount authoritative
+   regardless of its initial contents. Add it via a compose override
+   (`docker-compose.override.yml`, next to the shipped compose file):
+
+```yaml
+services:
+  dexbot:
+    environment:
+      DEXBOT_PROFILE_ROOT: /app/profiles
+```
+
+4. Start the bot:
 
 ```bash
 docker compose up
@@ -105,24 +122,42 @@ docker compose up
 
 This compose mode runs the image's default command (`node dist/unlock.js`), which starts the credential daemon and may prompt for the master password. If `BOT_NAME` is empty, it starts all active bots from `profiles/bots.json`.
 
-For non-interactive environments (CI, headless servers), pass the master password
-via an env var or secret file override:
+For non-interactive environments (CI, headless servers), the shipped compose
+file forwards only `BOT_NAME`/`OPEN_ORDERS_SYNC_LOOP_MS` — neither a host
+`DEXBOT_MASTER_PASSWORD` nor a `/run/secrets/bot-password` file reaches the
+container as written. Extend the override from step 3 to pass the password
+through (env var) or mount it as a secret:
+
+```yaml
+services:
+  dexbot:
+    environment:
+      DEXBOT_PROFILE_ROOT: /app/profiles
+      # Option A: env pass-through (host shell env -> container only)
+      DEXBOT_MASTER_PASSWORD: ${DEXBOT_MASTER_PASSWORD:-}
+    # Option B: secret file -> --password-file /run/secrets/bot-password
+    secrets:
+      - bot_password
+secrets:
+  bot_password:
+    file: ./bot-password
+```
 
 ```bash
-# Using a Docker secret (recommended)
-DEXBOT_MASTER_PASSWORD=$(cat /run/secrets/bot-password) docker compose up
+# Option A
+DEXBOT_MASTER_PASSWORD=$(cat ./bot-password) docker compose up
 
-# Or override the command entirely
+# Option B (override the command entirely)
 docker compose run dexbot node dist/unlock.js --headless --password-file /run/secrets/bot-password
 ```
 
-4. View logs:
+5. View logs:
 
 ```bash
 docker compose logs -f dexbot
 ```
 
-5. Stop:
+6. Stop:
 
 ```bash
 docker compose down
@@ -130,7 +165,7 @@ docker compose down
 
 ## Notes
 
-- Persist bot state/config by mounting `./profiles:/app/profiles`.
+- Persist bot state/config by mounting `./profiles:/app/profiles` **and** setting `DEXBOT_PROFILE_ROOT=/app/profiles` (step 3) — without it, a fresh/empty mount is ignored in favour of the ephemeral in-container home config.
 - Persist market adapter runtime state and candle caches by mounting `./market_adapter/state:/app/market_adapter/state` and `./market_adapter/data:/app/market_adapter/data`.
 - The image runs as the bundled `node` user (UID 1000 by default). To avoid permission issues with bind mounts, either:
   - Pre-create host directories (`mkdir -p profiles market_adapter/data market_adapter/state`) so they inherit your host user's ownership, or

@@ -245,16 +245,11 @@ The split pieces are normal credit deals — they appear in `profiles/credit_run
 
 ### Amount Cap Semantics
 
-| Policy | Field | Scope |
-|--------|-------|-------|
-| MPA | `maxBorrowAmount` | **Total debt ceiling** — call order debt cannot exceed this. |
-| MPA | `maxBorrowAmountPerOperation` | **Per-op borrow cap** — clamps each `debtDelta` increment during CR-band adjustments. Ignored on debt-reduction moves. |
-| MPA | `maxCollateralAmount` | **Total collateral ceiling** — call order collateral cannot exceed this. Withdrawals still allowed. |
-| Credit | `maxBorrowAmount` | **Total debt ceiling** — total credit debt for the asset cannot exceed this. |
-| Credit | `maxBorrowAmountPerOperation` | **Per-op borrow cap** — rejects any single `credit_offer_accept` whose borrow amount exceeds this. Oversized existing deals are split during maintenance (see [Oversized Credit Deal Splitter](#oversized-credit-deal-splitter)). |
-| Credit | `maxCollateralAmount` | **Total collateral ceiling** — total credit collateral for the asset cannot exceed this. |
-
-`maxBorrowAmount` is always a **fixed number** (no percentages). `maxCollateralAmount` may be a fixed number or a percentage.
+`maxBorrowAmount` / `maxCollateralAmount` are **total ceilings** (debt /
+collateral across the bot); `maxBorrowAmountPerOperation` is a **per-op
+cap** (clamps each MPA `debtDelta`, rejects oversized credit accepts —
+see the field reference above). `maxBorrowAmount` is always a fixed number
+(no percentages); `maxCollateralAmount` may be fixed or a percentage.
 
 ### Credit Deal Renewal
 
@@ -374,7 +369,7 @@ Treat this file as runtime state, not primary configuration. The source of truth
 - `modules/bot_settings.ts`: `debtPolicy` validation
 - `market_adapter/README.md`: AMA pricing, grid triggers, and dynamic-weight runtime
 - `modules/credential_policy.ts`: signing constraints for credit and call-order operations
-- `tests/test_credit_runtime.ts`: credit runtime behavior coverage (including 3 oversized-deal splitter tests)
+- `tests/test_credit_runtime.ts`: credit runtime behavior coverage (including oversized-deal splitter tests)
 - `tests/test_multi_asset_distribution.ts`: collateral distribution and multi-asset state coverage
 
 </details>
