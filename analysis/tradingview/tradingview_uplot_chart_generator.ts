@@ -40,6 +40,7 @@ interface MarketMeta {
     pool?: unknown;
     poolId?: unknown;
     feed?: unknown;
+    servePort?: unknown;
     assetA?: { symbol?: string; id?: string };
     assetB?: { symbol?: string; id?: string };
 }
@@ -323,6 +324,13 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         ? String(meta.pool)
         : (meta.assetA?.symbol && meta.assetB?.symbol ? `${meta.assetA.symbol}/${meta.assetB.symbol}` : '<target>');
     const serveCommandHint = `dexbot tv ${serveTarget}${meta.feed ? ' --feed' : ''} --serve`;
+    // URL the file:// hint should open: the actual port when this chart was
+    // generated under `tv --serve` (stamped into meta by the serve parent),
+    // else the default serve port.
+    const servePort = Number(meta.servePort);
+    const hasServePort = Number.isInteger(servePort) && servePort >= 1 && servePort <= 65535;
+    const serveUrlHint = `http://127.0.0.1:${hasServePort ? servePort : 4173}/`;
+    const serveUrlHintLabel = hasServePort ? '' : ' (default)';
     const intervalLabel = baseIntervalSeconds >= 86400
         ? `${Math.round(baseIntervalSeconds / 86400)}d`
         : `${Math.round(baseIntervalSeconds / 3600)}h`;
@@ -654,8 +662,8 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         .as-val { font-size:11px; color:#8b949e; width:44px; display:inline-block; text-align:right; }
         .as-val.is-default { color:#5ea1ff; font-weight:700; }
         #chart-shell { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-        #price-chart { position: relative; flex: 1 1 auto; min-height: 0; }
-        #volume-chart { position: relative; flex: 0 0 19%; min-height: 0; border-top: 1px solid #263241; }
+        #price-chart { position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+        #volume-chart { position: relative; flex: 0 0 19%; min-height: 0; border-top: 1px solid #263241; overflow: hidden; }
         #legend {
             position: absolute;
             top: 14px;
@@ -693,7 +701,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         <div id="topbar">
             <div id="brand">
                 <div id="title-row">
-                    <form class="refresh-form" method="post" action="/__refresh"><button type="submit" id="refresh-btn" class="refresh-btn" title="Refresh: re-run the command that generated this chart, then reload. Needs the local server: start with dexbot tv … --serve." aria-label="Refresh chart"><span class="refresh-icon" aria-hidden="true">⟳</span><span class="refresh-label">Refresh</span></button></form><span id="refresh-hint" class="refresh-hint" aria-live="polite" hidden><span class="refresh-hint-text">Needs the local server (file:// has none). Run:</span><button type="button" id="refresh-cmd" class="refresh-cmd" title="Click to copy">${escapeHtml(serveCommandHint)}</button><span class="refresh-hint-text">then open <a href="http://127.0.0.1:4173/" target="_blank" rel="noopener">http://127.0.0.1:4173/</a> (default)</span></span>
+                    <form class="refresh-form" method="post" action="/__refresh"><button type="submit" id="refresh-btn" class="refresh-btn" title="Refresh: re-run the command that generated this chart, then reload. Needs the local server: start with dexbot tv … --serve." aria-label="Refresh chart"><span class="refresh-icon" aria-hidden="true">⟳</span><span class="refresh-label">Refresh</span></button></form><span id="refresh-hint" class="refresh-hint" aria-live="polite" hidden><span class="refresh-hint-text">Needs the local server (file:// has none). Run:</span><button type="button" id="refresh-cmd" class="refresh-cmd" title="Click to copy">${escapeHtml(serveCommandHint)}</button><span class="refresh-hint-text">then open <a href="${serveUrlHint}" target="_blank" rel="noopener">${serveUrlHint}</a>${serveUrlHintLabel}</span></span>
                     <div id="title">${escapeHtml(title)}</div>
                     <span id="data-age" title="Age of the newest candle, recomputed live in the browser. Fresh: under 24h, stale: 1–7 days, out of date: over a week.">—</span>
                 </div>
@@ -893,56 +901,147 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         }
         refreshDataAge();
         setInterval(refreshDataAge, 60000);
-        // Served charts only: tv_serve regenerates hourly and bumps its
-        // generation counter; poll it every minute and reload when it moves,
-        // so an open tab picks up fresh candles on its own. Any static host
-        // (or file://) simply never answers /__version and polling is a
+        // Auto-reload onto fresh data: tv_serve regenerates when the chart
+        // file reaches its age limit (hourly by default; a manual Refresh
+        // resets that clock) and bumps its generation counter. Poll every
+        // minute — and immediately when the tab becomes visible again,
+        // since timers freeze in hidden tabs — and reload when the server
+        // chart is newer than this page, so data behind an open tab never
+        // lags a regeneration. Served http(s) pages poll their own origin;
+        // a copy opened from the saved file (file://) discovers its serve
+        // process on localhost by matching the chart path tv_serve reports
+        // (the server may not be on the default port), then reload() simply
+        // re-reads the regenerated file from disk. No server reachable is a
         // quiet no-op — the manual Refresh form above still works as before.
-        if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
+        // file:// pages also expose triggerFileRefresh (assigned in the
+        // block below) so the in-chart Refresh button can POST to the
+        // discovered server instead of dead-ending on the form guard.
+        let triggerFileRefresh = null;
+        {
             let serveGeneration = null;
             const pageGeneratedAtMs = Number(payload.generatedAtMs) || 0;
+            const isFilePage = window.location.protocol === 'file:';
+            let serveBase = isFilePage ? null : '';
+            const fetchServeVersion = async (base) => {
+                const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                const timer = ctrl ? setTimeout(() => ctrl.abort(), 1000) : null;
+                try {
+                    const res = await fetch(base + '/__version', { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+                    if (!res.ok) return null;
+                    return await res.json();
+                } finally { if (timer) clearTimeout(timer); }
+            };
+            const discoverServe = async () => {
+                let ownPath = '';
+                try { ownPath = decodeURIComponent(window.location.pathname || ''); } catch (err) { ownPath = window.location.pathname || ''; }
+                const ownBase = ownPath.split('/').pop() || '';
+                let basenameMatch = null;
+                for (let port = 4173; port < 4173 + 20; port++) {
+                    const base = 'http://127.0.0.1:' + port;
+                    let data = null;
+                    try { data = await fetchServeVersion(base); } catch (err) { data = null; }
+                    if (!data || typeof data.chartFile !== 'string') continue;
+                    if (data.chartFile === ownPath) return { base, data };
+                    if (!basenameMatch && ownBase && data.chartFile.split('/').pop() === ownBase) basenameMatch = { base, data };
+                }
+                return basenameMatch;
+            };
+            // Reload-loop guard, counted per chart-file update: sessionStorage
+            // survives the reload, so if a reload somehow serves this same
+            // stale page again, stop after a couple of attempts for that
+            // update instead of looping forever.
+            const reloadAttemptsFor = (updatedAtMs) => {
+                try {
+                    const parts = (sessionStorage.getItem('dexbot-tv-reloaded-updated-at') || '').split('#');
+                    return Number(parts[0]) === updatedAtMs ? (Number(parts[1]) || 0) : 0;
+                } catch (err) { return 0; }
+            };
+            const claimReload = (updatedAtMs) => {
+                const attempts = reloadAttemptsFor(updatedAtMs);
+                if (attempts >= 2) return false;
+                try { sessionStorage.setItem('dexbot-tv-reloaded-updated-at', String(updatedAtMs) + '#' + (attempts + 1)); } catch (err) { /* storage unavailable: reload anyway */ }
+                return true;
+            };
             const pollServeGeneration = async () => {
                 try {
-                    const res = await fetch('/__version', { cache: 'no-store' });
-                    if (!res.ok) return;
-                    const data = await res.json();
+                    let data = null;
+                    if (serveBase === null) {
+                        const found = await discoverServe();
+                        if (!found) return;
+                        serveBase = found.base;
+                        data = found.data;
+                    } else {
+                        try { data = await fetchServeVersion(serveBase); } catch (err) { data = null; }
+                        if (!data) { if (isFilePage) serveBase = null; return; }
+                    }
                     const gen = Number(data && data.generation);
                     if (!Number.isFinite(gen)) return;
-                    // Chart file rewritten well after this page was rendered
-                    // (hourly/manual regen): reload even on the first poll,
-                    // where baselining would otherwise absorb the new
-                    // generation and stay stale until the next tick.
                     const updatedAtMs = Number(data && data.updatedAtMs);
-                    // Once per file update: sessionStorage survives the reload,
-                    // so a mere touch of the chart file cannot reload-loop.
-                    let alreadyReloadedForUpdate = false;
-                    try { alreadyReloadedForUpdate = sessionStorage.getItem('dexbot-tv-reloaded-updated-at') === String(updatedAtMs); } catch (err) { alreadyReloadedForUpdate = false; }
-                    if (pageGeneratedAtMs > 0 && Number.isFinite(updatedAtMs) && updatedAtMs > pageGeneratedAtMs + 5000 && !alreadyReloadedForUpdate) {
-                        try { sessionStorage.setItem('dexbot-tv-reloaded-updated-at', String(updatedAtMs)); } catch (err) { /* storage unavailable: reload anyway */ }
-                        window.location.reload();
+                    // Chart file rewritten well after this page rendered
+                    // (age-limit auto-regen or manual refresh): reload onto
+                    // it — including on the first poll, where baselining
+                    // would otherwise absorb the new generation and pin
+                    // this tab to stale data until the next regeneration.
+                    const fileNewerThanPage = pageGeneratedAtMs > 0 && Number.isFinite(updatedAtMs) && updatedAtMs > pageGeneratedAtMs + 5000;
+                    if (fileNewerThanPage) {
+                        if (claimReload(updatedAtMs)) window.location.reload();
+                        serveGeneration = gen;
                         return;
                     }
                     if (serveGeneration === null) { serveGeneration = gen; return; }
-                    if (gen > serveGeneration) window.location.reload();
+                    if (gen > serveGeneration && claimReload(updatedAtMs)) window.location.reload();
                 } catch (err) { /* not tv_serve, or server down: keep polling quietly */ }
             };
             pollServeGeneration();
             setInterval(pollServeGeneration, 60000);
+            // Hidden tabs freeze timers (and this poll); check again the
+            // moment the tab is shown/focused so a chart that aged past its
+            // limit — or was regenerated — while away reloads at once.
+            document.addEventListener('visibilitychange', () => { if (!document.hidden) void pollServeGeneration(); });
+            window.addEventListener('focus', () => { void pollServeGeneration(); });
+            if (isFilePage) {
+                // Manual Refresh from the saved copy: POST to the discovered
+                // server (which regenerates, then 303s); the caller reloads
+                // this file tab once that completes. No server -> false, and
+                // the form guard below shows the run-the-server hint.
+                triggerFileRefresh = async () => {
+                    try {
+                        let base = serveBase;
+                        if (base === null) {
+                            const found = await discoverServe();
+                            if (!found) return false;
+                            base = found.base;
+                            serveBase = base;
+                        }
+                        const res = await fetch(base + '/__refresh', { method: 'POST', cache: 'no-store' });
+                        return res.ok;
+                    } catch (err) { return false; }
+                };
+            }
         }
         // Refresh from disk: on a plain file:// copy the form's POST to
         // /__refresh resolves to file:///__refresh — "file not found", and the
-        // chart is gone. No tv_serve answers here, so intercept the submit,
-        // stay on the chart and explain how to get a live button. The served
-        // (http) case keeps the no-JS form untouched.
+        // chart is gone. So intercept the submit: if the localhost discovery
+        // above found this chart's serve process, POST its /__refresh and
+        // reload here once regeneration finishes; otherwise stay on the
+        // chart and explain how to get a live button. The served (http)
+        // case keeps the no-JS form untouched.
         const refreshForm = document.querySelector('.refresh-form');
         const refreshBtn = document.getElementById('refresh-btn');
         const refreshHint = document.getElementById('refresh-hint');
         const SERVE_COMMAND_HINT = ${JSON.stringify(serveCommandHint)};
         if (refreshForm && refreshBtn && window.location.protocol === 'file:') {
-            const explain = 'Needs the local server (file:// has none). Run \`' + SERVE_COMMAND_HINT + '\`, then open http://127.0.0.1:4173/';
-            refreshBtn.title = explain;
-            refreshForm.addEventListener('submit', (event) => {
+            const explain = 'Needs the local server (file:// has none). Run \`' + SERVE_COMMAND_HINT + '\`, then open ' + ${JSON.stringify(serveUrlHint)};
+            refreshBtn.title = 'Refresh: re-run via the local serve server if it is running, then reload.';
+            refreshForm.addEventListener('submit', async (event) => {
                 event.preventDefault();
+                if (triggerFileRefresh && !refreshBtn.disabled) {
+                    refreshBtn.disabled = true;
+                    refreshBtn.title = 'Refreshing chart via the local server…';
+                    const refreshed = await triggerFileRefresh();
+                    if (refreshed) { window.location.reload(); return; }
+                    refreshBtn.disabled = false;
+                }
                 refreshBtn.classList.add('is-error');
                 refreshBtn.title = explain;
                 if (refreshHint) refreshHint.hidden = false;
@@ -3926,13 +4025,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         const applyVolumeVisibility = () => {
             if (!volumeEl || !priceChart) return;
             volumeEl.style.display = currentVolumeVisible ? '' : 'none';
-            requestAnimationFrame(() => {
-                if (!priceChart) return;
-                priceChart.setSize({ width: priceEl.clientWidth, height: priceEl.clientHeight });
-                if (currentVolumeVisible && volumeChart && volumeEl.clientWidth > 0) {
-                    volumeChart.setSize({ width: volumeEl.clientWidth, height: volumeEl.clientHeight });
-                }
-            });
+            requestAnimationFrame(() => fitCharts());
         };
         const volumeToggleInit = document.getElementById('volume-toggle');
         if (volumeToggleInit) {
@@ -4382,14 +4475,30 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         renderVolumePanel();
         renderGridSimPanel();
 
-        window.addEventListener('resize', () => {
+        // Fit uPlot roots to their flex containers. Layout can change
+        // without any window resize (e.g. the AMA-Slope knob row appearing
+        // grows the toolbar and shrinks the chart shell), which previously
+        // left the price root taller than its container, painting its
+        // bottom-right H/L badge over the volume chart's top-right max
+        // badge. A ResizeObserver on the shell catches every such change;
+        // the window handler stays as a fallback and the size guard makes
+        // duplicate calls no-ops.
+        function fitCharts() {
             if (!charts.length) return;
-            charts.forEach((chart) => {
-                const el = chart === priceChart ? priceEl : volumeEl;
-                if (el.clientWidth <= 0 || el.clientHeight <= 0) return;
-                chart.setSize({ width: el.clientWidth, height: el.clientHeight });
-            });
-        });
+            const fit = (chart, el) => {
+                if (!chart || !el || el.clientWidth <= 0 || el.clientHeight <= 0) return;
+                if (chart.width !== el.clientWidth || chart.height !== el.clientHeight) {
+                    chart.setSize({ width: el.clientWidth, height: el.clientHeight });
+                }
+            };
+            fit(priceChart, priceEl);
+            if (currentVolumeVisible) fit(volumeChart, volumeEl);
+        }
+        const chartShellEl = document.getElementById('chart-shell');
+        if (chartShellEl && typeof ResizeObserver !== 'undefined') {
+            new ResizeObserver(() => fitCharts()).observe(chartShellEl);
+        }
+        window.addEventListener('resize', fitCharts);
 
         window.addEventListener('keydown', (e) => {
             const tag = (document.activeElement && document.activeElement.tagName) || '';

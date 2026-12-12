@@ -13,10 +13,15 @@
  *      same chart file and only then answers `303` back to `/`, so the
  *      in-chart Refresh button — a plain `<form method="post">`, no
  *      JavaScript — reloads the tab with the regenerated chart,
- *   5. re-run the generator automatically every hour (override via
- *      DEXBOT_TV_SERVE_REFRESH_INTERVAL_MS, 0 to disable); each successful
- *      run bumps a generation counter served at GET /__version, which the
- *      served page polls every minute and reloads itself when it changes.
+ *   5. re-run the generator automatically when the chart file reaches
+ *      the age limit (hourly by default, override via
+ *      DEXBOT_TV_SERVE_REFRESH_INTERVAL_MS, 0 to disable; every successful
+ *      run — initial, manual, or automatic — resets that clock); each
+ *      successful run bumps a generation counter served at GET /__version
+ *      (with the chart path and next due time), which the page polls every
+ *      minute and reloads itself when it changes — also when the tab was
+ *      opened from the saved file:// copy, which discovers this server on
+ *      localhost by matching the chart path.
  *
  * Regeneration runs in a FRESH child process (the sibling `tv` entry point,
  * without --serve/--port), so BitShares connections, caches and module state
@@ -43,6 +48,7 @@ export const DEFAULT_SERVE_PORT = 4173;
 
 const DEFAULT_REGEN_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_REGEN_INTERVAL_MS = 60 * 60 * 1000; // auto-regenerate hourly
+const AUTO_REFRESH_RETRY_MS = 5 * 60 * 1000; // failed auto-regen retries sooner than the full cadence
 const KILL_GRACE_MS = 5000;
 
 export interface ServeFlags {
@@ -188,9 +194,32 @@ export function regenIntervalMs(): number {
     const value = Number(raw);
     if (!Number.isFinite(value) || value < 0) return DEFAULT_REGEN_INTERVAL_MS;
     if (value === 0) return 0;
-    // Floor to whole ms and clamp tiny values: a sub-second cadence would
-    // re-spawn the generator back-to-back once each run finished.
-    return Math.max(1000, Math.floor(value));
+    // Floor to whole ms and clamp both ends: a sub-second cadence would
+    // re-spawn the generator back-to-back once each run finished, and a
+    // delay beyond Node's ~24.8-day timer limit would overflow/fire early.
+    return Math.min(7 * 24 * 60 * 60 * 1000, Math.max(1000, Math.floor(value)));
+}
+
+/** Epoch ms at which a chart regenerated at `lastSuccessAtMs` reaches `intervalMs` age; 0 when disabled/unknown. */
+export function nextRefreshAtMs(lastSuccessAtMs: number, intervalMs: number): number {
+    return intervalMs > 0 && lastSuccessAtMs > 0 ? lastSuccessAtMs + intervalMs : 0;
+}
+
+/** Delay until that moment from `nowMs` (0 when already due, disabled, or unknown). */
+export function refreshDelayMs(nowMs: number, lastSuccessAtMs: number, intervalMs: number): number {
+    const dueAtMs = nextRefreshAtMs(lastSuccessAtMs, intervalMs);
+    return dueAtMs > 0 ? Math.max(0, dueAtMs - nowMs) : 0;
+}
+
+/** Env var tv_serve sets on the generator child so the rendered page can name this server's actual port. */
+export const SERVE_PORT_ENV = 'DEXBOT_TV_SERVE_PORT';
+
+/** Validated serve port from `env[SERVE_PORT_ENV]`, or null when unset/invalid (plain non-serve generation). */
+export function servePortFromEnv(env: NodeJS.ProcessEnv = process.env): number | null {
+    const raw = env[SERVE_PORT_ENV];
+    if (raw === undefined || !/^\d+$/.test(raw.trim())) return null;
+    const port = parseInt(raw, 10);
+    return port >= 1 && port <= 65535 ? port : null;
 }
 
 /** True when the Host header (if any) names this loopback server itself. */
@@ -242,7 +271,11 @@ export async function runServe(rawRest: string[], portOverride: number | null): 
     /** Spawn one fresh `dexbot tv` render; resolves its exit status, rejects on spawn error/timeout. */
     function spawnOnce(): Promise<number> {
         return new Promise((resolve, reject) => {
-            const child = spawn(process.execPath, [scriptPath, ...childArgs], { cwd, stdio: 'inherit' });
+            const child = spawn(process.execPath, [scriptPath, ...childArgs], {
+                cwd,
+                stdio: 'inherit',
+                env: { ...process.env, [SERVE_PORT_ENV]: String(port) },
+            });
             activeChildren.add(child);
             let settled = false;
             const finish = (settle: () => void): void => {
@@ -279,11 +312,41 @@ export async function runServe(rawRest: string[], portOverride: number | null): 
     // Bumped after every successful regeneration (initial, manual, hourly);
     // served at VERSION_PATH so open tabs can notice new data and reload.
     let generation = 0;
+    // Chart-file mtime of the last successful regeneration: the chart's
+    // birth time. Auto-refresh is age-based — the next run is due exactly
+    // `intervalMs` after this, reset by every successful manual refresh.
+    let lastSuccessAtMs = 0;
+    const intervalMs = regenIntervalMs();
+    let autoTimer: NodeJS.Timeout | null = null;
+    const getNextRefreshAtMs = (): number | null => {
+        const dueAtMs = nextRefreshAtMs(lastSuccessAtMs, intervalMs);
+        return dueAtMs > 0 ? dueAtMs : null;
+    };
+    // (Re)arm the single auto-refresh timer for when the chart turns
+    // `intervalMs` old. A failed auto run retries after the shorter retry
+    // delay instead of leaving stale data in place for a whole cadence.
+    function armAutoRefresh(retry = false): void {
+        if (intervalMs <= 0) return;
+        if (autoTimer) clearTimeout(autoTimer);
+        const delayMs = retry
+            ? Math.min(AUTO_REFRESH_RETRY_MS, intervalMs)
+            : refreshDelayMs(Date.now(), lastSuccessAtMs, intervalMs);
+        autoTimer = setTimeout(() => {
+            autoTimer = null;
+            void scheduleRefresh().catch((err) => {
+                console.error(`[tv_serve] auto-refresh failed: ${getErrorMessage(err)}`);
+                armAutoRefresh(true);
+            });
+        }, delayMs);
+        autoTimer.unref();
+    }
 
     async function regenerate(): Promise<void> {
         const status = await spawnOnce();
         if (status !== 0) throw new Error(`generator exited with status ${status}`);
         generation++;
+        try { lastSuccessAtMs = fs.statSync(chartFile).mtimeMs; } catch { lastSuccessAtMs = Date.now(); }
+        armAutoRefresh();
     }
 
     // Coalesce refreshes: a click during an in-flight regen joins that same
@@ -299,7 +362,7 @@ export async function runServe(rawRest: string[], portOverride: number | null): 
     }
 
     const server = http.createServer((req, res) => {
-        void handleRequest(req, res, { chartFile, scheduleRefresh, getGeneration: () => generation });
+        void handleRequest(req, res, { chartFile, scheduleRefresh, getGeneration: () => generation, getNextRefreshAtMs });
     });
     // A regeneration (and the client's wait for its 303) may legitimately
     // take far longer than Node's default 300s request timeout.
@@ -307,6 +370,7 @@ export async function runServe(rawRest: string[], portOverride: number | null): 
 
     const onSignal = (signal: NodeJS.Signals): void => {
         console.log(`[tv_serve] ${signal} received; stopping server`);
+        if (autoTimer) clearTimeout(autoTimer);
         for (const child of activeChildren) child.kill('SIGTERM');
         server.close(() => process.exit(1));
         server.closeIdleConnections?.();
@@ -377,17 +441,14 @@ export async function runServe(rawRest: string[], portOverride: number | null): 
     console.log(`[tv] In-chart Refresh button re-runs: node ${path.basename(scriptPath)} ${childArgs.join(' ')}`);
     console.log(`[tv] Refresh endpoint: POST ${base}${REFRESH_PATH}  ·  chart file: ${chartFile}`);
 
-    // Hourly auto-regeneration: open tabs poll VERSION_PATH every minute and
-    // reload themselves when the generation counter moves. A failed run logs
-    // and leaves the previous chart (and generation) untouched for next hour.
-    const intervalMs = regenIntervalMs();
+    // Age-based auto-regeneration is armed by every successful run (see
+    // armAutoRefresh): the next regeneration is due when the chart file is
+    // `intervalMs` old, and open tabs poll VERSION_PATH every minute and
+    // reload themselves onto it when the generation counter moves.
     if (intervalMs > 0) {
-        const timer = setInterval(() => {
-            void scheduleRefresh().catch((err) => console.error(`[tv_serve] auto-refresh failed: ${getErrorMessage(err)}`));
-        }, intervalMs);
-        timer.unref();
         const cadence = intervalMs >= 60000 ? `${intervalMs / 60000} min` : `${intervalMs / 1000} s`;
-        console.log(`[tv] Auto-refresh every ${cadence} (DEXBOT_TV_SERVE_REFRESH_INTERVAL_MS=0 disables).`);
+        const dueAtMs = getNextRefreshAtMs();
+        console.log(`[tv] Auto-refresh every ${cadence} when the chart is that old${dueAtMs ? ` (next ${new Date(dueAtMs).toISOString()})` : ''} (DEXBOT_TV_SERVE_REFRESH_INTERVAL_MS=0 disables).`);
     } else {
         console.log('[tv] Auto-refresh disabled (DEXBOT_TV_SERVE_REFRESH_INTERVAL_MS=0).');
     }
@@ -399,7 +460,7 @@ export async function runServe(rawRest: string[], portOverride: number | null): 
 async function handleRequest(
     req: http.IncomingMessage,
     res: http.ServerResponse,
-    ctx: { chartFile: string; scheduleRefresh: () => Promise<void>; getGeneration: () => number },
+    ctx: { chartFile: string; scheduleRefresh: () => Promise<void>; getGeneration: () => number; getNextRefreshAtMs: () => number | null },
 ): Promise<void> {
     try {
         const method = (req.method ?? 'GET').toUpperCase();
@@ -424,7 +485,10 @@ async function handleRequest(
             return;
         }
         if (origin) {
-            res.setHeader('Access-Control-Allow-Origin', origin);
+            // file:// pages send Origin `null` (opaque origin): answer `*`
+            // for them — browsers do not reliably match a literal `null`
+            // ACAO, and the chart file:// copy only needs read polls here.
+            res.setHeader('Access-Control-Allow-Origin', origin === 'null' ? '*' : origin);
             res.setHeader('Vary', 'Origin');
         }
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -454,8 +518,9 @@ async function handleRequest(
 
         if ((method === 'GET' || method === 'HEAD') && pathname === VERSION_PATH) {
             let updatedAtMs: number | null = null;
-            try { updatedAtMs = fs.statSync(ctx.chartFile).mtimeMs; } catch { updatedAtMs = null; }
-            const body = JSON.stringify({ ok: true, generation: ctx.getGeneration(), updatedAtMs });
+            let chartFile: string = ctx.chartFile;
+            try { updatedAtMs = fs.statSync(ctx.chartFile).mtimeMs; chartFile = fs.realpathSync(ctx.chartFile); } catch { /* keep defaults */ }
+            const body = JSON.stringify({ ok: true, generation: ctx.getGeneration(), updatedAtMs, nextRefreshAtMs: ctx.getNextRefreshAtMs(), chartFile });
             res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) })
                 .end(method === 'HEAD' ? undefined : body);
             return;

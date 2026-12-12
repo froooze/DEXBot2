@@ -3,7 +3,7 @@ const assert = require('assert');
 console.log('Running tv refresh button + serve tests');
 
 const { generateHTML } = require('../analysis/tradingview/tradingview_uplot_chart_generator');
-const { extractServe, pickChartFile, isLocalServeHost, isAllowedServeOrigin, REFRESH_PATH, VERSION_PATH, DEFAULT_SERVE_PORT, regenIntervalMs } = require('../scripts/tv_serve');
+const { extractServe, pickChartFile, isLocalServeHost, isAllowedServeOrigin, REFRESH_PATH, VERSION_PATH, DEFAULT_SERVE_PORT, regenIntervalMs, nextRefreshAtMs, refreshDelayMs, SERVE_PORT_ENV, servePortFromEnv } = require('../scripts/tv_serve');
 
 let passed = 0;
 let failed = 0;
@@ -106,10 +106,33 @@ check('serve: auto-regeneration hourly by default, env override, 0 disables', ()
         assert.strictEqual(regenIntervalMs(), 2500, 'floored to whole ms');
         process.env.DEXBOT_TV_SERVE_REFRESH_INTERVAL_MS = '5';
         assert.strictEqual(regenIntervalMs(), 1000, 'tiny cadence clamped to 1s');
+        process.env.DEXBOT_TV_SERVE_REFRESH_INTERVAL_MS = '999999999999';
+        assert.strictEqual(regenIntervalMs(), 7 * 24 * 60 * 60 * 1000, 'huge cadence clamped below the Node timer overflow limit');
     } finally {
         if (prev === undefined) delete process.env.DEXBOT_TV_SERVE_REFRESH_INTERVAL_MS;
         else process.env.DEXBOT_TV_SERVE_REFRESH_INTERVAL_MS = prev;
     }
+});
+
+check('serve: auto-refresh due exactly when the chart reaches interval age', () => {
+    assert.strictEqual(nextRefreshAtMs(1000, 3600000), 3601000);
+    assert.strictEqual(nextRefreshAtMs(0, 3600000), 0, 'unknown last success is never due');
+    assert.strictEqual(nextRefreshAtMs(1000, 0), 0, 'disabled interval is never due');
+    assert.strictEqual(refreshDelayMs(2000, 1000, 3600000), 3599000);
+    assert.strictEqual(refreshDelayMs(3601000, 1000, 3600000), 0, 'due now');
+    assert.strictEqual(refreshDelayMs(9999999, 1000, 3600000), 0, 'overdue clamps to 0, never negative');
+    assert.strictEqual(refreshDelayMs(2000, 0, 3600000), 0);
+    assert.strictEqual(refreshDelayMs(2000, 1000, 0), 0);
+});
+
+check('serve: port env stamped by tv_serve parent parses strictly', () => {
+    assert.strictEqual(servePortFromEnv({ [SERVE_PORT_ENV]: '4174' }), 4174);
+    assert.strictEqual(servePortFromEnv({}), null);
+    assert.strictEqual(servePortFromEnv({ [SERVE_PORT_ENV]: '' }), null);
+    assert.strictEqual(servePortFromEnv({ [SERVE_PORT_ENV]: 'abc' }), null);
+    assert.strictEqual(servePortFromEnv({ [SERVE_PORT_ENV]: '0' }), null);
+    assert.strictEqual(servePortFromEnv({ [SERVE_PORT_ENV]: '65536' }), null);
+    assert.strictEqual(servePortFromEnv({ [SERVE_PORT_ENV]: '41x74' }), null);
 });
 
 // ── pickChartFile ────────────────────────────────────────────────
@@ -186,6 +209,9 @@ check('button: file:// guard intercepts submit instead of navigating to file:///
     assert.ok(/window\.location\.protocol === 'file:'/.test(html), 'guards on file: protocol');
     assert.ok(/refreshForm\.addEventListener\('submit'/.test(html), 'intercepts the form submit');
     assert.ok(/event\.preventDefault\(\)/.test(html), 'prevents navigation to /__refresh');
+    assert.ok(/triggerFileRefresh = async/.test(html), 'file:// refresh triggers the discovered serve server');
+    assert.ok(/fetch\(base \+ '\/__refresh', \{ method: 'POST'/.test(html), 'file:// refresh POSTs the discovered server /__refresh');
+    assert.ok(/if \(refreshed\) \{ window\.location\.reload\(\); return; \}/.test(html), 'file:// tab reloads once server regeneration completes');
     assert.ok(/id="refresh-hint"/.test(html), 'inline hint element present');
     assert.ok(/dexbot tv 1\.19\.133 --serve/.test(html), 'suggested --serve command from pool meta');
     assert.ok(/--serve/.test(html), 'explains the --serve requirement in-page');
@@ -198,17 +224,41 @@ check('button: file:// guard intercepts submit instead of navigating to file:///
     assert.ok(/<a href="http:\/\/127\.0\.0\.1:4173\/" target="_blank" rel="noopener">http:\/\/127\.0\.0\.1:4173\/<\/a>/.test(html), 'serve URL is a clickable link opening in a new tab');
 });
 
-check('page: served-only /__version poll reloads after hourly server regeneration', () => {
+check('page: /__version poll reloads onto age-limit regeneration, also from file://', () => {
     const html = render();
-    assert.ok(/fetch\('\/__version'/.test(html), 'polls the generation counter');
+    assert.ok(/fetch\(base \+ '\/__version'/.test(html), 'polls the generation counter');
     assert.ok(/setInterval\(pollServeGeneration, 60000\)/.test(html), 'polls every minute');
-    assert.ok(/gen > serveGeneration\) window\.location\.reload\(\)/.test(html), 'reloads when generation moves');
-    assert.ok(/window\.location\.protocol === 'http:'/.test(html), 'polling gated to http(s), never file://');
+    assert.ok(/gen > serveGeneration && claimReload\(updatedAtMs\)\) window\.location\.reload\(\)/.test(html), 'reloads when generation moves');
     assert.ok(/"generatedAtMs":\d+/.test(html), 'payload stamps generation time');
     assert.ok(/updatedAtMs > pageGeneratedAtMs \+ 5000/.test(html), 'first-poll race: file rewritten after render reloads instead of baselining');
-    assert.ok(/dexbot-tv-reloaded-updated-at/.test(html), 'reload-once guard prevents touch-induced reload loops');
+    assert.ok(/dexbot-tv-reloaded-updated-at/.test(html), 'counted reload guard prevents touch-induced reload loops');
+    assert.ok(/attempts >= 2/.test(html), 'reload attempts capped per chart-file update');
+    assert.ok(/isFilePage/.test(html) && /discoverServe/.test(html), 'file:// copy discovers its serve process on localhost');
+    assert.ok(/data\.chartFile === ownPath/.test(html), 'discovery matches the server serving this very chart file');
+    assert.ok(/4173 \+ 20/.test(html), 'discovery scans the default-port range a bare --serve can land on');
+    assert.ok(/visibilitychange/.test(html) && /addEventListener\('focus'/.test(html), 're-checks immediately when a frozen/hidden tab wakes');
     assert.ok(/id="refresh-hint"[^>]*aria-live="polite"/.test(html), 'hint announced to assistive tech');
     assert.ok(/http:\/\/127\.0\.0\.1:4173\/<\/a> \(default\)/.test(html), 'hint link labeled as the default port');
+});
+
+check('page: charts re-fit on toolbar/layout changes, not only window resize (AMA-Slope row overlay)', () => {
+    const html = render();
+    assert.ok(/new ResizeObserver\(\(\) => fitCharts\(\)\)/.test(html), 'ResizeObserver on the chart shell re-fits uPlot sizes');
+    assert.ok(/getElementById\('chart-shell'\)/.test(html), 'observer watches the shell that toolbar growth shrinks');
+    assert.ok(/function fitCharts\(\)/.test(html), 'shared fit used by observer, window resize, and volume toggle');
+    assert.ok(/window\.addEventListener\('resize', fitCharts\)/.test(html), 'window resize fallback retained');
+    assert.ok(/#price-chart \{[^}]*overflow: hidden/.test(html), 'price container clips any transient root overflow');
+    assert.ok(/#volume-chart \{[^}]*overflow: hidden/.test(html), 'volume container clips any transient root overflow');
+});
+
+check('page: file:// hint URL names the generating serve port when known', () => {
+    const html = generateHTML({
+        candles: [[1_700_000_000_000, 1, 2, 0.5, 1.5, 10], [1_700_003_600_000, 1.5, 2.5, 1, 2, 12]],
+        meta: { pool: '1.19.133', servePort: 4199, assetA: { id: '1.3.0', symbol: 'BTS' }, assetB: { id: '1.3.5537', symbol: 'IOB.XRP' }, intervalSeconds: 3600 },
+    }, 'Pool 133 · 1h · TradingView');
+    assert.ok(/<a href="http:\/\/127\.0\.0\.1:4199\/"[^>]*>http:\/\/127\.0\.0\.1:4199\/<\/a>(?! \(default\))/.test(html), 'hint link uses the generating serve port, unlabeled as default');
+    assert.ok(/then open ' \+ "http:\/\/127\.0\.0\.1:4199\/"/.test(html), 'guard explain text uses the generating serve port');
+    assert.ok(!/href="http:\/\/127\.0\.0\.1:4173\//.test(html), 'no stale default-port link when a serve port is stamped');
 });
 
 check('button: honest about needing the local server', () => {

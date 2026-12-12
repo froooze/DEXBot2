@@ -66,6 +66,7 @@ import { fetchCrossPoolCandlesForPair } from '../market_adapter/inputs/cross_poo
 import type { CrossRoute } from '../market_adapter/inputs/cross_pool_candles.js';
 import { muteChainLogs } from '../modules/utils/chain_logs.js';
 import { sanitizeKey } from '../modules/utils/sanitize_key.js';
+import { servePortFromEnv } from './tv_serve.js';
 import { slugPart, parseChainTimeToMs } from '../market_adapter/interval_utils.js';
 import { monthsToHours } from '../modules/utils/time_range.js';
 import { botDeployedFundsInChartB, findBotByTarget, findBotsTradingPair, isPoolIdTarget, isPoolTarget, knownTargetsHint, pickLargestFundedBot } from './chart_targets.js';
@@ -546,6 +547,7 @@ async function run(cmd: ChartCmd, argv: string[] = process.argv.slice(2)): Promi
                 assetA: { id: assetA.id, precision: assetA.precision, symbol: assetA.symbol },
                 assetB: { id: assetB.id, precision: assetB.precision, symbol: assetB.symbol },
                 intervalSeconds: INTERVAL_SECONDS,
+                servePort: servePortFromEnv(),
                 lookbackHours,
                 format: feedCtx
                     ? '[timestamp_ms, open, high, low, close, feed_publish_count]'
