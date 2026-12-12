@@ -242,6 +242,19 @@ check('reset badges label the trigger: ΔP price, ΔR range/slope, init bootstra
     assert.ok(html.includes("gridSimReasonLabel(GRID_RESET_REASON.slope)"), 'panel range count reuses the badge label');
 });
 
+check('Orders overlay is off by default (toggle present but unchecked)', () => {
+    const html = generateHTML({
+        candles,
+        meta,
+        title: 'Orders default test',
+        orders: { buys: [99], sells: [101] },
+    } as any);
+    assert.ok(html.includes('id="orders-toggle"'), 'Orders toggle renders when order data is present');
+    assert.ok(!html.includes('id="orders-toggle" checked'), 'Orders checkbox is not checked by default');
+    assert.ok(html.includes('state.ordersVisible ?? false'), 'in-page fallback defaults ordersVisible to false');
+    assert.ok(!html.includes('state.ordersVisible ?? true'), 'no default-true ordersVisible fallback remains');
+});
+
 check('grid-sim panel has no last-reset / sim-from lines', () => {
     const html = render();
     assert.ok(!html.includes('bars ago'), 'last-reset line removed from the panel');

@@ -745,7 +745,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
                             <button type="button" class="step-btn" id="ema-period-dec">▼</button>
                         </span>
                     </div>
-                    ${(((payload.orderBuys?.length || 0) + (payload.orderSells?.length || 0) > 0 || payload.gridBounds?.low != null || payload.gridBounds?.high != null) ? '<div class="indicator"><label><input type="checkbox" id="orders-toggle" checked> Orders</label></div>' : '')}
+                    ${(((payload.orderBuys?.length || 0) + (payload.orderSells?.length || 0) > 0 || payload.gridBounds?.low != null || payload.gridBounds?.high != null) ? '<div class="indicator"><label><input type="checkbox" id="orders-toggle"> Orders</label></div>' : '')}
                 </div>
                 </div>
                 <div class="toolbar-row">
@@ -1123,7 +1123,9 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
         let currentRangeSpan = Number.isFinite(state.rangeSpan) && Number(state.rangeSpan) > 0
             ? Math.min(${RANGE_SPAN_MAX}, Math.max(${RANGE_SPAN_MIN}, Number(state.rangeSpan)))
             : (Number.isFinite(Number(payload.rangeSpan)) && Number(payload.rangeSpan) > 0 ? Math.min(${RANGE_SPAN_MAX}, Math.max(${RANGE_SPAN_MIN}, Number(payload.rangeSpan))) : ${RANGE_SPAN_DEFAULT});
-        let currentOrdersVisible = state.ordersVisible ?? true;
+        // Orders overlay is off by default (persisted per-chart choice wins
+        // once the user toggles it; saveState persists ordersVisible).
+        let currentOrdersVisible = state.ordersVisible ?? false;
         // Grid-reset simulation (AMA-price Δ / AMA-slope Δ). Static per
         // generation: payload.gridSim is null for non-AMA charts, which removes
         // the toggle, the series and the panel together.
