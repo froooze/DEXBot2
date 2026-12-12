@@ -28,8 +28,18 @@ import { writeChartFile, toFileUrl } from './chart_utils.js';
 import { CLI_TAGS, savedLine } from '../modules/cli_progress.js';
 import { getCandleClose }            from './math_utils.js';
 import { roundTo } from '../modules/order/utils/math.js';
-import { resolveSource, listAvailableBots, type SourceConfig } from './resolve_source.js';
-import { baseAnalysisConfig, consumeCommonAnalysisArg } from './analyze_args.js';
+import { listAvailableBots, type SourceConfig } from './resolve_source.js';
+import { baseAnalysisConfig, consumeCommonAnalysisArg, printHelpHeader, helpRow, loadAnalysisCandles } from './analyze_args.js';
+
+function printHelp(): void {
+    printHelpHeader('Regime Window Optimizer', 'analyze_regime_windows.js');
+    console.log(helpRow('--source <type>', 'Data source: market_adapter (default) or json', 24));
+    console.log(helpRow('--bot-key <key>', 'Bot key from profiles/bots.json (market_adapter source)', 24));
+    console.log(helpRow('--file <path>', 'Path to LP candle JSON (json source)', 24));
+    console.log(helpRow('--list-bots', 'List available bot keys and exit', 24));
+    console.log(helpRow('--quiet', 'Suppress log output', 24));
+    console.log(helpRow('--chart <path>', 'Chart output path (default analysis/charts/regime_windows_heatmap.html)', 24));
+}
 
 const HURST_CONFIG = MARKET_ADAPTER.HURST_CONFIG;
 const PE_CONFIG = MARKET_ADAPTER.PE_CONFIG;
@@ -69,6 +79,7 @@ function parseArgs() {
 
     for (let i = 0; i < args.length; i++) {
         const arg = args[i];
+        if (arg === '--help' || arg === '-h') { printHelp(); process.exit(0); }
         if (consumeCommonAnalysisArg(arg, () => args[++i], config)) continue;
         if      (arg === '--chart')       config.chartFile               = args[++i];
     }
@@ -439,13 +450,8 @@ async function main() {
             return;
         }
 
-        const { source } = resolveSource({ ...config.source.config, type: config.source.type }, { quiet: config.quiet });
+        const { source, candles } = await loadAnalysisCandles(config);
         if (!config.quiet) console.log(`[RegimeWindows] Loading candles from ${source.name}...`);
-
-        const candles = await source.fetchCandles();
-        if (!Array.isArray(candles) || candles.length === 0) {
-            throw new Error('No candles returned from source');
-        }
 
         const prices = candles.map(c => getCandleClose(c) ?? 0);
 

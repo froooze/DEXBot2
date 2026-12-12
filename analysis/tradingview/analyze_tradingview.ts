@@ -12,7 +12,8 @@ import { loadCandleFile } from '../math_utils.js';
 import { getErrorMessage } from '../../modules/utils/errors.js';
 import { toIntervalLabel } from '../../market_adapter/interval_utils.js';
 import { loadBotMeta } from '../bot_key_utils.js';
-import { resolveSource, listAvailableBots } from '../resolve_source.js';
+import { listAvailableBots } from '../resolve_source.js';
+import { loadAnalysisCandles } from '../analyze_args.js';
 import { writeChartFile, toFileUrl } from '../chart_utils.js';
 import { CLI_TAGS, savedLine } from '../../modules/cli_progress.js';
 import { PATHS } from '../../modules/paths.js';
@@ -208,13 +209,8 @@ async function main() {
             return;
         }
 
-        const { source, botKey, amaConfig, meta: sourceMeta } = resolveSource({ ...config.source.config, type: config.source.type }, { quiet: config.quiet });
+        const { source, botKey, amaConfig, meta: sourceMeta, candles } = await loadAnalysisCandles(config);
         if (!config.quiet) console.log(`[TradingView] Loading candles from ${source.name}...`);
-
-        const candles = await source.fetchCandles();
-        if (!Array.isArray(candles) || candles.length === 0) {
-            throw new Error('No candles returned from source');
-        }
 
         const isJsonSource = config.source.type === 'json';
         const filePath = config.source.config.filePath;

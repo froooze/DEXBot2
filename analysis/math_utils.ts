@@ -119,8 +119,7 @@ function quantize(value: number, quantum: number | null | undefined): number {
  * Evenly spaced geometric progression from `min` to `max` (endpoints forced).
  * Values are optionally snapped to `quantum` and clamped back into the range,
  * rounded to `decimals`, deduped and sorted ascending. Single home for the
- * helper previously copied into analyze_lambda_vs_slow and
- * optimizer_high_resolution (which used different rounding precision).
+ * helper previously copied per-tool (the optimizer used different rounding).
  */
 function geometricRange(
     min: number,
@@ -203,6 +202,49 @@ function loadCandleSeries(input: string): { candles: Candle[]; meta: Record<stri
     return { candles, meta, files: files.length };
 }
 
+
+/**
+ * Lag (in bars) maximising the Pearson correlation between `sig` lagged by k
+ * and `ref`, scanning k = 0..maxLag. Pairs are skipped when either side is
+ * null/non-finite; lags with fewer than 100 pairs are ignored. With
+ * `interpolate`, the peak is refined by parabolic interpolation around the
+ * discrete maximum (separates filters that round to the same integer lag).
+ */
+function crossCorrelationLag(
+    sig: Array<number | null>,
+    ref: Array<number | null>,
+    maxLag: number,
+    { interpolate = true }: { interpolate?: boolean } = {},
+): { lagBars: number; corr: number | null } {
+    const corrs: number[] = new Array(maxLag + 1).fill(-Infinity);
+    let bestLag = 0, bestCorr = -Infinity;
+    for (let k = 0; k <= maxLag; k++) {
+        let n = 0, sx = 0, sy = 0, sxy = 0, sxx = 0, syy = 0;
+        for (let t = k; t < sig.length; t++) {
+            const x = sig[t];
+            const y = ref[t - k];
+            if (x == null || y == null || !Number.isFinite(x) || !Number.isFinite(y)) continue;
+            n++; sx += x; sy += y; sxy += x * y; sxx += x * x; syy += y * y;
+        }
+        if (n < 100) continue;
+        const mx = sx / n, my = sy / n;
+        const vx = sxx / n - mx * mx, vy = syy / n - my * my;
+        const corr = vx > 0 && vy > 0 ? (sxy / n - mx * my) / Math.sqrt(vx * vy) : -Infinity;
+        corrs[k] = corr;
+        if (corr > bestCorr) { bestCorr = corr; bestLag = k; }
+    }
+    let lagBars = bestLag;
+    if (interpolate && bestLag > 0 && bestLag < maxLag) {
+        const lo = corrs[bestLag - 1], mid = corrs[bestLag], hi = corrs[bestLag + 1];
+        const denom = lo - 2 * mid + hi;
+        if (Number.isFinite(lo) && Number.isFinite(hi) && denom < 0) {
+            const offset = 0.5 * (lo - hi) / denom;
+            if (Number.isFinite(offset) && Math.abs(offset) <= 0.5) lagBars = bestLag + offset;
+        }
+    }
+    return { lagBars, corr: Number.isFinite(bestCorr) ? bestCorr : null };
+}
+
 export {
     range,
     calcStdDev,
@@ -215,4 +257,5 @@ export {
     normalizeCandle,
     loadCandleFile,
     loadCandleSeries,
+    crossCorrelationLag,
 }

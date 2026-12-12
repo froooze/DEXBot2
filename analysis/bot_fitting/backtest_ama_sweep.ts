@@ -5,11 +5,10 @@ import os from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { calculateAMA, getAmaWarmupBars } from '../../market_adapter/core/strategies/ama.js';
-import { computeAmaSlopeEmaSeries } from '../../market_adapter/core/strategies/dynamic_weight_series.js';
 import { normalizeAmaSlopeEmaAlpha } from '../../market_adapter/core/config_normalizers.js';
 import { range } from '../math_utils.js';
 import { runModuleWorker } from '../worker_pool.js';
-import { loadLpData, fmt, loadAmaStrategies, consumeBacktestArg, slopeResetThresholdPct, DEFAULT_FEE_ROUNDTRIP_PCT, DEFAULT_MIN_SPREAD_FACTOR, DEFAULT_BTS_CREATE_FEE, DEFAULT_BTS_CANCEL_FEE, DEFAULT_BTS_MAKER_CREATE_FACTOR, DEFAULT_TX_FEE_PRICE, DEFAULT_REPOSITION_PCT, SLOPE_LOOKBACK_BARS } from './shared_utils.js';
+import { loadLpData, fmt, loadAmaStrategies, consumeBacktestArg, slopeResetThresholdPct, DEFAULT_FEE_ROUNDTRIP_PCT, DEFAULT_MIN_SPREAD_FACTOR, DEFAULT_BTS_CREATE_FEE, DEFAULT_BTS_CANCEL_FEE, DEFAULT_BTS_MAKER_CREATE_FACTOR, DEFAULT_TX_FEE_PRICE, DEFAULT_REPOSITION_PCT, SLOPE_LOOKBACK_BARS, SimCandle, firstTradableBar, buildSlopeAtSeries } from './shared_utils.js';
 import { getStorage } from '../../modules/storage/index.js';
 import { PATHS } from '../../modules/paths.js';
 import { MARKET_ADAPTER } from '../../modules/constants.js';
@@ -274,15 +273,6 @@ interface RankedResult {
     sim: SimResult;
 }
 
-interface SimCandle {
-    open?: number;
-    high: number;
-    low: number;
-    close: number;
-    time?: number;
-    [key: string]: unknown;
-}
-
 interface SimOrder {
     side: 'buy' | 'sell';
     price: number;
@@ -337,12 +327,7 @@ function simulatePersistentGrid(candles: SimCandle[], amaValues: number[], param
     const slopeDeltaThresholdPct = slopeResetThresholdPct();
 
     // First tradable bar: need a finite positive AMA to anchor the grid.
-    let startIdx = Math.min(skip, candles.length - 1);
-    let gridCenter = Number.NaN;
-    for (let j = startIdx; j < candles.length; j++) {
-        const v = amaValues[j];
-        if (Number.isFinite(v) && v > 0) { gridCenter = v; startIdx = j; break; }
-    }
+    let { startIdx, gridCenter } = firstTradableBar(amaValues, skip, candles.length);
 
     // Production AMA slope series (%/bar) — feeds trigger B and the grid price
     // offset when asymmetricBounds is on. The canonical Huber -> EMA replay
@@ -352,15 +337,7 @@ function simulatePersistentGrid(candles: SimCandle[], amaValues: number[], param
     const slopeLookbackBars = Number.isFinite(params.lookbackBars) && params.lookbackBars >= 1
         ? Math.round(params.lookbackBars)
         : SLOPE_LOOKBACK_BARS;
-    const erRaw = Number(params.erPeriod);
-    const erPeriod = Number.isFinite(erRaw) && erRaw > 0 ? Math.ceil(erRaw) : 0;
-    const slopeEmaAlpha = normalizeAmaSlopeEmaAlpha(params.slopeEmaAlpha ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA);
-    const shapedSlopes = computeAmaSlopeEmaSeries(amaValues, erPeriod, slopeLookbackBars, slopeEmaAlpha);
-    const slopeAt: (number | null)[] = new Array(candles.length).fill(null);
-    for (let j = slopeLookbackBars; j < candles.length; j++) {
-        const s = shapedSlopes[j];
-        if (s != null && Number.isFinite(s)) slopeAt[j] = s;
-    }
+    const slopeAt = buildSlopeAtSeries(amaValues, candles.length, params.erPeriod, slopeLookbackBars, params.slopeEmaAlpha);
 
     // State — slot-rotation engine (mirrors simulateForParams in
     // backtest_bot_fitting, with weight-profile sized orders):

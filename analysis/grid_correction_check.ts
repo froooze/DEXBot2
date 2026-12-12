@@ -83,7 +83,8 @@ import { loadBotSettings, computeBotKey } from './bot_key_utils.js';
 import { resolveBotAccount } from './account_resolver.js';
 import {
     FillRecord,
-    classifyFill,
+    classifyFills as classifyFillsCore,
+    TradeFill,
     assetSymbol,
     fetchAllFills,
     resolveAssetPrecisions,
@@ -104,18 +105,6 @@ const OP_LIMIT_ORDER_UPDATE = 77;
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface OrderUpdate {
     orderId: string;
-    sequence: number;
-}
-interface TradeFill {
-    time: string;
-    orderId: string;
-    direction: 'buy' | 'sell';
-    baseAsset: string;
-    quoteAsset: string;
-    baseAmount: number;
-    quoteAmount: number;
-    price: number;
-    isMaker: boolean;
     sequence: number;
 }
 interface Violation {
@@ -581,24 +570,7 @@ async function fetchAllOrderUpdates(config: Record<string, unknown>, accountId: 
 // fills_source.classifyFill; this wrapper only owns the skip count and the
 // TradeFill shape (no market-fee fields — grid checks prices, not PnL).
 function classifyFills(fills: FillRecord[]): { trades: TradeFill[]; skipped: number } {
-    const trades: TradeFill[] = [];
-    let skipped = 0;
-    for (const f of fills) {
-        const c = classifyFill(f);
-        if (!c) { skipped++; continue; }
-        trades.push({
-            time: f.time,
-            orderId: f.orderId,
-            direction: c.direction,
-            baseAsset: c.baseAsset,
-            quoteAsset: c.quoteAsset,
-            baseAmount: c.baseAmount,
-            quoteAmount: c.quoteAmount,
-            price: c.price,
-            isMaker: f.isMaker,
-            sequence: f.blockNum * 1e6 + f.opNum,
-        });
-    }
+    const { trades, skipped } = classifyFillsCore(fills);
     return { trades, skipped };
 }
 

@@ -43,8 +43,8 @@ import { PATHS } from '../modules/paths.js';
 import { getCandleClose } from './math_utils.js';
 import { writeChartFile, toFileUrl } from './chart_utils.js';
 import { CLI_TAGS, savedLine } from '../modules/cli_progress.js';
-import { resolveSource, listAvailableBots, type SourceConfig } from './resolve_source.js';
-import { baseAnalysisConfig, consumeCommonAnalysisArg } from './analyze_args.js';
+import { listAvailableBots, type SourceConfig } from './resolve_source.js';
+import { baseAnalysisConfig, consumeCommonAnalysisArg, loadAnalysisCandles } from './analyze_args.js';
 
 
 const DEFAULT_ATR_PERIOD = MARKET_ADAPTER.DYNAMIC_WEIGHT_ATR_PERIOD_DEFAULT;
@@ -128,13 +128,8 @@ async function main() {
             return;
         }
 
-        const { source, amaConfig } = resolveSource({ ...config.source.config, type: config.source.type }, { quiet: config.quiet });
+        const { source, amaConfig, candles } = await loadAnalysisCandles(config);
         if (!config.quiet) console.log(`[Volatility] Loading candles from ${source.name}...`);
-
-        const candles = await source.fetchCandles();
-        if (!Array.isArray(candles) || candles.length === 0) {
-            throw new Error('No candles returned from source');
-        }
 
         const closes = candles.map(c => getCandleClose(c) ?? 0);
         const ama3Values = calculateAMA(closes, amaConfig);

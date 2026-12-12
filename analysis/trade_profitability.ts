@@ -8,12 +8,11 @@ import { resolveAccountRef } from './account_resolver.js';
 import { isAccountIdRef } from './bot_key_utils.js';
 import {
     BTS_ID,
-    assetPrec as getPrec,
     assetSymbol,
     resolveAssetPrecisions,
     FillRecord,
-    classifyFill,
-    matchesAssetRef,
+    classifyFills as classifyFillsCore,
+    TradeFill,
 } from './fills_source.js';
 import { writePnlReport } from './pnl_report.js';
 import { percentile } from './math_utils.js';
@@ -50,21 +49,6 @@ import { formatFundsValue } from '../modules/order/format.js';
 let BLOCKCHAIN_FEE_PER_FILL = 0.09652; // BTS — flat blockchain operation fee (not market fee); override with --fee-per-order
 
 // ─── Types ────────────────────────────────────────────────────────────────────
-
-interface TradeFill {
-    time: string;
-    orderId: string;
-    direction: 'buy' | 'sell';
-    baseAsset: string;
-    quoteAsset: string;
-    baseAmount: number;
-    quoteAmount: number;
-    price: number;
-    isMaker: boolean;
-    sequence: number;
-    marketFeeReal: number;
-    marketFeeAsset: string;
-}
 
 interface InventoryLot {
     amount: number;
@@ -279,55 +263,7 @@ function parseArgs(argv: string[] = process.argv.slice(2)) {
  * handling, the asset/pair filters and the unknown-precision skip count.
  */
 function classifyFills(fills: FillRecord[], filterAsset: string | null, pairFilter: { base: string; quote: string } | null = null): { trades: TradeFill[]; pairs: Set<string> } {
-    const trades: TradeFill[] = [];
-    const pairs = new Set<string>();
-    let skipped = 0;
-
-    for (const f of fills) {
-        const c = classifyFill(f);
-        if (!c) { skipped++; continue; }
-
-        // Market fee is always deducted from receives; an unknown fee asset
-        // precision makes the fee (and therefore net PnL) uncomputable.
-        const feePrec = getPrec(f.fee.asset_id);
-        if (feePrec === undefined || isNaN(f.fee.amount)) { skipped++; continue; }
-        const marketFeeReal = f.fee.amount / Math.pow(10, feePrec);
-        const marketFeeAsset = f.fee.asset_id;
-
-        const { direction, baseAsset, quoteAsset, baseAmount, quoteAmount, price } = c;
-
-        if (filterAsset && baseAsset !== filterAsset) continue;
-        if (pairFilter && !(matchesAssetRef(pairFilter.base, baseAsset) && matchesAssetRef(pairFilter.quote, quoteAsset))) continue;
-
-        // Validate market fee asset: fee is always deducted from receives
-        // (base for buys, quote for sells). Warn if unexpected.
-        if (marketFeeReal > 0 && marketFeeAsset !== '' && marketFeeAsset !== f.receives.asset_id) {
-            console.warn(`  [warn] Fill ${f.orderId}: fee asset ${marketFeeAsset} ≠ receives asset ${f.receives.asset_id}. Market fee PnL may be incorrect.`);
-        }
-
-        const pairKey = `${baseAsset}:${quoteAsset}`;
-        pairs.add(pairKey);
-
-        trades.push({
-            time: f.time,
-            orderId: f.orderId,
-            direction,
-            baseAsset,
-            quoteAsset,
-            baseAmount,
-            quoteAmount,
-            price,
-            isMaker: f.isMaker,
-            sequence: f.blockNum * 1e6 + f.opNum,
-            marketFeeReal,
-            marketFeeAsset,
-        });
-    }
-
-    if (skipped > 0) {
-        console.warn(`  [warn] ${skipped} fill(s) skipped due to unknown asset precision.`);
-    }
-
+    const { trades, pairs } = classifyFillsCore(fills, { withFees: true, filterAsset, pairFilter, warnOnSkip: true });
     return { trades, pairs };
 }
 

@@ -185,6 +185,100 @@ function classifyFill(f: FillRecord): ClassifiedFill | null {
     return { direction, baseAsset, quoteAsset, baseAmount, quoteAmount, price: quoteAmount / baseAmount };
 }
 
+/** A classified fill sequence entry shared by the PnL and grid-guard tools. */
+interface TradeFill {
+    time: string;
+    orderId: string;
+    direction: 'buy' | 'sell';
+    baseAsset: string;
+    quoteAsset: string;
+    baseAmount: number;
+    quoteAmount: number;
+    price: number;
+    isMaker: boolean;
+    sequence: number;
+    /** Real-units market fee; 0 unless classified with `withFees`. */
+    marketFeeReal: number;
+    marketFeeAsset: string;
+}
+
+interface ClassifyFillsOptions {
+    /** Compute market fees (and skip fills whose fee precision is unknown). */
+    withFees?: boolean;
+    /** Keep only trades whose base asset id matches. */
+    filterAsset?: string | null;
+    /** Keep only trades matching this base/quote pair (symbol or 1.3.x id). */
+    pairFilter?: { base: string; quote: string } | null;
+    /** Warn once with the total skipped count (PnL behaviour). */
+    warnOnSkip?: boolean;
+}
+
+/**
+ * Classify a fill sequence into TradeFill entries — single home for
+ * trade_profitability (fee enrichment + filters) and grid_correction_check
+ * (direction/price only), which previously carried near-identical copies.
+ * Filtered-out fills are neither returned nor counted as skipped.
+ */
+function classifyFills(
+    fills: FillRecord[],
+    opts: ClassifyFillsOptions = {},
+): { trades: TradeFill[]; pairs: Set<string>; skipped: number } {
+    const { withFees = false, filterAsset = null, pairFilter = null, warnOnSkip = false } = opts;
+    const trades: TradeFill[] = [];
+    const pairs = new Set<string>();
+    let skipped = 0;
+
+    for (const f of fills) {
+        const c = classifyFill(f);
+        if (!c) { skipped++; continue; }
+
+        let marketFeeReal = 0;
+        let marketFeeAsset = '';
+        if (withFees) {
+            // Market fee is always deducted from receives; an unknown fee
+            // asset precision makes the fee (and therefore net PnL) uncomputable.
+            const feePrec = assetPrec(f.fee.asset_id);
+            if (feePrec === undefined || isNaN(f.fee.amount)) { skipped++; continue; }
+            marketFeeReal = f.fee.amount / Math.pow(10, feePrec);
+            marketFeeAsset = f.fee.asset_id;
+        }
+
+        const { direction, baseAsset, quoteAsset, baseAmount, quoteAmount, price } = c;
+
+        if (filterAsset && baseAsset !== filterAsset) continue;
+        if (pairFilter && !(matchesAssetRef(pairFilter.base, baseAsset) && matchesAssetRef(pairFilter.quote, quoteAsset))) continue;
+
+        // Validate market fee asset: fee is always deducted from receives
+        // (base for buys, quote for sells). Warn if unexpected.
+        if (withFees && marketFeeReal > 0 && marketFeeAsset !== '' && marketFeeAsset !== f.receives.asset_id) {
+            console.warn(`  [warn] Fill ${f.orderId}: fee asset ${marketFeeAsset} ≠ receives asset ${f.receives.asset_id}. Market fee PnL may be incorrect.`);
+        }
+
+        pairs.add(`${baseAsset}:${quoteAsset}`);
+
+        trades.push({
+            time: f.time,
+            orderId: f.orderId,
+            direction,
+            baseAsset,
+            quoteAsset,
+            baseAmount,
+            quoteAmount,
+            price,
+            isMaker: f.isMaker,
+            sequence: f.blockNum * 1e6 + f.opNum,
+            marketFeeReal,
+            marketFeeAsset,
+        });
+    }
+
+    if (warnOnSkip && skipped > 0) {
+        console.warn(`  [warn] ${skipped} fill(s) skipped due to unknown asset precision.`);
+    }
+
+    return { trades, pairs, skipped };
+}
+
 /**
  * Collect all unique non-BTS asset IDs from fills, resolve unknown precisions
  * from the blockchain, and populate the runtime cache.
@@ -317,9 +411,9 @@ async function fetchAllFills(config: Record<string, unknown>, accountId: string,
 export {
     BTS_ID,
     assetSymbol,
-    assetPrec,
-    matchesAssetRef,
     classifyFill,
+    classifyFills,
+    TradeFill,
     resolveAssetPrecisions,
     fetchAllFills,
     FillRecord,

@@ -53,6 +53,7 @@ import {
 } from '../../market_adapter/core/strategies/dynamic_weight_series.js';
 import { normalizeAmaSlopeEmaAlpha } from '../../market_adapter/core/config_normalizers.js';
 import { createHuberEstimator } from './huber_scale_variants.js';
+import { crossCorrelationLag } from '../math_utils.js';
 import { simulateGridResetSeries, GRID_RESET_BOOTSTRAP } from '../tradingview/grid_reset_sim.js';
 
 type Num = number | null;
@@ -410,36 +411,6 @@ const candidates: Candidate[] = [
 // ─── Metrics ─────────────────────────────────────────────────────────────────
 
 /** Cross-correlation peak: positive lag means `sig` trails `ref` by k bars. */
-function crossCorrelationLag(sig: Num[], ref: Num[], maxLag: number) {
-    const corrs: number[] = new Array(maxLag + 1).fill(-Infinity);
-    let bestLag = 0, bestCorr = -Infinity;
-    for (let k = 0; k <= maxLag; k++) {
-        let n = 0, sx = 0, sy = 0, sxy = 0, sxx = 0, syy = 0;
-        for (let t = k; t < sig.length; t++) {
-            const x = sig[t], y = ref[t - k];
-            if (x == null || y == null || !Number.isFinite(x) || !Number.isFinite(y)) continue;
-            n++; sx += x; sy += y; sxy += x * y; sxx += x * x; syy += y * y;
-        }
-        if (n < 100) continue;
-        const mx = sx / n, my = sy / n;
-        const vx = sxx / n - mx * mx, vy = syy / n - my * my;
-        const corr = vx > 0 && vy > 0 ? (sxy / n - mx * my) / Math.sqrt(vx * vy) : -Infinity;
-        corrs[k] = corr;
-        if (corr > bestCorr) { bestCorr = corr; bestLag = k; }
-    }
-    // Parabolic interpolation around the discrete peak: the integer peak alone
-    // cannot separate, say, a 4-bar from a 6-bar filter that both round to 5.
-    let lagBars = bestLag;
-    if (bestLag > 0 && bestLag < maxLag) {
-        const lo = corrs[bestLag - 1], mid = corrs[bestLag], hi = corrs[bestLag + 1];
-        const denom = lo - 2 * mid + hi;
-        if (Number.isFinite(lo) && Number.isFinite(hi) && denom < 0) {
-            const offset = 0.5 * (lo - hi) / denom;
-            if (Number.isFinite(offset) && Math.abs(offset) <= 0.5) lagBars = bestLag + offset;
-        }
-    }
-    return { lagBars, corr: Number.isFinite(bestCorr) ? bestCorr : null };
-}
 
 function mean(values: number[]): number {
     return values.length === 0 ? 0 : values.reduce((a, b) => a + b, 0) / values.length;

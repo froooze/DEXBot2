@@ -19,8 +19,19 @@ import { MARKET_ADAPTER } from '../modules/constants.js';
 import { generateHTML } from '../market_adapter/lp_chart_core.js';
 import { calcStdDev, getCandleClose } from './math_utils.js';
 import { writeChartFile } from './chart_utils.js';
-import { resolveSource, listAvailableBots, type SourceConfig } from './resolve_source.js';
-import { baseAnalysisConfig, consumeCommonAnalysisArg } from './analyze_args.js';
+import { listAvailableBots, type SourceConfig } from './resolve_source.js';
+import { baseAnalysisConfig, consumeCommonAnalysisArg, printHelpHeader, helpRow, loadAnalysisCandles } from './analyze_args.js';
+
+function printHelp(): void {
+    printHelpHeader('Risk Profile Analyzer', 'analyze_risk_profile.js');
+    console.log(helpRow('--source <type>', 'Data source: market_adapter (default) or json', 24));
+    console.log(helpRow('--bot-key <key>', 'Bot key from profiles/bots.json (market_adapter source)', 24));
+    console.log(helpRow('--file <path>', 'Path to LP candle JSON (json source)', 24));
+    console.log(helpRow('--list-bots', 'List available bot keys and exit', 24));
+    console.log(helpRow('--quiet', 'Suppress log output', 24));
+    console.log(helpRow('--ama <preset>', 'AMA preset AMA1-AMA4 (default AMA3)', 24));
+    console.log(helpRow('--output <path>', 'Override chart output path', 24));
+}
 
 
 function normSInv(p: number) {
@@ -87,6 +98,7 @@ function parseArgs() {
 
     for (let i = 0; i < args.length; i++) {
         const arg = args[i];
+        if (arg === '--help' || arg === '-h') { printHelp(); process.exit(0); }
         if (consumeCommonAnalysisArg(arg, () => args[++i], config)) continue;
         if (arg === '--ama') config.ama = args[++i];
         else if (arg === '--output') config.output = args[++i];
@@ -104,13 +116,8 @@ async function main() {
             return;
         }
 
-        const { source, botKey } = resolveSource({ ...config.source.config, type: config.source.type }, { quiet: config.quiet });
+        const { source, botKey, candles } = await loadAnalysisCandles(config);
         if (!config.quiet) console.log(`[RiskProfile] Loading candles from ${source.name}...`);
-
-        const candles = await source.fetchCandles();
-        if (!Array.isArray(candles) || candles.length === 0) {
-            throw new Error('No candles returned from source');
-        }
 
         const closes = candles.map(c => getCandleClose(c) ?? Number(c?.[4] ?? 0));
         const warmup = 1600;

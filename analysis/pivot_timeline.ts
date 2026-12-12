@@ -79,7 +79,7 @@
 import { isLastFillGuardBlocked } from '../modules/order/utils/system.js';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
-export interface PivotObservation {
+interface PivotObservation {
     t: number;
     price: number;
     type: string;
@@ -90,13 +90,13 @@ export interface RefusalEvent {
     price: number;
     type: string;
 }
-export interface PlacementEvent {
+interface PlacementEvent {
     t: number;
     orderId: string;
     price: number;
     kind: 'placed' | 'plan-action';
 }
-export interface AllowanceEvent {
+interface AllowanceEvent {
     t: number;
     direction: string;
     price: number;
@@ -115,7 +115,7 @@ export interface TransitionCandidate {
     direction: 'buy' | 'sell';
     currOrderId: string;
 }
-export interface TransitionVerdict {
+interface TransitionVerdict {
     verdict: 'policy-divergence' | 'violation' | 'unverifiable';
     reason: string;
     /** The runtime pivot used at the gate (null when unverifiable). */
@@ -129,7 +129,7 @@ export interface TransitionVerdict {
 }
 
 /** Audit-only classifier options. Default is the corrected source-aware rule. */
-export interface ClassifyOptions {
+interface ClassifyOptions {
     /**
      * `forward` reproduces the pre-§9.14 bug (every anchor judged against the
      * first observation after it). Used by the checker to report reclassified
@@ -141,9 +141,9 @@ export interface ClassifyOptions {
 /** How far after a placement event the judging gate may log its pivot. */
 export const PIVOT_LOOKAHEAD_MS = 120_000;
 /** How far before a `placed` event its pre-commit gate pivot may still be. */
-export const PIVOT_LOOKBACK_MS = 120_000;
+const PIVOT_LOOKBACK_MS = 120_000;
 /** How wide an allowance match may drift around the gate pivot. */
-export const ALLOWANCE_WINDOW_MS = 120_000;
+const ALLOWANCE_WINDOW_MS = 120_000;
 /**
  * Kibana truncates fill timestamps to the second while the runtime logs the
  * order's Placed/Plan-action line a few hundred ms later, so a naive
@@ -151,7 +151,7 @@ export const ALLOWANCE_WINDOW_MS = 120_000;
  * before it exists, so placements slightly AFTER the (truncated) fill
  * timestamp are still valid anchors.
  */
-export const PLACEMENT_AFTER_FILL_MS = 5_000;
+const PLACEMENT_AFTER_FILL_MS = 5_000;
 /** Relative price tolerance when matching an allowance to a fill price. */
 const ALLOWANCE_PRICE_TOL = 5e-5;
 /**

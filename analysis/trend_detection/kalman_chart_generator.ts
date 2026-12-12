@@ -2,9 +2,9 @@
 
 import { MARKET_ADAPTER } from '../../modules/constants.js';
 import { computeDynamicWeightSeries } from '../../market_adapter/core/strategies/dynamic_weight_series.js';
-import { escapeHtml, serializeJsonForScript, toEpochSeconds, UPLOT_SHARED_SCRIPT, uplotInlineTags } from '../chart_utils.js';
+import { escapeHtml, serializeJsonForScript, toEpochSeconds, UPLOT_SHARED_SCRIPT, VIEWPORT_CLIP_SCRIPT, uplotInlineTags } from '../chart_utils.js';
 import { sharedChartCSS } from '../chart_css.js';
-import { Y_AXIS_SIZE, makeCursorConfig, bindHoverStateFn, wireChartEvents, zoomResetScript, sizeChartsFn } from '../chart_ui.js';
+import { Y_AXIS_SIZE, makeCursorConfig, bindHoverStateFn, wireChartEvents, zoomResetScript, sizeChartsFn, weightFillHookFn } from '../chart_ui.js';
 
 
 interface KalmanRow {
@@ -168,6 +168,7 @@ function generateHTML(data: KalmanChartInput, title = 'Kalman Trajectory Analysi
         let charts;
 
         ${UPLOT_SHARED_SCRIPT}
+        ${VIEWPORT_CLIP_SCRIPT}
 
         // ── Legend ────────────────────────────────────────────────────────────
         let lastLiveIdx = data.prices.length - 151; // last real bar (before future nulls)
@@ -247,45 +248,7 @@ function generateHTML(data: KalmanChartInput, title = 'Kalman Trajectory Analysi
             };
         }
 
-        function makeWeightFillHook(values, scaleKey, posColor, negColor) {
-            return u => {
-                const { ctx, bbox } = u;
-                ctx.save();
-                ctx.beginPath(); ctx.rect(bbox.left, bbox.top, bbox.width, bbox.height); ctx.clip();
-
-                const zeroY = u.valToPos(0, scaleKey, true);
-                const path = new Path2D();
-                let inSeg = false, lastX = 0;
-
-                for (let i = 0; i < values.length; i++) {
-                    const v = values[i];
-                    if (v === null) { if (inSeg) { path.lineTo(lastX, zeroY); inSeg = false; } continue; }
-                    const x = u.valToPos(data.dates[i], 'x', true);
-                    const y = u.valToPos(v, scaleKey, true);
-                    if (!inSeg) { path.moveTo(x, zeroY); path.lineTo(x, y); inSeg = true; }
-                    else path.lineTo(x, y);
-                    lastX = x;
-                }
-                if (inSeg) path.lineTo(lastX, zeroY);
-
-                ctx.save();
-                ctx.beginPath(); ctx.rect(bbox.left, bbox.top, bbox.width, zeroY - bbox.top); ctx.clip();
-                ctx.fillStyle = posColor; ctx.fill(path);
-                ctx.restore();
-
-                ctx.save();
-                ctx.beginPath(); ctx.rect(bbox.left, zeroY, bbox.width, bbox.top + bbox.height - zeroY); ctx.clip();
-                ctx.fillStyle = negColor; ctx.fill(path);
-                ctx.restore();
-
-                ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1; ctx.stroke(path);
-
-                ctx.strokeStyle = 'rgba(255,255,255,0.15)'; ctx.lineWidth = 1;
-                ctx.beginPath(); ctx.moveTo(bbox.left, zeroY); ctx.lineTo(bbox.left + bbox.width, zeroY); ctx.stroke();
-
-                ctx.restore();
-            };
-        }
+        ${weightFillHookFn()}
 
         // ── Shared cursor config ──────────────────────────────────────────────
         const cursorCfg = ${makeCursorConfig()};

@@ -135,7 +135,7 @@ Options:
 Notes:
   - If --data is omitted, the newest lp_pool_*.json under market_adapter/data/lp is used.
   - Accepts several candle JSON shapes: flat [[ts,o,h,l,c,v],...], {candles: [...]}, or {data: [...]}.
-  - Separate from Kibana fetching — run 'dexbot tv' (or fetch_lp_candles.ts) to pull data first.
+  - Separate from Kibana fetching — run 'dexbot tv' (or the market_adapter LP exporter) to pull data first.
 `);
 }
 

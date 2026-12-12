@@ -14,7 +14,6 @@ This folder contains the chart generators and re-export shims used by the analys
 
 - `dynamic_weight_chart_generator.ts`
 - `kalman_chart_generator.ts`
-- `regime_chart_generator.ts`
 - `volatility_chart_generator.ts`
 
 ## Backtests

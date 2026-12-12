@@ -7,6 +7,13 @@ const { readJSON } = getStorage();
 import { PATHS } from '../../modules/paths.js';
 import { roundTo } from '../../modules/order/utils/math.js';
 import { getCandleClose } from '../math_utils.js';
+import { printHelpHeader, helpRow } from '../analyze_args.js';
+
+function printHelp(): void {
+    printHelpHeader('AMA Convergence ER Calibration', 'ama_fitting/calibrate_convergence_er.js');
+    console.log(helpRow('--data <path>', 'LP candle JSON file (default: the standard LP export under market_adapter data)', 24));
+    console.log(helpRow('--amas <list>', 'Comma-separated AMA presets to calibrate (default: all)', 24));
+}
 
 /**
  * AMA CONVERGENCE ER CALIBRATION
@@ -34,6 +41,7 @@ function parseArgs() {
     const args = process.argv.slice(2);
     const opts: { data: string; amas: string[] | null } = { data: DEFAULT_DATA, amas: null };
     for (let i = 0; i < args.length; i++) {
+        if (args[i] === '--help' || args[i] === '-h') { printHelp(); process.exit(0); }
         if (args[i] === '--data' && args[i + 1]) opts.data = args[++i];
         if (args[i] === '--amas' && args[i + 1]) opts.amas = args[++i].split(',');
     }

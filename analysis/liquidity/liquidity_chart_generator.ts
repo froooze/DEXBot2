@@ -304,6 +304,14 @@ function generateLiquidityHTML(input: LiquidityChartInput, title?: string): stri
         // charts run the same formatters as DEXBot's order logs.
 
         // ── view range (zoom / pan) ─────────────────────────────────────────
+        // Deliberately NOT the shared UPLOT_SHARED_SCRIPT stack (chart_utils):
+        // this page's x axis is a price range, so zoom clamps to a RELATIVE
+        // minimum span (2% of the full window). The shared bindWheelZoom floor
+        // is absolute (Math.max(1, ...), sized for epoch-second time axes)
+        // and would break zooming whenever the visible price range is < 1.
+        // The shared stack also syncs a charts array; this page has a
+        // single chart with orientation (inversion) state, so applyXRange
+        // below drives the one chart directly.
         let pendingRange = null, pendingRangeRaf = 0;
         function currentX(chart) {
             const s = chart.scales.x || {};

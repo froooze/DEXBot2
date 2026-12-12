@@ -20,8 +20,26 @@ import { calculateAMA } from '../market_adapter/core/strategies/ama.js';
 import { MARKET_ADAPTER } from '../modules/constants.js';
 import { calcStdDev, getCandleClose } from './math_utils.js';
 import { writeChartFile } from './chart_utils.js';
-import { resolveSource, listAvailableBots, type SourceConfig } from './resolve_source.js';
-import { baseAnalysisConfig, consumeCommonAnalysisArg } from './analyze_args.js';
+import { listAvailableBots, type SourceConfig } from './resolve_source.js';
+import { baseAnalysisConfig, consumeCommonAnalysisArg, printHelpHeader, helpRow, loadAnalysisCandles } from './analyze_args.js';
+
+function printHelp(): void {
+    printHelpHeader('Trade Heatmap Analyzer', 'analyze_trade_heatmap.js');
+    console.log(helpRow('--source <type>', 'Data source: market_adapter (default) or json', 24));
+    console.log(helpRow('--bot-key <key>', 'Bot key from profiles/bots.json (market_adapter source)', 24));
+    console.log(helpRow('--file <path>', 'Path to LP candle JSON (json source)', 24));
+    console.log(helpRow('--list-bots', 'List available bot keys and exit', 24));
+    console.log(helpRow('--quiet', 'Suppress log output', 24));
+    console.log(helpRow('--ama <preset>', 'AMA preset AMA1-AMA4 (default AMA3)', 24));
+    console.log(helpRow('--output <path>', 'Chart output path (default analysis/charts/trade_heatmap.html)', 24));
+    console.log(helpRow('--buckets <n>', 'Total bins, symmetric (overrides --max-neg/--max-pos)', 24));
+    console.log(helpRow('--max-neg <pct>', 'Max negative deviation % (default bin-size x 10)', 24));
+    console.log(helpRow('--max-pos <pct>', 'Max positive deviation % (default bin-size x 10)', 24));
+    console.log(helpRow('--warmup <bars>', 'Bars to skip for AMA warmup (default: AMA erPeriod)', 24));
+    console.log(helpRow('--bin-size <pct>', 'Percentage points per bin (default 5)', 24));
+    console.log(helpRow('--slice-months <n>', 'Months per time-slice row (default 12)', 24));
+    console.log(helpRow('--thresholds <list>', 'Deviation % thresholds, comma-separated (default 1,2,3,5,10,20)', 24));
+}
 
 
 function parseArgs() {
@@ -54,6 +72,7 @@ function parseArgs() {
 
     for (let i = 0; i < args.length; i++) {
         const arg = args[i];
+        if (arg === '--help' || arg === '-h') { printHelp(); process.exit(0); }
         if (consumeCommonAnalysisArg(arg, () => args[++i], config)) continue;
         if (arg === '--ama') config.ama = args[++i];
         else if (arg === '--output') config.output = args[++i];
@@ -78,13 +97,8 @@ async function main() {
             return;
         }
 
-        const { source } = resolveSource({ ...cfg.source.config, type: cfg.source.type }, { quiet: cfg.quiet });
+        const { source, candles } = await loadAnalysisCandles(cfg);
         if (!cfg.quiet) console.log(`[TradeHeatmap] Loading candles from ${source.name}...`);
-
-        const candles = await source.fetchCandles();
-        if (!Array.isArray(candles) || candles.length === 0) {
-            throw new Error('No candles returned from source');
-        }
 
         const amaCfg = MARKET_ADAPTER.AMAS[cfg.ama as keyof typeof MARKET_ADAPTER.AMAS];
         if (!amaCfg) {

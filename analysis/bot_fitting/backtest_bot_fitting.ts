@@ -3,11 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { calculateAMA, getAmaWarmupBars } from '../../market_adapter/core/strategies/ama.js';
-import { computeAmaSlopeEmaSeries } from '../../market_adapter/core/strategies/dynamic_weight_series.js';
 import { normalizeAmaSlopeEmaAlpha } from '../../market_adapter/core/config_normalizers.js';
 import { applyAsymmetricBounds } from '../../market_adapter/core/asymmetric_bounds.js';
 import { range } from '../math_utils.js';
-import { loadLpData, fmt, loadAmaStrategies, consumeBacktestArg, slopeResetThresholdPct, DEFAULT_FEE_ROUNDTRIP_PCT, DEFAULT_MIN_SPREAD_FACTOR, DEFAULT_BTS_CREATE_FEE, DEFAULT_BTS_CANCEL_FEE, DEFAULT_BTS_MAKER_CREATE_FACTOR, DEFAULT_TX_FEE_PRICE, DEFAULT_REPOSITION_PCT, SLOPE_TRIGGER_FACTOR, SLOPE_MAX_PCT, SLOPE_LOOKBACK_BARS } from './shared_utils.js';
+import { loadLpData, fmt, loadAmaStrategies, consumeBacktestArg, slopeResetThresholdPct, DEFAULT_FEE_ROUNDTRIP_PCT, DEFAULT_MIN_SPREAD_FACTOR, DEFAULT_BTS_CREATE_FEE, DEFAULT_BTS_CANCEL_FEE, DEFAULT_BTS_MAKER_CREATE_FACTOR, DEFAULT_TX_FEE_PRICE, DEFAULT_REPOSITION_PCT, SLOPE_TRIGGER_FACTOR, SLOPE_MAX_PCT, SLOPE_LOOKBACK_BARS, SimCandle, firstTradableBar, buildSlopeAtSeries } from './shared_utils.js';
 import { getStorage } from '../../modules/storage/index.js';
 import { PATHS } from '../../modules/paths.js';
 import { GRID_LIMITS, MARKET_ADAPTER } from '../../modules/constants.js';
@@ -34,7 +33,7 @@ const DEFAULT_BTS_FEE_CAPITAL = 10000;
 // Trigger A — AMA delta: the live adapter records the AMA center and writes a
 // recalculate.<botKey>.trigger when AMA moves ±AMA_DELTA_THRESHOLD_PERCENT
 // from that recorded center; the center re-records only when a trigger fires
-// (ratchet semantics — see analyze_ama_price_changes.trackRepositions).
+// (ratchet semantics — see `trackRepositions` below).
 // --reposition-pct overrides the default.
 //
 // Trigger B — AMA slope delta, plus the grid price offset, are BOTH gated in
@@ -354,15 +353,6 @@ function buildProductionGrid(center: number, spreadPct: number, incrementPctFrac
  *   #10 pool-price fills (no book depth/slippage);
  *   #11 no consolidation/dust-cancel/COW/collision mechanics.
  */
-interface SimCandle {
-    open?: number;
-    high: number;
-    low: number;
-    close: number;
-    time?: number;
-    [key: string]: unknown;
-}
-
 interface SimOrder {
     side: 'buy' | 'sell';
     price: number;
@@ -429,26 +419,13 @@ function simulateForParams(candles: SimCandle[], amaValues: number[], params: Si
         ? Number(params.maxAsymmetryFactor) : MARKET_ADAPTER.ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR;
 
     // First tradable bar: need a finite positive AMA to anchor the chain.
-    let startIdx = Math.min(skip, candles.length - 1);
-    let gridCenter = Number.NaN;
-    for (let j = startIdx; j < candles.length; j++) {
-        const v = amaValues[j];
-        if (Number.isFinite(v) && v > 0) { gridCenter = v; startIdx = j; break; }
-    }
+    let { startIdx, gridCenter } = firstTradableBar(amaValues, skip, candles.length);
 
     // Production AMA slope series (%/bar): the canonical Huber -> EMA replay
     // the live adapter publishes. Raw Huber would make trigger B diverge from
     // the live reset cadence. erPeriod mirrors the live readiness guard; callers
     // without one (unit fixtures) start at the Huber window like before.
-    const erRaw = Number(params.erPeriod);
-    const erPeriod = Number.isFinite(erRaw) && erRaw > 0 ? Math.ceil(erRaw) : 0;
-    const slopeEmaAlpha = normalizeAmaSlopeEmaAlpha(params.slopeEmaAlpha ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA);
-    const shapedSlopes = computeAmaSlopeEmaSeries(amaValues, erPeriod, slopeLookbackBars, slopeEmaAlpha);
-    const slopeAt: (number | null)[] = new Array(candles.length).fill(null);
-    for (let j = slopeLookbackBars; j < candles.length; j++) {
-        const s = shapedSlopes[j];
-        if (s != null && Number.isFinite(s)) slopeAt[j] = s;
-    }
+    const slopeAt = buildSlopeAtSeries(amaValues, candles.length, params.erPeriod, slopeLookbackBars, params.slopeEmaAlpha);
 
     // Open orders keyed by running id: { side, price, linkedBuyPrice,
     // linkedEntryBar, cooldownUntil }. linkedBuyPrice != null marks an armed

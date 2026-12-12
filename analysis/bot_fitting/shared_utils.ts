@@ -6,6 +6,8 @@ import { getStorage } from '../../modules/storage/index.js';
 const { readJSON } = getStorage();
 import { normalizeCandle, fmtNum, loadCandleFile } from '../math_utils.js';
 import { GRID_LIMITS, MARKET_ADAPTER } from '../../modules/constants.js';
+import { computeAmaSlopeEmaSeries } from '../../market_adapter/core/strategies/dynamic_weight_series.js';
+import { normalizeAmaSlopeEmaAlpha } from '../../market_adapter/core/config_normalizers.js';
 
 /**
  * Shared utilities for bot-fitting scripts.
@@ -185,6 +187,55 @@ function consumeBacktestArg(
     }
 }
 
+interface SimCandle {
+    open?: number;
+    high: number;
+    low: number;
+    close: number;
+    time?: number;
+    [key: string]: unknown;
+}
+
+/** First tradable bar: scan from `skip` for a finite positive AMA anchor. */
+function firstTradableBar(amaValues: number[], skip: number, candleCount: number): { startIdx: number; gridCenter: number } {
+    let startIdx = Math.min(skip, candleCount - 1);
+    let gridCenter = Number.NaN;
+    for (let j = startIdx; j < candleCount; j++) {
+        const v = amaValues[j];
+        if (Number.isFinite(v) && v > 0) { gridCenter = v; startIdx = j; break; }
+    }
+    return { startIdx, gridCenter };
+}
+
+/**
+ * Production AMA slope series (%/bar) as a per-bar array: canonical Huber ->
+ * EMA replay (`computeAmaSlopeEmaSeries`) sampled from the lookback window
+ * on. `erPeriodInput` mirrors the live readiness guard (callers without one
+ * pass undefined and start at the Huber window); the EMA alpha is normalized
+ * to the live clamp/default. Single home for the copies previously inline in
+ * both bot-fitting simulators.
+ */
+function buildSlopeAtSeries(
+    amaValues: number[],
+    candleCount: number,
+    erPeriodInput: unknown,
+    slopeLookbackBars: number,
+    slopeEmaAlphaInput: unknown,
+): (number | null)[] {
+    const erRaw = Number(erPeriodInput);
+    const erPeriod = Number.isFinite(erRaw) && erRaw > 0 ? Math.ceil(erRaw) : 0;
+    const slopeEmaAlpha = normalizeAmaSlopeEmaAlpha(
+        (slopeEmaAlphaInput as number | undefined) ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA,
+    );
+    const shapedSlopes = computeAmaSlopeEmaSeries(amaValues, erPeriod, slopeLookbackBars, slopeEmaAlpha);
+    const slopeAt: (number | null)[] = new Array(candleCount).fill(null);
+    for (let j = slopeLookbackBars; j < candleCount; j++) {
+        const s = shapedSlopes[j];
+        if (s != null && Number.isFinite(s)) slopeAt[j] = s;
+    }
+    return slopeAt;
+}
+
 export {
     parseListOrRange,
     loadLpData,
@@ -202,5 +253,8 @@ export {
     SLOPE_TRIGGER_FACTOR,
     SLOPE_MAX_PCT,
     SLOPE_LOOKBACK_BARS,
+    SimCandle,
+    firstTradableBar,
+    buildSlopeAtSeries,
 }
 

@@ -23,16 +23,15 @@ Tools that inspect DEXBot trading behavior and the market data it operates on. O
 | [`trade_profitability.ts`](#trade-profitability-analyzer-trade_profitabilityts) | "Is my bot making money?" — PnL, R-multiples, drawdown | `npm run analysis:trade-pnl -- <account-id>` |
 | [`dexbot pnl`](#pnl-html-report-dexbot-pnl) | "Give me a readable PnL report" — self-contained HTML with a lot table | `dexbot pnl <bot\|account> --month 3` |
 | [`grid_correction_check.ts`](#last-fill-guard-check-grid_correction_checkts) | "Are fills respecting the direction-only last-fill guard?" | `npm run analysis:grid-check -- --bot-key <bot-key>` |
-| [`analyze_risk_profile.ts`](#risk-profile-analyzer-analyze_risk_profilets) | "How wide should my Safe Range clamps be?" | `node dist/analysis/analyze_risk_profile.js --bot-key <bot-key>` |
-| [`analyze_trade_heatmap.ts`](#trade-heatmap-analyze_trade_heatmapts) | "Where did trade volume cluster vs the AMA?" | `node dist/analysis/analyze_trade_heatmap.js --bot-key <bot-key>` |
+| [`analyze_risk_profile.ts`](#risk-profile-analyzer-analyze_risk_profilets) | "How wide should my Safe Range clamps be?" | `npm run analysis:risk-profile -- --bot-key <bot-key>` |
+| [`analyze_trade_heatmap.ts`](#trade-heatmap-analyze_trade_heatmapts) | "Where did trade volume cluster vs the AMA?" | `npm run analysis:trade-heatmap -- --bot-key <bot-key>` |
 | [`tradingview/analyze_tradingview.ts`](#tradingview-chart-tradingviewanalyze_tradingviewts) | "Just give me a candle chart" | `dexbot tv <bot-key>` |
-| [`compare_cex_dex_cross.ts`](#cex-vs-dex-cross-rate-overlay-compare_cex_dex_crossts) | "How does a DEX synthetic cross compare with a CEX cross built from two common-quote legs?" | `npx tsx analysis/compare_cex_dex_cross.ts --fetch` |
+| [`compare_cex_dex_cross.ts`](#cex-vs-dex-cross-rate-overlay-compare_cex_dex_crossts) | "How does a DEX synthetic cross compare with a CEX cross built from two common-quote legs?" | `npm run analysis:cex-dex-cross -- --fetch` |
 | [`analyze_liquidity.ts`](#liquidity-depth-chart-analyze_liquidityts) | "Where is the pair's real liquidity — order book, AMM pool, or both?" | `npm run analysis:liquidity -- --pair TOKENA/TOKENB` |
 | [`analyze_dynamic_weight.ts`](#dynamic-weight-research-analyze_dynamic_weightts) | "Are buy/sell weights tuned for this regime?" | `dexbot dw <bot-key>` |
 | [`trend_detection/benchmark_ama_slope_smoothing.ts`](#trend_detection) | "Which slope smoother gives the best noise/lag trade-off?" | `npm run analysis:smoothing-bench -- --chart <dw-chart.html>` |
 | [`analyze_volatility.ts`](#volatility-analyze_volatilityts) | "Both weights clipped too hard / not enough?" | `dexbot vol <bot-key>` |
-| [`analyze_regime.ts`](#supporting-sub-signals) | "Is the trend/chaos gate too aggressive?" | `node dist/analysis/analyze_regime.js --bot-key <bot-key>` |
-| [`analyze_kalman.ts`](#supporting-sub-signals) | "Is Kalman's contribution to the blend right?" | `node dist/analysis/analyze_kalman.js --bot-key <bot-key>` |
+| [`analyze_kalman.ts`](#supporting-sub-signals) | "Is Kalman's contribution to the blend right?" | `npm run analysis:kalman -- --bot-key <bot-key>` |
 | [`ama_fitting/`](#ama_fitting) | "Which AMA preset fits this market?" | `node dist/analysis/ama_fitting/optimizer_high_resolution.js --data <lp-file>` |
 | [`bot_fitting/`](#bot_fitting) | "What spread / increment / ratio for my grid?" | `node dist/analysis/bot_fitting/backtest_ama_sweep.js --data <lp-file>` |
 
@@ -93,11 +92,6 @@ Most runners expect candle data. Two paths to get it:
 ```bash
 # Via the market adapter LP exporter (recommended for blockchain-backed candles)
 node dist/market_adapter/inputs/fetch_lp_data.js --pool 133 --precA 4 --precB 5 --interval 1h --lookback 26280h
-
-# Via the analysis fetcher (shares the month-shard candle cache with dexbot tv/dw/vol)
-node dist/analysis/ama_fitting/fetch_lp_candles.js --pool 1.19.133 \
-  --assetA <ASSET_A> --assetAId <asset_a_id> --assetAPrecision <n> \
-  --assetB <ASSET_B> --assetBId <asset_b_id> --assetBPrecision <n>
 ```
 
 Placeholder key:
@@ -105,7 +99,6 @@ Placeholder key:
 - `<pair>` — the asset-pair folder name under `market_adapter/data/lp/`.
 - `<id>` — LP pool number you fetched with `--pool`.
 - `<interval>` — candle interval, e.g. `1h`.
-- `<ASSET_A>` / `<ASSET_B>` — asset symbols; `<asset_a_id>` / `<asset_b_id>` their `1.3.x` IDs; `<n>` their on-chain precision.
 
 See [ama_fitting/README.md](ama_fitting/README.md) for full fetch options and data format.
 
@@ -486,12 +479,12 @@ expected when the DEX pool prints few nonzero-volume bars).
 
 ```bash
 # Fetch a CEX seed, then render the overlay
-npx tsx analysis/compare_cex_dex_cross.ts --fetch \
+npm run analysis:cex-dex-cross -- --fetch \
   --exchange <exchange> --base <base-asset> --quote <quote-asset> \
   --common-quote <common-quote-asset>
 
 # Reuse an existing seed, custom DEX source and output
-npx tsx analysis/compare_cex_dex_cross.ts \
+npm run analysis:cex-dex-cross -- \
   --cex <cex-seed.json> --dex <dex-chart.html> --chart <overlay.html>
 ```
 
@@ -548,23 +541,19 @@ market-profile AMA override, mirror it in `bot.ama` before comparing weights.
 
 ### Supporting sub-signals
 
-The asymmetric path depends on three more filters; each ships as a standalone analyzer so you can diagnose the combined chart's sub-signals in isolation.
+The asymmetric path depends on two more filters; each ships as a standalone analyzer so you can diagnose the combined chart's sub-signals in isolation. (The single-config regime chart was retired; regime behavior is viewed in the dynamic-weight chart and tuned with the window optimizer below.)
 
 | Analyzer | Focus | Use when |
 |----------|-------|----------|
-| `analyze_regime.ts` | Hurst + PE regime classification | Trend signals need more or less regime damping |
 | `analyze_regime_windows.ts` | Alternate Hurst / PE window configs | Regime gate is too slow or too noisy |
 | `analyze_kalman.ts` | Kalman velocity / displacement | Isolating the Kalman side of the AMA / Kalman blend |
 
 ```bash
-node dist/analysis/analyze_regime.js --bot-key <bot-key>
 node dist/analysis/analyze_regime_windows.js --bot-key <bot-key>
 node dist/analysis/analyze_kalman.js --bot-key <bot-key>
 
 # All also accept explicit LP candle files
 node dist/analysis/analyze_volatility.js \
-  --file market_adapter/data/lp/<pair>/lp_pool_<id>_<interval>.json
-node dist/analysis/analyze_regime.js \
   --file market_adapter/data/lp/<pair>/lp_pool_<id>_<interval>.json
 node dist/analysis/analyze_kalman.js \
   --file market_adapter/data/lp/<pair>/lp_pool_<id>_<interval>.json
@@ -591,7 +580,6 @@ Shared analyzers and chart renderers for the dynamic-weight signal path. Core en
 | `hurst_analyzer.ts` | Re-export shim → `market_adapter/core/signals/hurst_analyzer.ts` |
 | `permutation_entropy_analyzer.ts` | Re-export shim → `market_adapter/core/signals/permutation_entropy_analyzer.ts` |
 | `volatility_chart_generator.ts` | ATR volatility / symmetric shift chart generator |
-| `regime_chart_generator.ts` | Regime classification chart generator |
 | `benchmark_ama_slope_smoothing.ts` | AMA-slope smoothing benchmark (`npm run analysis:smoothing-bench`) |
 | `backtest_ama_slope_huber.ts` | Huber-window lookback backtest for the AMA-slope estimator |
 | `huber_scale_variants.ts` | Research-only Huber scale variants for the canonical slope estimator |
@@ -612,10 +600,7 @@ AMA parameter optimization and comparison tools.
 |--------|---------|
 | `optimizer_high_resolution.ts` | AMA parameter optimizer (erPeriod, fast/slow bounds) |
 | `generate_unified_comparison_chart.ts` | AMA comparison chart (defaults from constants, use optimizer for fitted params) |
-| `analyze_ama_price_changes.ts` | AMA price-change analysis |
-| `fetch_lp_candles.ts` | LP candle data fetcher |
 | `calibrate_convergence_er.ts` | Calibrate AMA_CONVERGENCE_ER_AVG from LP data |
-| `analyze_lambda_vs_slow.ts` | λ-vs-slow smoothing analysis for fitted AMA presets |
 
 The AMA implementation itself lives at `market_adapter/core/strategies/ama.ts`.
 

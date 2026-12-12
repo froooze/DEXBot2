@@ -19,9 +19,14 @@ For each of the 4 AMA strategies, it searches for best:
   `docs/AMA_SLOPE_WINDOW.md`
 - `shared_utils.ts` — shared helpers (argument parsing, data loading, formatting)
 
-Both simulators share the same production grid model (ported once in
-`backtest_bot_fitting.ts` and imported by the sweep), so identical params
-build byte-identical grids in both tools.
+Both simulators share the same production grid geometry: `buildProductionGrid`
+is ported once in `backtest_bot_fitting.ts` and imported by the sweep, so
+identical params build byte-identical grids in both tools. They also share
+the first-tradable-bar scan and the production slope-series builder
+(`firstTradableBar` / `buildSlopeAtSeries` in `shared_utils.ts`). The fill
+simulation loops themselves are per-tool (unit-size percentage-point
+accounting in `backtest_bot_fitting.ts`, capital-weighted persistent-grid
+simulation in `backtest_ama_sweep.ts`).
 
 ### Production alignment
 

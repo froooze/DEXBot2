@@ -187,9 +187,8 @@ function findLatestLpData(options: FindLatestLpDataOptions = {}): string | null 
  * Auto-discover and load the newest LP series.
  *
  * Month shards are the cache and a whole-history export is a derived snapshot
- * of the same shard family (both writers, `fetch_lp_data` and
- * `fetch_lp_candles`, regenerate the export from the assembled shards after
- * fetching). The two therefore agree in extent, and the ordinary mtime race
+ * of the same shard family (the writer, `fetch_lp_data`, regenerates the
+ * export from the assembled shards after fetching). The two therefore agree in extent, and the ordinary mtime race
  * decides — an export produced by an external tool can still be newer and win.
  * A shard-only directory is assembled; an export-only directory is read as-is.
  */

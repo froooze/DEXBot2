@@ -41,18 +41,6 @@ function bindHoverStateFn(): string {
 }
 
 /**
- * Return the `fmtDate(ts)` browser-side function definition.
- */
-function fmtDateFn(): string {
-    return `function fmtDate(ts) {
-            if (ts == null) return '-';
-            const d = new Date(ts * 1000);
-            return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' })
-                 + ' ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-        }`;
-}
-
-/**
  * Return the chart event wiring loop that binds mousemove, mouseleave,
  * hover-state, wheelZoom, and pan on each chart.
  *
@@ -159,4 +147,53 @@ function refreshChartsPreservingZoomFn({ anchor, reload, charts }: RefreshZoomOp
         }`;
 }
 
-export { Y_AXIS_SIZE, makeCursorConfig, bindHoverStateFn, fmtDateFn, wireChartEvents, zoomResetScript, sizeChartsFn, formatTimeLabelFn, refreshChartsPreservingZoomFn }
+/**
+ * Return the `makeWeightFillHook(values, scaleKey, posColor, negColor, strokeStyle)`
+ * browser function definition: a zero-fill area hook that clips the path to the
+ * positive/negative halves for two-tone fills. Single home for the copies in
+ * dynamic_weight_chart_generator (makePctFillHook) and kalman_chart_generator
+ * (makeWeightFillHook).
+ *
+ * Consumers must embed `VIEWPORT_CLIP_SCRIPT` (chart_utils) first — the hook
+ * walks only `visibleBarRange(u, values.length)`. `strokeStyle` defaults to a
+ * translucent white stroke; pass `null` to skip stroking.
+ */
+function weightFillHookFn(): string {
+    return `function makeWeightFillHook(values, scaleKey, posColor, negColor, strokeStyle = 'rgba(255,255,255,0.35)') {
+            return u => {
+                const { ctx, bbox } = u;
+                ctx.save();
+                ctx.beginPath(); ctx.rect(bbox.left, bbox.top, bbox.width, bbox.height); ctx.clip();
+                const zeroY = u.valToPos(0, scaleKey, true);
+                const path = new Path2D();
+                let inSeg = false, lastX = 0;
+                const [lo, hi] = visibleBarRange(u, values.length);
+                for (let i = lo; i <= hi; i++) {
+                    const v = values[i];
+                    if (v === null) { if (inSeg) { path.lineTo(lastX, zeroY); inSeg = false; } continue; }
+                    const x = u.valToPos(data.dates[i], 'x', true);
+                    const y = u.valToPos(v, scaleKey, true);
+                    if (!inSeg) { path.moveTo(x, zeroY); path.lineTo(x, y); inSeg = true; }
+                    else path.lineTo(x, y);
+                    lastX = x;
+                }
+                if (inSeg) path.lineTo(lastX, zeroY);
+                ctx.save();
+                ctx.beginPath(); ctx.rect(bbox.left, bbox.top, bbox.width, zeroY - bbox.top); ctx.clip();
+                ctx.fillStyle = posColor; ctx.fill(path);
+                ctx.restore();
+                ctx.save();
+                ctx.beginPath(); ctx.rect(bbox.left, zeroY, bbox.width, bbox.top + bbox.height - zeroY); ctx.clip();
+                ctx.fillStyle = negColor; ctx.fill(path);
+                ctx.restore();
+                if (strokeStyle) {
+                    ctx.strokeStyle = strokeStyle; ctx.lineWidth = 1; ctx.stroke(path);
+                    ctx.strokeStyle = 'rgba(255,255,255,0.15)'; ctx.lineWidth = 1;
+                    ctx.beginPath(); ctx.moveTo(bbox.left, zeroY); ctx.lineTo(bbox.left + bbox.width, zeroY); ctx.stroke();
+                }
+                ctx.restore();
+            };
+        }`;
+}
+
+export { Y_AXIS_SIZE, makeCursorConfig, bindHoverStateFn, wireChartEvents, zoomResetScript, sizeChartsFn, formatTimeLabelFn, refreshChartsPreservingZoomFn, weightFillHookFn }

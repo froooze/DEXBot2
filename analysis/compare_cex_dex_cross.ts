@@ -14,7 +14,7 @@
  * market-adapter seed path.
  *
  * Usage:
- *   npx tsx analysis/compare_cex_dex_cross.ts --fetch \
+ *   npm run analysis:cex-dex-cross -- --fetch \
  *       --dex analysis/charts/tv_iob_xrp_iob_xlm_cross_1h_12m.html
  *   node dist/analysis/compare_cex_dex_cross.js --cex <cex-seed.json>
  */
@@ -134,7 +134,7 @@ function validateArgs(args: Args): void {
 
 function printHelp(): void {
     console.log(`Usage:
-  npx tsx analysis/compare_cex_dex_cross.ts [--fetch | --cex <cex-seed.json>] [options]
+  npm run analysis:cex-dex-cross -- [--fetch | --cex <cex-seed.json>] [options]
 
 Overlay a DEX synthetic cross (from a generated chart payload or a candles JSON)
 with a CEX synthetic cross (XRP/USDT / XLM/USDT on MEXC by default).

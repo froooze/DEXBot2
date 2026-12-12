@@ -11,7 +11,7 @@ import {
 } from '../../market_adapter/core/signals/kalman_velocity_smoothing.js';
 import { embedFunctionSources, escapeHtml, serializeJsonForScript, toEpochSeconds, UPLOT_SHARED_SCRIPT, VIEWPORT_CLIP_SCRIPT, uplotInlineTags } from '../chart_utils.js';
 import { sharedChartCSS } from '../chart_css.js';
-import { Y_AXIS_SIZE, makeCursorConfig, bindHoverStateFn, wireChartEvents, zoomResetScript, sizeChartsFn, formatTimeLabelFn, refreshChartsPreservingZoomFn } from '../chart_ui.js';
+import { Y_AXIS_SIZE, makeCursorConfig, bindHoverStateFn, wireChartEvents, zoomResetScript, sizeChartsFn, formatTimeLabelFn, refreshChartsPreservingZoomFn, weightFillHookFn } from '../chart_ui.js';
 
 // Lookback slider bounds, shared with the research runner so its precomputed
 // slope arrays are built with the same window the chart displays.
@@ -910,41 +910,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
             };
         }
 
-        function makePctFillHook(values, scaleKey, posColor, negColor, strokeStyle = 'rgba(255,255,255,0.35)') {
-            return u => {
-                const { ctx, bbox } = u;
-                ctx.save();
-                ctx.beginPath(); ctx.rect(bbox.left, bbox.top, bbox.width, bbox.height); ctx.clip();
-                const zeroY = u.valToPos(0, scaleKey, true);
-                const path = new Path2D();
-                let inSeg = false, lastX = 0;
-                const [lo, hi] = visibleBarRange(u, values.length);
-                for (let i = lo; i <= hi; i++) {
-                    const v = values[i];
-                    if (v === null) { if (inSeg) { path.lineTo(lastX, zeroY); inSeg = false; } continue; }
-                    const x = u.valToPos(data.dates[i], 'x', true);
-                    const y = u.valToPos(v, scaleKey, true);
-                    if (!inSeg) { path.moveTo(x, zeroY); path.lineTo(x, y); inSeg = true; }
-                    else path.lineTo(x, y);
-                    lastX = x;
-                }
-                if (inSeg) path.lineTo(lastX, zeroY);
-                ctx.save();
-                ctx.beginPath(); ctx.rect(bbox.left, bbox.top, bbox.width, zeroY - bbox.top); ctx.clip();
-                ctx.fillStyle = posColor; ctx.fill(path);
-                ctx.restore();
-                ctx.save();
-                ctx.beginPath(); ctx.rect(bbox.left, zeroY, bbox.width, bbox.top + bbox.height - zeroY); ctx.clip();
-                ctx.fillStyle = negColor; ctx.fill(path);
-                ctx.restore();
-                if (strokeStyle) {
-                    ctx.strokeStyle = strokeStyle; ctx.lineWidth = 1; ctx.stroke(path);
-                    ctx.strokeStyle = 'rgba(255,255,255,0.15)'; ctx.lineWidth = 1;
-                    ctx.beginPath(); ctx.moveTo(bbox.left, zeroY); ctx.lineTo(bbox.left + bbox.width, zeroY); ctx.stroke();
-                }
-                ctx.restore();
-            };
-        }
+        ${weightFillHookFn()}
 
         function makeClampLineHook(scaleKey, clampValueOrGetter, labelOrPrefix = 'clamp') {
             return u => {
@@ -1077,7 +1043,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
                       values: (u, v) => v.map(x => x != null ? (x >= 0 ? '+' : '') + (x * 10).toFixed(2) + '‰' : '') }
                 ],
                 cursor: cursorCfg,
-                hooks: { draw: [makePctFillHook(dynamicAmaSlopePct, 'p', 'rgba(46,160,67,0.20)', 'rgba(248,81,73,0.20)'), makeSignalBgHook('p')] }
+                hooks: { draw: [makeWeightFillHook(dynamicAmaSlopePct, 'p', 'rgba(46,160,67,0.20)', 'rgba(248,81,73,0.20)'), makeSignalBgHook('p')] }
             }, [data.dates, dynamicAmaSlopePct], document.getElementById('ama-chart'));
 
             kalmanChart = new uPlot({
@@ -1096,7 +1062,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
                 ],
                 cursor: cursorCfg,
                 hooks: { draw: [
-                    makePctFillHook(currentKalmanVelocityPct, 'v', 'rgba(210,168,255,0.18)', 'rgba(210,168,255,0.18)'),
+                    makeWeightFillHook(currentKalmanVelocityPct, 'v', 'rgba(210,168,255,0.18)', 'rgba(210,168,255,0.18)'),
                     makeSignalBgHook('v')
                 ] }
             }, [data.dates, currentKalmanVelocityPct, data.kalmanDisplacementPct], document.getElementById('kalman-chart'));
@@ -1122,8 +1088,8 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
                 ],
                 cursor: cursorCfg,
                 hooks: { draw: [
-                    makePctFillHook(combinedOff, 'ow', 'rgba(108,117,125,0.08)', 'rgba(108,117,125,0.06)', null),
-                    makePctFillHook(echoCombinedOff, 'ow', 'rgba(46,160,67,0.18)', 'rgba(248,81,73,0.18)', null),
+                    makeWeightFillHook(combinedOff, 'ow', 'rgba(108,117,125,0.08)', 'rgba(108,117,125,0.06)', null),
+                    makeWeightFillHook(echoCombinedOff, 'ow', 'rgba(46,160,67,0.18)', 'rgba(248,81,73,0.18)', null),
                     ...makeClampPairHooks('ow', () => outputClampForGain(currentGain))
                 ] }
             }, [data.dates, combinedOff, echoCombinedOff], document.getElementById('output-chart'));

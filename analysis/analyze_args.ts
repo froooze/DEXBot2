@@ -9,13 +9,31 @@
  * flags it adds.
  */
 
-import type { SourceConfig } from './resolve_source.js';
+import { resolveSource, type SourceConfig } from './resolve_source.js';
 
 /** Fields every analysis CLI config shares. */
 interface AnalysisBaseConfig {
     source: { type: string; config: SourceConfig };
     quiet: boolean;
     listBots: boolean;
+}
+
+/**
+ * Resolve the candle source for a runner config and fetch its candles,
+ * failing on an empty/non-array result. Single home for the resolve+fetch
+ * block every `analyze_*` main repeats; callers keep their own progress log
+ * line (printed after the fetch returns).
+ */
+export async function loadAnalysisCandles(config: AnalysisBaseConfig) {
+    const resolved = resolveSource(
+        { ...config.source.config, type: config.source.type },
+        { quiet: config.quiet },
+    );
+    const candles = await resolved.source.fetchCandles();
+    if (!Array.isArray(candles) || candles.length === 0) {
+        throw new Error('No candles returned from source');
+    }
+    return { ...resolved, candles };
 }
 
 /** Fresh base config for the common `--source market_adapter --bot-key <key>` flow. */

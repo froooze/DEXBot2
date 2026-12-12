@@ -45,7 +45,7 @@ import { calculateAMA, getAmaWarmupBars } from '../../market_adapter/core/strate
 import { createHuberEstimator, type HuberScaleMode, type HuberEstimator } from './huber_scale_variants.js';
 import { simulateGridResetSeries, GRID_RESET_BOOTSTRAP } from '../tradingview/grid_reset_sim.js';
 import { normalizeAmaSlopeEmaAlpha } from '../../market_adapter/core/config_normalizers.js';
-import { range, median, percentile, fmtNum as fmt, loadCandleSeries } from '../math_utils.js';
+import { range, median, percentile, fmtNum as fmt, loadCandleSeries, crossCorrelationLag } from '../math_utils.js';
 import { parseListOrRange } from '../bot_fitting/shared_utils.js';
 import { printHelpHeader, helpRow } from '../analyze_args.js';
 import { getStorage } from '../../modules/storage/index.js';
@@ -183,27 +183,6 @@ function resolveAma(cfg: ReturnType<typeof parseArgs>): AmaDef {
  * Returns the smallest non-negative k maximising corr(sig[t], ref[t-k]).
  * A positive lag means `sig` trails `ref` by k bars (the smoother's group delay).
  */
-function crossCorrelationLag(sig: (number | null)[], ref: (number | null)[], maxLag: number) {
-    let bestLag = 0;
-    let bestCorr = -Infinity;
-    for (let k = 0; k <= maxLag; k++) {
-        let n = 0, sx = 0, sy = 0, sxy = 0, sxx = 0, syy = 0;
-        for (let t = k; t < sig.length; t++) {
-            const x = sig[t];
-            const y = ref[t - k];
-            if (x == null || y == null || !Number.isFinite(x) || !Number.isFinite(y)) continue;
-            n++; sx += x; sy += y; sxy += x * y; sxx += x * x; syy += y * y;
-        }
-        if (n < 100) continue;
-        const mx = sx / n, my = sy / n;
-        const vx = sxx / n - mx * mx;
-        const vy = syy / n - my * my;
-        const cov = sxy / n - mx * my;
-        const corr = vx > 0 && vy > 0 ? cov / Math.sqrt(vx * vy) : -Infinity;
-        if (corr > bestCorr) { bestCorr = corr; bestLag = k; }
-    }
-    return { lagBars: bestLag, corr: Number.isFinite(bestCorr) ? bestCorr : null };
-}
 
 /**
  * Median bars between a sign flip in the centred reference slope and the first
@@ -326,8 +305,8 @@ function analyzeLookback(
 
     // ── Lag metrics ─────────────────────────────────────────────────────────
     const maxLag = Math.max(1, lookbackBars * 2);
-    const priceLag = crossCorrelationLag(slopeSeries, priceTruthArr, maxLag);
-    const amaLag = crossCorrelationLag(slopeSeries, truthArr, maxLag);
+    const priceLag = crossCorrelationLag(slopeSeries, priceTruthArr, maxLag, { interpolate: false });
+    const amaLag = crossCorrelationLag(slopeSeries, truthArr, maxLag, { interpolate: false });
     // The reversal search window is wider than the xcorr window: a slow AMA can
     // take well over one slope window to actually cross into a new regime.
     const revMaxLag = Math.max(maxLag, truthHalf * 3);

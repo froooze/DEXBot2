@@ -29,8 +29,8 @@ import { PATHS } from '../modules/paths.js';
 import { writeChartFile, toFileUrl } from './chart_utils.js';
 import { CLI_TAGS, savedLine } from '../modules/cli_progress.js';
 import { getCandleClose } from './math_utils.js';
-import { resolveSource, listAvailableBots, type SourceConfig } from './resolve_source.js';
-import { baseAnalysisConfig, consumeCommonAnalysisArg } from './analyze_args.js';
+import { listAvailableBots, type SourceConfig } from './resolve_source.js';
+import { baseAnalysisConfig, consumeCommonAnalysisArg, loadAnalysisCandles } from './analyze_args.js';
 
 
 // AMA Slope weight calculation config — use DEFAULTS from market adapter
@@ -103,15 +103,10 @@ async function main() {
             return;
         }
 
-        const { source, amaConfig, amaKey } = resolveSource({ ...config.source.config, type: config.source.type }, { quiet: config.quiet });
+        const { source, amaConfig, amaKey, candles } = await loadAnalysisCandles(config);
 
         const AMA_CONFIG = amaConfig;
         if (!config.quiet) console.log(`[DynamicWeight] Loading candles from ${source.name}...`);
-
-        const candles = await source.fetchCandles();
-        if (!Array.isArray(candles) || candles.length === 0) {
-            throw new Error('No candles returned from source');
-        }
 
         // ── Kalman analysis ──────────────────────────────────────────────────
         const analyzer = new KalmanTrendAnalyzer({
