@@ -2,6 +2,16 @@ const assert = require('assert');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+
+// Whitelist isolation: this suite rewrites the whitelist {} / test entries
+// on whitelistFile(). Point it at a temp file BEFORE any project require
+// (Config snapshots env at load; esmMockEntry re-execs and inherits env) —
+// writing the real profiles file races the parallel runner, where another
+// suite can snapshot the {} as its "original" and restore it over the
+// operator's real entries, permanently wiping them.
+const TEST_WHITELIST_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dexbot-pricing-sig-wl-'));
+process.env.DEXBOT_TEST_MARKET_ADAPTER_WHITELIST_FILE = path.join(TEST_WHITELIST_DIR, 'market_adapter_whitelist.json');
+
 const { esmMockEntry, defineEsmMockAbs } = require('./helpers/esm_mocks');
 
 // Compiled ESM namespaces are frozen, so chain_orders is replaced via loader
@@ -606,7 +616,11 @@ async function run() {
     console.log('✓ pricing signature transition tests passed');
 }
 
-run().then(() => process.exit(0)).catch((err) => {
+run().then(() => {
+    fs.rmSync(TEST_WHITELIST_DIR, { recursive: true, force: true });
+    process.exit(0);
+}).catch((err) => {
+    fs.rmSync(TEST_WHITELIST_DIR, { recursive: true, force: true });
     console.error(err);
     process.exit(1);
 });

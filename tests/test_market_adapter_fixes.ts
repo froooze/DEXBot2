@@ -1,7 +1,17 @@
 const assert = require('assert');
-const { PATHS } = require('../modules/paths');;
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+
+// Whitelist isolation: testWhitelistCache rewrites the whitelist file.
+// Point it at a temp file BEFORE any project require (Config snapshots
+// env at load) — writing the real profiles file races the parallel
+// runner, where another suite can snapshot this suite's test entries (or
+// an empty {}) as its "original" and restore them over the operator's
+// real entries, permanently wiping them.
+const TEST_WHITELIST_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dexbot-adapter-fixes-wl-'));
+const WHITELIST_FILE = path.join(TEST_WHITELIST_DIR, 'market_adapter_whitelist.json');
+process.env.DEXBOT_TEST_MARKET_ADAPTER_WHITELIST_FILE = WHITELIST_FILE;
 
 const {
     isBotWhitelisted,
@@ -23,8 +33,6 @@ const { getErrorMessage } = require('../modules/utils/errors');
 
 async function testWhitelistCache() {
     console.log(' - Testing isBotWhitelisted caching...');
-    const PROFILES_DIR = PATHS.PROFILES_DIR;
-    const WHITELIST_FILE = path.join(PROFILES_DIR, 'market_adapter_whitelist.json');
 
     let originalContent = null;
     if (fs.existsSync(WHITELIST_FILE)) {
@@ -82,6 +90,7 @@ async function testWhitelistCache() {
             fs.unlinkSync(WHITELIST_FILE);
         }
         _resetCycleCache();
+        fs.rmSync(TEST_WHITELIST_DIR, { recursive: true, force: true });
     }
 }
 

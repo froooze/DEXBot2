@@ -7,9 +7,21 @@
  */
 
 const assert = require('assert');
-const { PATHS } = require('../modules/paths');;
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+
+// Whitelist isolation: the AMA cases below rewrite whitelistFile()
+// wholesale and snapshot/restore it. Point it at a temp file BEFORE any
+// project require (Config snapshots env at load) — writing the real
+// profiles file races the parallel runner, where another suite can
+// snapshot this suite's test entries (or an empty {}) as its "original"
+// and restore them over the operator's real entries, permanently wiping
+// them.
+const TEST_WHITELIST_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dexbot-grid-logic-wl-'));
+process.env.DEXBOT_TEST_MARKET_ADAPTER_WHITELIST_FILE = path.join(TEST_WHITELIST_DIR, 'market_adapter_whitelist.json');
+
+const { PATHS } = require('../modules/paths');;
 const { calculateGapSlots, _getSizingContext, createOrderGrid, initializeGrid, checkAndUpdateGridIfNeeded, checkCommittedSizeDrift, monitorDivergence, hasAnyDust } = require('../modules/order/grid');
 const { ORDER_TYPES, ORDER_STATES, DEFAULT_CONFIG, GRID_LIMITS, BUILD_DIR } = require('../modules/constants');
 const { OrderManager } = require('../modules/order/manager');
@@ -1514,10 +1526,12 @@ async function runTests() {
     }
 
     console.log('✓ Grid logic tests passed!');
+    fs.rmSync(TEST_WHITELIST_DIR, { recursive: true, force: true });
     process.exit(0);
 }
 
 runTests().catch(err => {
+    fs.rmSync(TEST_WHITELIST_DIR, { recursive: true, force: true });
     console.error('✗ Tests failed!');
     console.error(err);
     process.exit(1);
