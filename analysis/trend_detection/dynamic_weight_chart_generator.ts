@@ -124,7 +124,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
     const AMA_MS_MAX = Number.isFinite(configuredAmaMs)
         ? Math.max(AMA_MS_MAX_FLOOR, configuredAmaMs)
         : AMA_MS_MAX_FLOOR;
-    const KAL_MS_MIN = 0.75,  KAL_MS_MAX = 1.75;
+    const KAL_MS_MIN = 1,  KAL_MS_MAX = 2;
     const TH_MIN = 0,         TH_MAX = 0.25;
     const NZ_MIN = 0,         NZ_MAX = 0.25;
     const KF_MIN = 0,         KF_MAX = 200;
@@ -169,7 +169,6 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT;
     const defaultKalmanMaxSlopePctRaw = amaWeightConfig.kalmanMaxSlopePct
         ?? ma.kalmanMaxSlopePct
-        ?? defaultAmaMaxSlopePct
         ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_KALMAN_MAX_SLOPE_PCT;
     const defaultMinOutputThresholdRaw = data.minOutputThreshold ?? ma.minOutputThreshold ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_TREND_THRESHOLD;
     const defaultMinOutputThreshold = Math.min(Math.max(defaultMinOutputThresholdRaw, TH_MIN), TH_MAX);

@@ -67,8 +67,8 @@ function normalizeAmaSlopeEmaAlpha(value: unknown, defaultValue = MARKET_ADAPTER
 }
 
 /**
- * Dynamic-weight gain (scale). 0 disables the dynamic-weight offset; 1 is the
- * neutral default; 2 is the maximum (maps to the maximum offset cap). Null,
+ * Dynamic-weight gain (scale). 0 disables the dynamic-weight offset; 1.25 is the
+ * default (MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN); 2 is the maximum (maps to the maximum offset cap). Null,
  * empty and non-finite values fall back to the centralized default.
  */
 function normalizeDynamicWeightGain(value: unknown, defaultValue = MARKET_ADAPTER.DYNAMIC_WEIGHT_GAIN) {

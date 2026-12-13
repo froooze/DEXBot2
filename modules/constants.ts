@@ -1536,7 +1536,7 @@ let MARKET_ADAPTER = {
     // Lower values make the Kalman channel reach maximum influence more easily.
     // Higher values require a stronger move before the Kalman branch reaches full effect.
     // nob: kalS% (Kalman Max Slope %)
-    DYNAMIC_WEIGHT_KALMAN_MAX_SLOPE_PCT: 1.25,
+    DYNAMIC_WEIGHT_KALMAN_MAX_SLOPE_PCT: 1.5,
 
     // DYNAMIC_WEIGHT_AMA_NEUTRAL_ZONE_PCT: Ignore small AMA moves around flat price action.
     // Higher values create a larger neutral zone and reduce small trend reactions.
@@ -1630,10 +1630,11 @@ let MARKET_ADAPTER = {
     // Also scales the asymmetric offset cap: effective cap = base * gain, clamped to
     // [0, DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX]. Base defaults to
     // DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP and can be overridden by maxSlopeOffset
-    // (market_adapter_settings.json / bot overrides). With the default base, gain=1 -> 0.5 and gain=2 -> 1.0.
+    // (market_adapter_settings.json / bot overrides). With the default base, gain=1 -> 0.5,
+    // the default gain=1.25 -> 0.625 and gain=2 -> 1.0.
     // 0 disables the asymmetric dynamic-weight offset; symmetric volatility uses DYNAMIC_WEIGHT_SYM_GAIN.
     // nob: gain
-    DYNAMIC_WEIGHT_GAIN: 1.0,
+    DYNAMIC_WEIGHT_GAIN: 1.25,
     DYNAMIC_WEIGHT_GAIN_MIN: 0,
     DYNAMIC_WEIGHT_GAIN_MAX: 2,
 

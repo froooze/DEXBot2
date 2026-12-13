@@ -277,7 +277,7 @@ Optional per-bot overrides stored in this bot's `bots.json` entry. Leaving a fie
 
 | Parameter | Type | Description |
 | :--- | :--- | :--- |
-| **`dynamicWeight.asymGain`** | number | `asymGain` — asymmetric/dynamic-weight gain (scale), `0`–`2` (default `1`): `0` disables it, `1` = default base cap `0.5`, `2` = max cap `1.0`. The effective cap is bonded to the gain (base × gain, clamped at the max; the base may be overridden by `maxSlopeOffset`). Legacy `dynamicWeight.gain` is still read when `asymGain` is absent |
+| **`dynamicWeight.asymGain`** | number | `asymGain` — asymmetric/dynamic-weight gain (scale), `0`–`2` (default `1.25`): `0` disables it, `1` = default base cap `0.5`, `1.25` = cap `0.625` with the default base, `2` = max cap `1.0`. The effective cap is bonded to the gain (base × gain, clamped at the max; the base may be overridden by `maxSlopeOffset`). Legacy `dynamicWeight.gain` is still read when `asymGain` is absent |
 | **`dynamicWeight.symGain`** | number | `symGain` — symmetric/volatility gain (scale), `0`–`2` (default `1`): `0` disables it, `1` = default base cap `0.5`, `2` = max cap `1.0`. The effective cap is bonded to the gain (base × gain, clamped at the max; the base may be overridden by `maxVolatilityOffset`) |
 
 </details>

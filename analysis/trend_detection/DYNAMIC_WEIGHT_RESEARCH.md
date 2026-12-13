@@ -96,7 +96,7 @@ Output: `analysis/charts/dynamic_weight_chart.html` (open in browser)
 | `--alpha` | `0.5` | Initial α blend (0 = pure Kalman, 1 = pure AMA) |
 | `--dw` | `0.50` | Initial displacement weight (0 = pure velocity, 1 = full displacement) |
 | `--lb` | `16` | Initial lookback bars (1-24; `1` = raw per-bar log slope, no robustness) for AMA slope calculation |
-| `--gain` | `1.0` | Initial gain multiplier |
+| `--gain` | `1.25` | Initial gain multiplier |
 | `--quiet` | `false` | Suppress console output |
 
 ## Chart Layout
@@ -166,13 +166,13 @@ All panels share aligned vertical time grid lines, and the bottom output panel s
 | **lb** | 1–24 | 1 | Logarithmic. Lookback bars for the Huber AMA slope fit; `1` = raw per-bar log slope, no robustness |
 | **ema** | 0.0206–1 | 0.077 | Logarithmic. EMA alpha on the slope series: left = 1 (off), right = 96-bar equivalent (`2/(N+1)`). Same helper/default as the live adapter |
 | **amaS%** | 0.05–0.2 | 0.1 | Logarithmic. Gear ratio for per-bar AMA slope saturation |
-| **kalS%** | 0.75–1.75 | 1.25 | Logarithmic. Gear ratio for Kalman composite saturation |
+| **kalS%** | 1–2 | 1.5 | Logarithmic. Gear ratio for Kalman composite saturation |
 
 ### Output Controls
 | Knob | Range | Default | Purpose |
 |------|-------|---------|---------|
 | **th%** | 0–0.25 | 0.00 | Minimum pre-gain blended output required before the signal is allowed through |
-| **gain** | 0.5–2.0 | 1.0 | Linear. Amplitude multiplier on the clamp-normalized blend (chart floor 0.5; live gain 0–2, 0 disables) |
+| **gain** | 0.5–2.0 | 1.25 | Linear. Amplitude multiplier on the clamp-normalized blend (chart floor 0.5; live gain 0–2, 0 disables) |
 | **regi** | 0–2 | 1.0 | Regime sensitivity: exponent applied to Hurst+PE multiplier |
 
 ## Copy / Paste Parameters

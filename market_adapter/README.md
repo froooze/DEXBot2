@@ -821,7 +821,7 @@ Main override knobs live in `profiles/market_adapter_settings.json`:
 |---------|---------|
 | `alpha` | AMA vs Kalman blend |
 | `dw` | Kalman displacement weighting |
-| `gain` | Dynamic-weight output amplitude/scale (asym). Also bonds asymmetric offset cap: `mo = clamp(maxSlopeOffset * gain, 0, DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX)` (`maxSlopeOffset` default `0.5`; `gain=1 -> base`, `gain=2 -> 2×base`, `0` disables) |
+| `gain` | Dynamic-weight output amplitude/scale (asym; default `1.25` via `DYNAMIC_WEIGHT_GAIN`). Also bonds asymmetric offset cap: `mo = clamp(maxSlopeOffset * gain, 0, DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX)` (`maxSlopeOffset` default `0.5`; `gain=1 -> base`, default `gain=1.25 -> 1.25×base`, `gain=2 -> 2×base`, `0` disables) |
 | `maxSlopeOffset` | Optional base maximum directional offset at `gain=1`; invalid values fall back to `DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP`, explicit `0` disables; effective cap is `maxSlopeOffset * gain`, capped at `DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX` |
 | `symGain` | Symmetric/volatility output amplitude/scale. Also bonds symmetric volatility cap: `mv = clamp(maxVolatilityOffset * symGain, 0, DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX)` (`maxVolatilityOffset` default `0.5`; `symGain=1 -> base`, `symGain=2 -> 2×base`, `0` disables) |
 | `maxVolatilityOffset` | Optional base maximum symmetric downward shift at `symGain=1`; invalid values fall back to `DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP`, explicit `0` disables; effective cap is `maxVolatilityOffset * symGain`, capped at `DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX` |
