@@ -1536,7 +1536,7 @@ let MARKET_ADAPTER = {
     // Lower values make the Kalman channel reach maximum influence more easily.
     // Higher values require a stronger move before the Kalman branch reaches full effect.
     // nob: kalS% (Kalman Max Slope %)
-    DYNAMIC_WEIGHT_KALMAN_MAX_SLOPE_PCT: 1.2,
+    DYNAMIC_WEIGHT_KALMAN_MAX_SLOPE_PCT: 1.25,
 
     // DYNAMIC_WEIGHT_AMA_NEUTRAL_ZONE_PCT: Ignore small AMA moves around flat price action.
     // Higher values create a larger neutral zone and reduce small trend reactions.
@@ -1691,7 +1691,7 @@ let MARKET_ADAPTER = {
     DYNAMIC_WEIGHT_KALMAN_SMOOTH_PCT_DEFAULT: 100,
     DYNAMIC_WEIGHT_KALMAN_DISP_SCALE_MULT_DEFAULT: 1.8,
     DYNAMIC_WEIGHT_KALMAN_DISP_THRESHOLD_MULT_DEFAULT: 1.5,
-    DYNAMIC_WEIGHT_KALMAN_SMOOTH_SPAN_PCT_DEFAULT: 100,
+    DYNAMIC_WEIGHT_KALMAN_SMOOTH_SPAN_PCT_DEFAULT: 75,
     DYNAMIC_WEIGHT_SIGNAL_CONFIRM_BARS_DEFAULT: 0,
 
     // Adaptive Kalman velocity smoothing budget (0-1.0)

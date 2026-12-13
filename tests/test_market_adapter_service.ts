@@ -5495,7 +5495,7 @@ async function testDynamicWeightChartParityMatchesLiveService() {
         kalmanSmoothPct: 60,
         kalmanDispScaleMult: 1.7,
         kalmanDispThresholdMult: 1.15,
-        kalmanSmoothSpanPct: 120,
+        kalmanSmoothSpanPct: 80,
         amaSlope: {
             lookbackBars: 2,
             maxSlopePct: 0.45,

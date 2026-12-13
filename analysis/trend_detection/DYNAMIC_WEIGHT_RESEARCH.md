@@ -143,7 +143,7 @@ All panels share aligned vertical time grid lines, and the bottom output panel s
 | **kfd** | 1–3x | 1.80x | Displacement scale multiplier for the adaptive smoothing confidence ramp |
 | **dsp** | 0.25–4x | 1.00x | Minimum displacement scale floor used by the Kalman confidence ramp |
 | **kdt** | 0.25–3x | 1.50x | Displacement threshold multiplier for when the adaptive EMA starts to loosen |
-| **kfs** | 20–200% | 100% | Adaptive EMA span ratio |
+| **kfs** | 25–125% | 75% | Adaptive EMA span ratio |
 | **cf** | 0–5 | 0 | Signal confirmation bars for the latched/raw signal overlay |
 
 **Adaptive EMA (kf, kfs, kdt, kfd)**: When displacement is near equilibrium, the Kalman velocity is low-pass filtered more aggressively — trimming whipsaws in sideways chop while keeping fast reaction in trends. Behavior:
@@ -162,17 +162,17 @@ All panels share aligned vertical time grid lines, and the bottom output panel s
 ### Slope Calculation
 | Knob | Range | Default | Purpose |
 |------|-------|---------|---------|
-| **nz%** | 0–1 | 0.00 | Neutral zone: dead-band below which offset is forced to 0 |
+| **nz%** | 0–0.25 | 0.00 | Neutral zone: dead-band below which offset is forced to 0 |
 | **lb** | 1–24 | 1 | Logarithmic. Lookback bars for the Huber AMA slope fit; `1` = raw per-bar log slope, no robustness |
 | **ema** | 0.0206–1 | 0.077 | Logarithmic. EMA alpha on the slope series: left = 1 (off), right = 96-bar equivalent (`2/(N+1)`). Same helper/default as the live adapter |
 | **amaS%** | 0.05–0.2 | 0.1 | Logarithmic. Gear ratio for per-bar AMA slope saturation |
-| **kalS%** | 0.75–1.5 | 1.2 | Logarithmic. Gear ratio for Kalman composite saturation |
+| **kalS%** | 0.75–1.75 | 1.25 | Logarithmic. Gear ratio for Kalman composite saturation |
 
 ### Output Controls
 | Knob | Range | Default | Purpose |
 |------|-------|---------|---------|
-| **th%** | 0–0.5 | 0.00 | Minimum pre-gain blended output required before the signal is allowed through |
-| **gain** | 0.5–2.0 | 1.0 | Logarithmic. Amplitude multiplier on the clamp-normalized blend |
+| **th%** | 0–0.25 | 0.00 | Minimum pre-gain blended output required before the signal is allowed through |
+| **gain** | 0.5–2.0 | 1.0 | Linear. Amplitude multiplier on the clamp-normalized blend (chart floor 0.5; live gain 0–2, 0 disables) |
 | **regi** | 0–2 | 1.0 | Regime sensitivity: exponent applied to Hurst+PE multiplier |
 
 ## Copy / Paste Parameters

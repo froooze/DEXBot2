@@ -62,7 +62,7 @@ function testBuildDynamicWeightTuningLogFormatsKnobs() {
         kalmanSmoothPct: 60,
         kalmanDispScaleMult: 1.7,
         kalmanDispThresholdMult: 1.15,
-        kalmanSmoothSpanPct: 120,
+        kalmanSmoothSpanPct: 80,
     });
 
     assert.ok(text.includes('slopeMax=0.90'), 'AMA slope max should be formatted');
@@ -70,7 +70,7 @@ function testBuildDynamicWeightTuningLogFormatsKnobs() {
     assert.ok(text.includes('kalmanMax=1.80'), 'Kalman slope max should be formatted');
     assert.ok(text.includes('vol(thr/exp/x)=0.10/0.50/10.00'), 'volatility tuning tuple should be formatted');
     assert.ok(text.includes('reg(sens/abs)=1.00/0.03'), 'regime tuning tuple should be formatted');
-    assert.ok(text.includes('kalman(sm/disp/th/span)=60.00/1.70/1.15/120.00'), 'Kalman tuning tuple should be formatted');
+    assert.ok(text.includes('kalman(sm/disp/th/span)=60.00/1.70/1.15/80.00'), 'Kalman tuning tuple should be formatted');
 }
 
 function testBuildDynamicWeightTuningLogKeepsTinyAmaKnobsVisible() {
