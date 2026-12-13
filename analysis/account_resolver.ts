@@ -62,14 +62,15 @@ interface ResolvedAccount {
  */
 function persistResolvedAccountId(botKey: string, accountId: string, previous: string | null, quiet: boolean, botsFile?: string): boolean {
     const wrote = persistBotAccountId(botKey, accountId, botsFile);
-    if (quiet) return wrote;
     if (wrote) {
-        console.log(previous && previous !== accountId
+        if (!quiet) console.log(previous && previous !== accountId
             ? `  Updated stored accountId ${previous} → ${accountId} in profiles/bots.json for '${botKey}'`
             : `  Stored accountId ${accountId} in profiles/bots.json for '${botKey}'`);
     } else if (previous === accountId) {
-        console.log(`  Stored accountId ${accountId} confirmed up to date`);
+        if (!quiet) console.log(`  Stored accountId ${accountId} confirmed up to date`);
     } else {
+        // A failed persist is a warning, not progress chatter: it surfaces
+        // even in quiet mode (only the informational lines above are muted).
         console.warn(`  [warn] Could not store accountId ${accountId} in profiles/bots.json for '${botKey}'`);
     }
     return wrote;

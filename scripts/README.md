@@ -417,7 +417,10 @@ The following scripts allow you to call `dexbot` commands directly from the `scr
 `dexbot tv`, `dexbot dw` and `dexbot vol` share the `chart_command.ts` pipeline
 (target resolution, source routing, cached monthly candle chunks); only the
 renderer differs. All three write to `analysis/charts/` and support `--month`,
-`--feed`, `--pool`, `--book` and `--chart`.
+`--feed`, `--pool`, `--book` and `--chart`. Terminal output is the same quiet
+style for all three (centralized in `chart_command.ts`): a transient fetching
+indicator on a TTY, one short progress line per completed fetch window, then
+the single clickable chart link; warnings and errors still surface.
 
 ### TradingView (`dexbot tv`)
 **File:** `tv.ts`
@@ -439,9 +442,9 @@ dexbot tv <target> --serve [--port N]            # live-refresh localhost server
 When a pair has no direct pool and no direct order-book fills, `tv`/`dw`/`vol`
 automatically look for two pools sharing a common bridge asset (core asset
 preferred) and synthesize the pair's candles as `(bridge/A) / (bridge/B)`.
-Synthetic charts get a `_cross` filename suffix and the bridge/pools are
-printed on the terminal (`dw`/`vol`; `tv` prints only the final chart link).
-An explicit `--book` disables this fallback.
+Synthetic charts get a `_cross` filename suffix (the chart title names the
+bridge); the terminal prints only the short per-window progress lines and
+the final chart link. An explicit `--book` disables this fallback.
 
 ### Dynamic Weight (`dexbot dw`)
 **File:** `dw.ts`

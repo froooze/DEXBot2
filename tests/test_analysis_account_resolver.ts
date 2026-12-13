@@ -128,6 +128,52 @@ async function main() {
     assert.strictEqual((await resolveAccountRef('stranger', { ...quiet, botsFile: file, lookup: async () => null })).reason, 'name-unresolved');
   }
 
+  // quiet mode (`dexbot pnl` HTML): informational lines are suppressed,
+  // but a failed accountId persist still warns — the resolution result is
+  // reported by the caller, a lost cache write must not vanish silently.
+  // Capture helper keeps both scenarios free of permission-bit tricks (the
+  // persist failure below is forced by a loose bot-key match, see below).
+  const captureConsole = async (fn) => {
+    const logs: string[] = [];
+    const warns: string[] = [];
+    const origLog = console.log;
+    const origWarn = console.warn;
+    console.log = (...args: unknown[]) => { logs.push(args.map(String).join(' ')); };
+    console.warn = (...args: unknown[]) => { warns.push(args.map(String).join(' ')); };
+    try {
+      const value = await fn();
+      return { value, logs, warns };
+    } finally {
+      console.log = origLog;
+      console.warn = origWarn;
+    }
+  };
+
+  // The stored-accountId info line exists only when not quiet.
+  {
+    const file = tempBotsFile({ bots: [bot('My Bot', 'fixture-account', { accountId: '1.2.1001' })] });
+    const quietRun = await captureConsole(() => resolveBotAccount('my-bot', { ...quiet, botsFile: file, lookup: noLookup }));
+    assert.strictEqual(quietRun.value.accountId, '1.2.1001');
+    assert.deepStrictEqual(quietRun.logs, [], 'quiet must suppress the stored-accountId line');
+    assert.deepStrictEqual(quietRun.warns, []);
+
+    const verboseRun = await captureConsole(() => resolveBotAccount('my-bot', { botsFile: file, lookup: noLookup }));
+    assert.match(verboseRun.logs.join('\n'), /Using stored accountId 1\.2\.1001/, 'non-quiet keeps the stored-accountId line');
+  }
+
+  // A failed persist warns even when quiet. Forced failure without touching
+  // filesystem permissions: `my-bot-1` loose-matches `My Bot` (its key with
+  // the trailing index stripped) so resolution succeeds, but the persist
+  // lookup by exact bot key finds no entry and reports failure.
+  {
+    const file = tempBotsFile({ bots: [bot('My Bot', '1.2.1001')] });
+    const quietRun = await captureConsole(() => resolveBotAccount('my-bot-1', { ...quiet, botsFile: file, lookup: noLookup }));
+    assert.strictEqual(quietRun.value.accountId, '1.2.1001');
+    assert.deepStrictEqual(quietRun.logs, [], 'quiet must suppress informational resolution lines');
+    assert.strictEqual(quietRun.warns.length, 1, 'a failed persist must warn even when quiet');
+    assert.match(quietRun.warns[0], /Could not store accountId/);
+  }
+
   console.log('analysis account resolver tests passed');
 }
 

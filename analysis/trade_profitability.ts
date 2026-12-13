@@ -1202,7 +1202,12 @@ async function run(argv: string[] = process.argv.slice(2)) {
         // zero fills). Shared resolver: a local bot profile is checked first
         // (no chain call), then a stored accountId, then a fresh lookup; the
         // result is stamped back onto the bot entry.
-        const resolved = await resolveAccountRef(accountId, { refresh: opts.refreshAccount });
+        // HTML mode (`dexbot pnl`): the `Account:` header below already
+        // reports the resolution result, so the resolver's step-by-step
+        // lines (Resolving… / → id / Using stored…) are duplicate noise —
+        // keep them for the terminal tables and for an explicit --verbose.
+        // Warnings (failed lookup, failed accountId persist) still surface.
+        const resolved = await resolveAccountRef(accountId, { refresh: opts.refreshAccount, quiet: opts.html && !opts.verbose });
         if (!resolved.accountId) {
             console.error(`  Could not resolve "${accountId}" to an account ID`);
             process.exit(1);
@@ -1210,6 +1215,12 @@ async function run(argv: string[] = process.argv.slice(2)) {
         accountId = resolved.accountId;
         resolvedBotName = (resolved.botMeta?.name as string) ?? null;
     }
+
+    // The `Account:` line shared by the normal header and the early exits
+    // below, so a no-fills/no-trades run still names the account it queried.
+    const printAccountHeader = (): void => {
+        console.log(`Account:  ${accountId}${resolvedBotName ? `  (bot: ${resolvedBotName})` : ''}`);
+    };
 
     // Build time range
     const now = new Date();
@@ -1235,7 +1246,8 @@ async function run(argv: string[] = process.argv.slice(2)) {
     const fills = await fetchFillsCached(KIBANA_CFG, accountId, gte, lte, { refresh: opts.refreshAccount });
 
     if (fills.length === 0) {
-        console.log('  No fills found in the specified time range.');
+        printAccountHeader();
+        console.log(`${CLI_TAGS.pnl} No fills found in the specified time range.`);
         process.exit(0);
     }
 
@@ -1246,21 +1258,15 @@ async function run(argv: string[] = process.argv.slice(2)) {
     const { trades, pairs } = classifyFills(fills, opts.asset, opts.pair as { base: string; quote: string } | null | undefined);
 
     if (trades.length === 0) {
-        console.log('  No trades could be classified (check pair/asset filter or time range).');
+        printAccountHeader();
+        console.log(`${CLI_TAGS.pnl} No trades could be classified (check pair/asset filter or time range).`);
         process.exit(0);
     }
 
-    console.log(`Account:  ${accountId}${resolvedBotName ? `  (bot: ${resolvedBotName})` : ''}`);
-    console.log(`Period:   ${gte.slice(0, 10)}  →  ${lte.slice(0, 10)}`);
-    console.log(`Pairs:    ${pairs.size}, ${trades.length} classified trades`);
-    const hasCrossPair = [...pairs].some(p => p.split(':')[1] !== BTS_ID);
-    if (hasCrossPair) {
-        console.log(`  Note: cross-pair trades (non-BTS quote) are included but PnL is in the pair's quote asset.`);
-    }
-    console.log('');
-
     // Override blockchain fee from CLI if provided. Explicit --fee-per-order 0
     // is valid (free-fee account) and must not be dropped by a falsy check.
+    // Validated before the header prints so an invalid value errors cleanly
+    // instead of after the `Pairs:` line.
     if (opts.feePerOrder != null) {
         if (!Number.isFinite(opts.feePerOrder) || opts.feePerOrder < 0) {
             console.error(`Invalid --fee-per-order: ${opts.feePerOrder}`);
@@ -1268,6 +1274,18 @@ async function run(argv: string[] = process.argv.slice(2)) {
         }
         BLOCKCHAIN_FEE_PER_FILL = opts.feePerOrder;
     }
+
+    printAccountHeader();
+    console.log(`Period:   ${gte.slice(0, 10)}  →  ${lte.slice(0, 10)}`);
+    console.log(`Pairs:    ${pairs.size}, ${trades.length} classified trades`);
+    const hasCrossPair = [...pairs].some(p => p.split(':')[1] !== BTS_ID);
+    if (hasCrossPair) {
+        console.log(`  Note: cross-pair trades (non-BTS quote) are included but PnL is in the pair's quote asset.`);
+    }
+    // Blank line only before the verbose per-pair lines below; otherwise
+    // the terminal tables (`printSummary`) and the saved-report line
+    // (`savedLine`, leading `\n`) each supply exactly one themselves.
+    if (opts.verbose) console.log('');
 
     // Analyze each pair
     const pairMap = new Map<string, TradeFill[]>();

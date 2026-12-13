@@ -54,6 +54,10 @@ function testVolRendersThroughVolatilityAnalyzer() {
     const chartSource = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'chart_command.js'), 'utf8');
     assert.match(chartSource, /analyzerRel:\s*\['analyze_volatility\.js'\]/);
     assert.match(chartSource, /titleLabel:\s*'Volatility'/);
+    // Quiet output is centralized: the saved-chart line carries the vol tag
+    // and there is no tv-only quiet gate left.
+    assert.match(chartSource, /cliTag:\s*CLI_TAGS\.volatility/);
+    assert.doesNotMatch(chartSource, /quiet[^;]*cmd\s*===\s*'tv'/);
 }
 
 // Offline child probes: help, missing target, unknown flag, CLI registration
@@ -129,6 +133,7 @@ async function testAnalyzerHonorsPipelineTitle() {
 
         const res = await node(VOL_ANALYZER, ['--file', input, '--chart', chart, '--title', 'Smoke Test Title', '--quiet']);
         assert.strictEqual(res.status, 0, `analyzer should exit 0, got ${res.status}: ${res.stderr}`);
+        assert.strictEqual(res.stdout.trim(), '', `--quiet must suppress analyzer output, got: ${res.stdout}`);
         assert.match(fs.readFileSync(chart, 'utf8'), /<title>Smoke Test Title<\/title>/);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });

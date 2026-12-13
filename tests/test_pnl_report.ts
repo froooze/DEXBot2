@@ -197,4 +197,11 @@ assert.ok(fs.existsSync(outPath), 'report written (parent dir auto-created)');
 assert.ok(fs.readFileSync(outPath, 'utf8').includes('PnL Report'));
 fs.rmSync(dir, { recursive: true, force: true });
 
+// HTML mode (`dexbot pnl`) resolves the account quietly: the terminal
+// `Account:` header already reports the result, so the resolver's
+// step-by-step lines would only duplicate it (terminal mode and an
+// explicit --verbose keep them).
+const tradeProfitabilitySource = fs.readFileSync(path.join(__dirname, '..', 'analysis', 'trade_profitability.js'), 'utf8');
+assert.match(tradeProfitabilitySource, /quiet:\s*opts\.html && !opts\.verbose/, 'HTML mode passes quiet to the account resolver unless --verbose');
+
 console.log('✓ PnL report tests passed');

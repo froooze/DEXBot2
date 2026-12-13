@@ -1,4 +1,6 @@
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { getErrorMessage } = require('../modules/utils/errors');
@@ -15,6 +17,7 @@ const { parseArgs } = require('../scripts/chart_command');
 require('../scripts/dw'); // entry must load WITHOUT auto-invoking the pipeline
 
 const DW_SCRIPT = path.join(__dirname, '..', 'scripts', 'dw.js');
+const DW_ANALYZER = path.join(__dirname, '..', 'analysis', 'analyze_dynamic_weight.js');
 
 function testParseArgsLabelsDw() {
     assert.throws(() => parseArgs(['--bogus'], 'dw'), /Usage: dexbot dw /);
@@ -49,12 +52,31 @@ function testRunIsSharedPipeline() {
     assert.strictEqual(typeof chartCommand.run, 'function', 'scripts/chart_command exports the shared run() pipeline');
 }
 
+function testPipelineRunsQuietForAllChartCommands() {
+    // The reduced (quiet) terminal output is centralized in the shared
+    // pipeline: every chart command — tv, dw and vol — fetches with
+    // quiet+shortWindows and renders through a `--quiet` analyzer, then
+    // prints the single saved-chart line with its own renderer tag. There
+    // must be no tv-only gate left.
+    const chartSource = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'chart_command.js'), 'utf8');
+    assert.doesNotMatch(chartSource, /quiet[^;]*cmd\s*===\s*'tv'/, 'quiet mode must not be gated on tv');
+    assert.match(chartSource, /cliTag:\s*CLI_TAGS\.tradingView/);
+    assert.match(chartSource, /cliTag:\s*CLI_TAGS\.dynamicWeight/);
+    assert.match(chartSource, /cliTag:\s*CLI_TAGS\.volatility/);
+    assert.match(chartSource, /analyzerArgs\.push\('--quiet'\)/, 'every renderer is invoked quiet');
+    assert.doesNotMatch(chartSource, /if \(quiet\) analyzerArgs\.push/, '--quiet must be unconditional');
+    // Paired at each fetch site: counting the two flags separately would
+    // not catch a fetcher that kept one and dropped the other.
+    const pairedFetchOpts = chartSource.match(/quiet:\s*true,\s*\n\s*shortWindows:\s*true/g) || [];
+    assert.ok(pairedFetchOpts.length >= 4, 'feed/pool/book/cross fetches all run quiet+shortWindows');
+}
+
 // The three CLI invocations below are offline and independent (help, missing
 // target, unknown flag), so run them concurrently instead of paying node
 // startup + module load three times in series.
-function script(argv) {
+function script(argv, scriptPath = DW_SCRIPT) {
     return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-        const child = spawn(process.execPath, [DW_SCRIPT, ...argv], { stdio: ['ignore', 'pipe', 'pipe'] });
+        const child = spawn(process.execPath, [scriptPath, ...argv], { stdio: ['ignore', 'pipe', 'pipe'] });
         let stdout = '';
         let stderr = '';
         const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('dw.js timed out')); }, 30000);
@@ -81,6 +103,35 @@ async function testNoTargetPrintsUsageAndFails() {
     assert.match(res.stdout, /Usage: dexbot dw /);
 }
 
+async function testDwAnalyzerHonorsQuiet() {
+    // The pipeline invokes the dw analyzer with `--quiet`; pin that the
+    // analyzer itself honors it (silent stdout, chart still written) and
+    // that a direct run without the flag keeps its progress lines.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dexbot-dw-cli-'));
+    try {
+        const candles: number[][] = [];
+        for (let i = 0; i < 40; i++) {
+            const base = 100 + i * 0.2;
+            candles.push([1700000000000 + i * 3600000, base, base + 1, base - 1, base + 0.5, 100]);
+        }
+        const input = path.join(dir, 'candles.json');
+        const chart = path.join(dir, 'chart.html');
+        fs.writeFileSync(input, JSON.stringify({ meta: { intervalSeconds: 3600 }, candles }));
+
+        const quietRun = await script(['--file', input, '--chart', chart, '--title', 'Smoke Test Title', '--quiet'], DW_ANALYZER);
+        assert.strictEqual(quietRun.status, 0, `analyzer --quiet should exit 0, got ${quietRun.stderr}`);
+        assert.strictEqual(quietRun.stdout.trim(), '', `--quiet must suppress analyzer output, got: ${quietRun.stdout}`);
+        assert.ok(fs.existsSync(chart), '--quiet still writes the chart');
+
+        const verboseRun = await script(['--file', input, '--chart', chart, '--title', 'Smoke Test Title'], DW_ANALYZER);
+        assert.strictEqual(verboseRun.status, 0, `analyzer should exit 0, got ${verboseRun.stderr}`);
+        assert.match(verboseRun.stdout, /\[DynamicWeight\] Loading candles/);
+        assert.match(verboseRun.stdout, /\[DynamicWeight\] ✓ Chart saved/);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
 async function testUnknownFlagFailsWithDwUsage() {
     const res = await script(['--bogus']);
     assert.strictEqual(res.status, 1, 'unknown flag should exit 1');
@@ -91,10 +142,12 @@ async function run() {
     testParseArgsLabelsDw();
     testMonthFlagCanonicalWithAlias();
     testRunIsSharedPipeline();
+    testPipelineRunsQuietForAllChartCommands();
     await Promise.all([
         testHelpPrintsDwUsageOffline(),
         testNoTargetPrintsUsageAndFails(),
         testUnknownFlagFailsWithDwUsage(),
+        testDwAnalyzerHonorsQuiet(),
     ]);
 }
 
