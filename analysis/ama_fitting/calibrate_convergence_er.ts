@@ -34,8 +34,11 @@ function printHelp(): void {
  *   node dist/analysis/ama_fitting/calibrate_convergence_er.js --data <lp-file.json>
  *   node dist/analysis/ama_fitting/calibrate_convergence_er.js --data <lp-file.json> --amas AMA3
  */
+// Canonical (lower-id-first) pair folder for the default calibration
+// pool — the one cache family `dexbot tv`, bot mode and manual `--pool`
+// mode all share.
 const DEFAULT_DATA = path.join(PATHS.MARKET_ADAPTER.LP_DATA_DIR,
-    '1_3_5537_1_3_0', 'lp_pool_133_1h.json');
+    'bts_iob_xrp', 'lp_pool_133_1h.json');
 const FALLBACK_ER_PERIOD = 781;
 function parseArgs() {
     const args = process.argv.slice(2);

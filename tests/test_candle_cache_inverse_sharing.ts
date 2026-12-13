@@ -164,10 +164,86 @@ async function testLegacyInverseShardIsMigrated() {
     }
 }
 
+async function testLegacyInverseShardMigratesWhenCanonicalShardIsStale() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dexbot-inverse-stale-'));
+    const canonicalDir = path.join(dir, 'bts_test_usd');
+    const inverseDir = path.join(dir, 'test_usd_bts');
+    fs.mkdirSync(canonicalDir, { recursive: true });
+    fs.mkdirSync(inverseDir, { recursive: true });
+    const outPath = path.join(canonicalDir, 'book_bts_test_usd_1h.json');
+    const ts = Date.parse('2023-01-02T00:00:00Z');
+    const timeRange = { gte: '2023-01-02T00:00:00.000Z', lte: '2023-01-02T01:00:00.000Z' };
+    const queriedRanges = [{ gte: ts, lte: ts + 3600 * 1000, at: Date.parse('2023-02-01T00:00:00Z') }];
+    // Canonical shard present but stale: no ohlcVersion marker (pre-versioning
+    // layout). It must not shadow the valid legacy inverse shard — existence
+    // alone used to short-circuit the fallback and force a full refetch,
+    // leaving the two orientations on separate cache families.
+    fs.writeFileSync(
+        path.join(canonicalDir, 'book_bts_test_usd_1h.shard_2023-01.json'),
+        JSON.stringify({
+            meta: {
+                source: 'book',
+                pair: 'bts_test_usd',
+                intervalSeconds: 3600,
+                assetA: ASSET_A,
+                assetB: ASSET_B,
+                timeRange,
+                queriedRanges,
+                fetchedAt: '2023-02-01T00:00:00.000Z',
+            },
+            candles: [[ts, 999, 999, 999, 999, 12345]],
+        })
+    );
+    // Legacy inverse shard: direct inverse fetch, exempt from the version
+    // check and correctly reciprocated by the fixed transform.
+    fs.writeFileSync(
+        path.join(inverseDir, 'book_test_usd_bts_1h.shard_2023-01.json'),
+        JSON.stringify({
+            meta: {
+                source: 'book',
+                pair: 'test_usd_bts',
+                intervalSeconds: 3600,
+                assetA: ASSET_B,
+                assetB: ASSET_A,
+                timeRange,
+                queriedRanges,
+                fetchedAt: '2023-02-01T00:00:00.000Z',
+            },
+            candles: [[ts, 2, 2.5, 1.5, 2.5, 5]],
+        })
+    );
+
+    let searchCalls = 0;
+    const mockSearch = async () => { searchCalls += 1; return { hits: { hits: [] } }; };
+
+    try {
+        const candles = await fetchMarketCandlesSequentially(ASSET_A, ASSET_B, {
+            intervalSeconds: 3600,
+            timeRange,
+            chunkMonths: 1,
+            outPath,
+            kibanaSearch: mockSearch,
+        });
+        assert.strictEqual(searchCalls, 0, 'valid legacy inverse shard must be reused when the canonical shard is stale');
+        assert.strictEqual(candles.length, 1, 'migrated shard yields its bucket');
+        assert.ok(Math.abs(candles[0][4] - 1 / 2.5) < 1e-12, 'bucket comes from the legacy inverse shard, not the stale canonical one');
+        assert.ok(Math.abs(candles[0][1] - 1 / 2) < 1e-12, 'legacy inverse open is reciprocated');
+
+        const migratedPath = path.join(canonicalDir, 'book_bts_test_usd_1h.shard_2023-01.json');
+        const migrated = JSON.parse(fs.readFileSync(migratedPath, 'utf8'));
+        assert.strictEqual(migrated.meta.ohlcVersion, 2, 'canonical shard is rewritten at the current OHLC version');
+        assert.ok(Math.abs(migrated.candles[0][4] - 1 / 2.5) < 1e-12, 'canonical shard holds the migrated bucket');
+        assert.ok(!fs.existsSync(path.join(inverseDir, 'book_test_usd_bts_1h.shard_2023-01.json')), 'legacy inverse shard is retired after migration');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
 (async () => {
     testCanonicalPairAndInversion();
     await testBookCacheSharesAcrossOrientations();
     await testLegacyInverseShardIsMigrated();
+    await testLegacyInverseShardMigratesWhenCanonicalShardIsStale();
 })()
     .then(() => {
         console.log('candle cache inverse sharing tests passed');

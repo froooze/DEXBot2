@@ -95,7 +95,8 @@ interface BucketCache {
     files: number;
     fileCover: FileCover[];
     // `foreign` marks buckets read from the opposite-orientation shard family
-    // (legacy `iob_xrp_bts` for a canonical `bts_iob_xrp` run). They are
+    // (legacy `iob_xrp_bts` for a canonical `bts_iob_xrp` run) because the
+    // canonical shard for that month was absent or did not validate. They are
     // reusable — and get migrated into the canonical shards on flush — but
     // must not count as the canonical shard's own prior content, or the flush
     // would see `before === after` and skip the migration write.
@@ -125,9 +126,11 @@ interface FetchRangeResult {
 
 /**
  * Opposite-orientation shard family, read as a migration source. When a month's
- * canonical shard is absent but this family has one, its candles are
- * transformed into the canonical orientation and reused; the flush then writes
- * them into the canonical shard (one-way migration, no re-fetch).
+ * canonical shard is absent or does not validate (identity mismatch, stale
+ * OHLC version) but this family has a valid shard, its candles are transformed
+ * into the canonical orientation and reused; the flush then writes them into
+ * the canonical shard and retires the legacy file (one-way migration, no
+ * re-fetch).
  */
 interface InverseCacheSource {
     outPath: string;
@@ -270,9 +273,14 @@ function readShardFile(shardFile: string, requestKey: unknown, isMatch: (meta: u
 }
 
 /**
- * Shard files to open for a run, canonical first. A month whose canonical
- * shard is absent falls back to the inverse family (flagged `foreign`) so a
- * pre-canonicalization cache is reused instead of re-fetched.
+ * Shard-file candidates for a run, canonical first. Both families are listed
+ * per month (the inverse flagged `foreign`); `loadBucketCache` picks the
+ * canonical shard when it actually validates and falls back to the inverse
+ * copy only when it does not — absent, identity-mismatched, or a stale
+ * pre-versioning shard. Existence alone must not short-circuit: a v1
+ * canonical shard sitting next to a valid legacy inverse shard would
+ * otherwise shadow the inverse copy forever and force a full refetch
+ * instead of the one-way migration the flush performs.
  */
 function cacheEntriesFor(outPath: string, inverse: InverseCacheSource | undefined, range?: { gte: number; lte: number } | null): Array<{ file: string; shardKey: string; foreign: boolean }> {
     const out: Array<{ file: string; shardKey: string; foreign: boolean }> = [];
@@ -280,24 +288,18 @@ function cacheEntriesFor(outPath: string, inverse: InverseCacheSource | undefine
     if (scoped) {
         for (const shardKey of shardKeysForRange((range as { gte: number }).gte, (range as { lte: number }).lte)) {
             const primary = shardPathFor(outPath, shardKey);
-            if (storage.exists(primary)) {
-                out.push({ file: primary, shardKey, foreign: false });
-                continue;
-            }
+            if (storage.exists(primary)) out.push({ file: primary, shardKey, foreign: false });
             if (!inverse) continue;
             const alt = shardPathFor(inverse.outPath, shardKey);
             if (storage.exists(alt)) out.push({ file: alt, shardKey, foreign: true });
         }
         return out;
     }
-    const seen = new Set<string>();
     for (const entry of siblingCacheFiles(outPath)) {
         out.push({ ...entry, foreign: false });
-        seen.add(entry.shardKey);
     }
     if (inverse) {
         for (const entry of siblingCacheFiles(inverse.outPath)) {
-            if (seen.has(entry.shardKey)) continue;
             out.push({ ...entry, foreign: true });
         }
     }
@@ -310,14 +312,22 @@ function loadBucketCache(outPath: string, requestKey: unknown, isMatch: (meta: u
     const fileCover: FileCover[] = [];
     const shards: Array<{ file: string; shardKey: string; candles: Candle[]; queried: QueriedRange[]; foreign?: boolean }> = [];
     let files = 0;
-    for (const entry of cacheEntriesFor(outPath, inverse, range)) {
+    const entries = cacheEntriesFor(outPath, inverse, range);
+    // Canonical first, inverse only as a validated fallback: a foreign shard
+    // is read solely for months whose canonical shard did not validate
+    // (absent, identity mismatch, or stale OHLC version). One accepted
+    // shard per month keeps the two orientations from being merged bucket
+    // by bucket — the inverse copy migrates wholesale on flush instead.
+    const acceptedShardKeys = new Set<string>();
+    const accept = (entry: { file: string; shardKey: string; foreign: boolean }): boolean => {
         const matcher = entry.foreign && inverse ? inverse.isMatch : isMatch;
         const raw = readShardFile(entry.file, requestKey, matcher, !entry.foreign);
-        if (!raw) continue;
+        if (!raw) return false;
         const shard = entry.foreign && inverse
             ? { ...raw, candles: inverse.toRequest(raw.candles) }
             : raw;
         files += 1;
+        acceptedShardKeys.add(entry.shardKey);
         fileCover.push({ gte: shard.rangeGte, lte: shard.rangeLte, count: shard.candles.length, queried: shard.queried });
         for (const c of shard.candles) {
             if (!Array.isArray(c)) continue;
@@ -327,6 +337,13 @@ function loadBucketCache(outPath: string, requestKey: unknown, isMatch: (meta: u
             if (!prev || Number(c[5] || 0) > Number(prev[5] || 0)) byTs.set(ts, c);
         }
         shards.push({ file: entry.file, shardKey: entry.shardKey, candles: shard.candles.filter((c): c is Candle => Array.isArray(c)), queried: shard.queried, foreign: entry.foreign });
+        return true;
+    };
+    for (const entry of entries) {
+        if (!entry.foreign) accept(entry);
+    }
+    for (const entry of entries) {
+        if (entry.foreign && !acceptedShardKeys.has(entry.shardKey)) accept(entry);
     }
     return { byTs, files, fileCover, shards };
 }

@@ -230,6 +230,33 @@ function outputPath(poolId: unknown, intervalSeconds: number, assetA: AssetRef, 
     );
 }
 
+/**
+ * Best-effort asset symbols by id (chain `get_assets`), for manual `--pool`
+ * mode. Asset ids alone slug the cache folder as `1_3_0_1_3_5537`, splitting
+ * the pool's cache from the symbol-keyed canonical family every other entry
+ * point (`dexbot tv <pool>`, `tv <pair>`, bot mode) shares — so manual mode
+ * resolves the real symbols when the chain is reachable and keeps the
+ * id-as-symbol fallback (with its id-slug folder) when it is not. Returns
+ * only the ids the chain answered for; never throws.
+ */
+async function lookupAssetSymbolsById(ids: string[], client: { BitShares?: { db?: { get_assets?: (...args: unknown[]) => Promise<unknown> } } } | null | undefined): Promise<Record<string, string>> {
+    const getAssets = client?.BitShares?.db?.get_assets;
+    if (typeof getAssets !== 'function' || ids.length === 0) return {};
+    try {
+        const raw = await getAssets(ids);
+        const list = (Array.isArray(raw) ? raw.flat(Infinity) : []) as Array<{ id?: unknown; symbol?: unknown }>;
+        const symbols: Record<string, string> = {};
+        for (const entry of list) {
+            const id = String(entry?.id ?? '');
+            const symbol = String(entry?.symbol ?? '');
+            if (id && symbol) symbols[id] = symbol;
+        }
+        return symbols;
+    } catch (_) {
+        return {};
+    }
+}
+
 function applyPrecisionOverrides(assetA: AssetRef, assetB: AssetRef, precA: number | null, precB: number | null): { assetA: AssetRef; assetB: AssetRef } {
     return {
         assetA: precA != null ? { ...assetA, precision: precA } : assetA,
@@ -534,8 +561,22 @@ async function run() {
         console.log(`  Asset A: ${idA} (precision ${precA})`);
         console.log(`  Asset B: ${idB} (precision ${precB})`);
 
-        assetA = { id: idA, precision: precA, symbol: idA };
-        assetB = { id: idB, precision: precB, symbol: idB };
+        // Symbols only ever slug the cache folder, so resolving them is
+        // best-effort: a short chain probe joins the canonical symbol-keyed
+        // family shared with `dexbot tv` when reachable, and manual mode
+        // stays chain-free (id-as-symbol) when it is not. Precisions stay
+        // CLI-supplied either way.
+        let symbolA = idA;
+        let symbolB = idB;
+        try {
+            await bitsharesClient.waitForConnected(15000);
+            const symbols = await lookupAssetSymbolsById([idA, idB], bitsharesClient);
+            symbolA = symbols[idA] || idA;
+            symbolB = symbols[idB] || idB;
+        } catch (_) { /* id-as-symbol fallback */ }
+
+        assetA = { id: idA, precision: precA, symbol: symbolA };
+        assetB = { id: idB, precision: precB, symbol: symbolB };
 
     // ── Mode B: auto-resolve from bots.json + blockchain (default) ───────────
     } else {
@@ -730,6 +771,12 @@ async function run() {
 
     console.log('\nNext — chart it:');
     console.log(`  npm run lp:chart -- --data ${path.relative(process.cwd(), outPath)}`);
+
+    // Either mode may have opened the chain connection (bot-mode resolution,
+    // or the manual-mode symbol probe); tear it down so the CLI exits
+    // instead of lingering on the open socket + node-health monitor.
+    // No-op when the client was never initialized.
+    try { await bitsharesClient.disconnectClient(); } catch (_) { /* exit anyway */ }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -742,5 +789,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 export { fetchCandlesSequentially, outputPath }
 
 /** Internal seams exercised directly by tests. */
-export const __test = { applyPrecisionOverrides, parseBotsConfig, selectBot, loadCachedFetchContext, parseArgs };
+export const __test = { applyPrecisionOverrides, parseBotsConfig, selectBot, loadCachedFetchContext, parseArgs, lookupAssetSymbolsById };
 

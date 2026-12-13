@@ -8,7 +8,8 @@ console.log('Running fetch_lp_data parsing tests');
 
 const {
     fetchCandlesSequentially,
-    __test: { applyPrecisionOverrides, parseBotsConfig, selectBot, loadCachedFetchContext, parseArgs },
+    outputPath,
+    __test: { applyPrecisionOverrides, parseBotsConfig, selectBot, loadCachedFetchContext, parseArgs, lookupAssetSymbolsById },
 } = require('../market_adapter/inputs/fetch_lp_data');
 
 {
@@ -243,11 +244,45 @@ function testCliArgValidation() {
     assert.strictEqual(parsed.config.apiKey, 'abc123', 'inline --apiKey should parse');
 }
 
+// One cache family per pool, however the target is spelled: `tv 133` (pool
+// asset order), `tv iob.xrp/bts` and `tv bts/iob.xrp` must all resolve to the
+// canonical symbol folder. Manual `--pool` mode feeds ids through
+// lookupAssetSymbolsById so it joins the same family instead of slugging the
+// folder by asset id.
+async function testOutputPathSharesOneFolderAcrossSpellings() {
+    const btsFirst = outputPath('1.19.133', 3600, LP_ASSET_A, LP_ASSET_B);
+    const xrpFirst = outputPath('1.19.133', 3600, LP_ASSET_B, LP_ASSET_A);
+    assert.strictEqual(xrpFirst, btsFirst, 'pool-order and pair-order resolve to one cache path');
+    assert.ok(btsFirst.endsWith(path.join('bts_iob_xrp', 'lp_pool_133_1h.json')), `canonical folder expected, got ${btsFirst}`);
+
+    const stubClient = {
+        BitShares: {
+            db: {
+                get_assets: async (ids: string[]) => ids.map((id) => (
+                    id === LP_ASSET_A.id ? { id, symbol: 'BTS' } : { id, symbol: 'IOB.XRP' }
+                )),
+            },
+        },
+    };
+    const symbols = await lookupAssetSymbolsById([LP_ASSET_B.id, LP_ASSET_A.id], stubClient);
+    assert.deepStrictEqual(symbols, { [LP_ASSET_A.id]: 'BTS', [LP_ASSET_B.id]: 'IOB.XRP' }, 'symbols resolve by asset id');
+    const manualA = { id: LP_ASSET_B.id, precision: 4, symbol: symbols[LP_ASSET_B.id] };
+    const manualB = { id: LP_ASSET_A.id, precision: 5, symbol: symbols[LP_ASSET_A.id] };
+    assert.strictEqual(outputPath('133', 3600, manualA, manualB), xrpFirst, 'manual --pool assets land in the canonical folder');
+
+    // Chain unreachable / no db API: empty map, never a throw — manual mode
+    // keeps its id-as-symbol fallback.
+    assert.deepStrictEqual(await lookupAssetSymbolsById([LP_ASSET_A.id], null), {}, 'null client yields no symbols');
+    const failingClient = { BitShares: { db: { get_assets: async () => { throw new Error('node down'); } } } };
+    assert.deepStrictEqual(await lookupAssetSymbolsById([LP_ASSET_A.id], failingClient), {}, 'lookup failure yields no symbols');
+}
+
 (async () => {
     testLoadCachedFetchContextReadsShardOnlyCache();
     await testLpSequentialCachesAndReuses();
     await testLpSequentialRetriesFailedRange();
     testCliArgValidation();
+    await testOutputPathSharesOneFolderAcrossSpellings();
 })()
     .then(() => {
         console.log('fetch_lp_data parsing tests passed');
