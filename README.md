@@ -227,11 +227,11 @@ Grouped exactly as the bot editor shows them (`dexbot bot` → `2) Modify bot` �
 
 | Parameter | Type | Description |
 | :--- | :--- | :--- |
-| **`minPrice`** | num \| str | `Range` lower bound. Default `"2x"` means `gridPrice / 2` when AMA is active, otherwise `startPrice / 2` |
-| **`maxPrice`** | num \| str | `Range` upper bound. Default `"2x"` means `gridPrice * 2` when AMA is active, otherwise `startPrice * 2` |
+| **`minPrice`** | num \| str | `Range` lower bound. Default `"2x"` means derived `gridPrice / 2` (AMA center for `ama` modes, the numeric/live value for other modes, falling back to `startPrice`) |
+| **`maxPrice`** | num \| str | `Range` upper bound. Default `"2x"` means derived `gridPrice * 2` (same reference as `minPrice`) |
 | **`startPrice`** | num \| str | `Start` — initial price and adapter source. Default `"pool"` uses the liquidity-pool price; `"book"` uses the live order book mid price (best bid/ask); a number uses a fixed anchor |
-| **`poolRef`** | string \| null | `Pool` — optional pinned pool ID for `startPrice: "pool"`. Overrides pool discovery with a direct fetch (e.g. `"1.19.48"` or `"48"`). Useful when the trading pair has no native pool. Ignored when `startPrice` is `"book"` or a number — `startPrice` is the master source. Default `null`; in the editor, `none`/`clear` (or the aliases `default`/`pool`/`auto`) clears the pin |
-| **`gridPrice`** | num \| str \| null | `GridPrice` — grid reference for the x-factor bounds. Use `"ama"` for the recommended AMA center (`"ama"` picks the pair's default preset; `"ama1"`–`"ama4"` pin fastest to slowest; default `"ama3"`); `null` falls back to `startPrice`; numeric values use that fixed value |
+| **`poolRef`** | string \| null | `Pool` — optional pinned pool ID for `startPrice: "pool"`. Overrides pool discovery with a direct fetch (e.g. `"1.19.48"` or `"48"`). Useful when the trading pair has no native pool. Ignored when `startPrice` is `"book"` or a number — `startPrice` is the master source. Default `null`; in the editor, `none`/`clear`/`off`/`no` (or the aliases `default`/`pool`/`auto`) clears the pin |
+| **`gridPrice`** | num \| str \| null | `GridPrice` — grid reference for the x-factor bounds. Use `"ama"` for the recommended AMA center (`"ama"` picks the pair's default preset; `"ama1"`–`"ama4"` pin fastest to slowest; default `"ama3"`); `"pool"`/`"book"` use the live pool/order-book price as the reference; `null` falls back to `startPrice`; numeric values use that fixed value |
 
 **`4) Grid`**
 
@@ -239,7 +239,7 @@ Grouped exactly as the bot editor shows them (`dexbot bot` → `2) Modify bot` �
 | :--- | :--- | :--- |
 | **`weightDistribution`** | object | `Weights` — advanced sizing control per side. Range `-1` to `2`: `-1` = super-valley, `0` = valley, `0.5` = neutral, `1` = mountain (default), `2` = super-mountain. Higher weight = more funds in orders near the market price; lower weight = more funds shifted toward the grid edge. Default `{ sell: 1, buy: 1 }`; leave unchanged for normal setup |
 | **`incrementPercent`** | number | `Increment` — geometric step between orders. Default `0.5` = 0.5% |
-| **`targetSpreadPercent`** | number | `Spread` — width of the empty spread zone between buy and sell orders. Default `2` = 2%.<br>Profit per completed cycle ≈ `spread - increment - fees`. Must be at least 2.1 × `incrementPercent` |
+| **`targetSpreadPercent`** | number | `Spread` — width of the empty spread zone between buy and sell orders. Default `2` = 2%.<br>Profit per completed cycle ≈ `spread - increment - fees`. Must be at least 2.1 × `incrementPercent` by default (the `MIN_SPREAD_FACTOR` in general settings) |
 
 **`5) Inventory`**
 
@@ -270,6 +270,15 @@ Optional per-bot overrides stored in this bot's `bots.json` entry. Leaving a fie
 | **`amaSlope.persistBars`** | number | `persist` — consecutive confirming bars before a slope-triggered reset, `0`–`10`; `0`/`1` = no persistence (default `5`). The price/Drift trigger is not gated |
 | **`amaSlope.maxSlopePct`** | number | `maxS%` — per-bar slope that saturates the offset; minimum `0.05`, no upper cap (default `0.1`) |
 | **`asymmetricBounds.maxAsymmetryFactor`** | number | `maxAsym` — grid range tilt, `0`–`0.65`; values above the ceiling are capped with a warning (default `0.33`) |
+
+**`8) Dynamic`**
+
+Optional per-bot overrides stored in this bot's `bots.json` entry. Leaving a field out falls back to the global setting, then the constants default. They take effect only while the `Weight` flag in `6) Adapter` is on (which itself needs `Price` on); the editor dims this line while `Weight` is off.
+
+| Parameter | Type | Description |
+| :--- | :--- | :--- |
+| **`dynamicWeight.asymGain`** | number | `asymGain` — asymmetric/dynamic-weight gain (scale), `0`–`2` (default `1`): `0` disables it, `1` = default base cap `0.5`, `2` = max cap `1.0`. The effective cap is bonded to the gain (base × gain, clamped at the max; the base may be overridden by `maxSlopeOffset`). Legacy `dynamicWeight.gain` is still read when `asymGain` is absent |
+| **`dynamicWeight.symGain`** | number | `symGain` — symmetric/volatility gain (scale), `0`–`2` (default `1`): `0` disables it, `1` = default base cap `0.5`, `2` = max cap `1.0`. The effective cap is bonded to the gain (base × gain, clamped at the max; the base may be overridden by `maxVolatilityOffset`) |
 
 </details>
 
@@ -317,21 +326,13 @@ Grouped exactly as `dexbot bot` → `6) General settings` shows them:
 | Active | `OFF` | Enables the automated updater (editor shows `[ON/OFF]`) |
 | Branch | `auto` | `main`, `dev`, `test`, or `auto` (detected current branch) |
 | Schedule | `1` at `00:00` | Cron schedule (`Interval` days, `Time` HH:mm, 24h) |
-
-**`7) AMA-Slope`**
-
-| Setting | Default | Description |
-| :--- | :--- | :--- |
-| AMA-Slope Lookback Bars | `1` | `lb` — slope window, `1`–`24` bars (same range as the dynamic-weight research chart; `1` = raw per-bar log slope, no robustness) |
-| AMA-Slope EMA alpha | `0.077` | `ema` — `2/97`–`1`; `1` disables smoothing |
-| AMA Max Slope %/bar | `0.1` | `maxS%` — minimum `0.05`, no upper cap |
-| Max Asymmetry Factor | `0.33` | `maxAsym` — grid range tilt; hard ceiling `0.65`, above which input is capped with a warning |
+| New-version notice | `ON` | `New-version notice` — startup "new version available" hint only, never auto-updates; independent of `Active` (prompted right after Branch/Schedule in `5) Updater`) |
 
 </details>
 
 ### Constants and Overrides
 
-Defaults in [`modules/constants.ts`](modules/constants.ts) are overridable at global, pair, and bot level via `general.settings.json`, `market_profiles.json`, and `market_adapter_settings.json` in the profiles directory. For the AMA-Slope settings above, a bot's own `bots.json` entry is applied last and wins over both general settings and `market_adapter_settings.json`. See [market_adapter/README.md](market_adapter/README.md#settings-and-overrides) for examples.
+Defaults in [`modules/constants.ts`](modules/constants.ts) are overridable at global, pair, and bot level via `general.settings.json`, `market_profiles.json`, and `market_adapter_settings.json` in the profiles directory. For the per-bot AMA-Slope and Dynamic settings above, a bot's own `bots.json` entry is applied last and wins over the `general.settings.json` values and `market_adapter_settings.json`. See [market_adapter/README.md](market_adapter/README.md#settings-and-overrides) for examples.
 
 ## 🎯 Zero-Dependency Process Management
 
