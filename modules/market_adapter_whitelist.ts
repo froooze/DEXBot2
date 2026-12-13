@@ -74,7 +74,13 @@ function normalizeEntry(entry: unknown): WhitelistFlags {
 function loadMarketAdapterWhitelist(): Map<string, WhitelistFlags> | false {
     if (_whitelistCache !== null) return _whitelistCache;
     if (!storage.exists(whitelistFile())) {
-        _whitelistCache = false;
+        // A missing file is a definitive empty whitelist (every bot
+        // unwhitelisted), not an unreadable one: only a present-but-
+        // unparsable document collapses to `false` (UNKNOWN). Treating
+        // absence as unreadable stranded the pricing-signature and
+        // stale-geometry gates in permanent deferral for deployments
+        // that never created the file.
+        _whitelistCache = new Map();
         return _whitelistCache;
     }
 
@@ -95,8 +101,15 @@ function loadMarketAdapterWhitelist(): Map<string, WhitelistFlags> | false {
 
         _whitelistCache = map;
         return _whitelistCache;
-    } catch (_) {
-        console.warn(`[WARN] Failed to parse ${whitelistFile()}: ${getErrorMessage(_)}. All whitelist features disabled.`);
+    } catch (err) {
+        // An ENOENT racing the exists() check above (file removed between
+        // check and read) is the same definitive-empty case, not a parse
+        // failure — cache the readable empty map instead of UNKNOWN.
+        if ((err as { code?: unknown } | null)?.code === 'ENOENT') {
+            _whitelistCache = new Map();
+            return _whitelistCache;
+        }
+        console.warn(`[WARN] Failed to parse ${whitelistFile()}: ${getErrorMessage(err)}. All whitelist features disabled.`);
         _whitelistCache = false;
         return _whitelistCache;
     }
@@ -136,10 +149,11 @@ function isBotAsymmetricBoundsWhitelisted(botKey: string): boolean {
 
 /**
  * Whether the whitelist document could be read at all. Distinguishes
- * "file present and parsed, this bot simply has no/few flags" (readable)
- * from "unreadable -> getWhitelistFlags collapsed to all-off defaults"
- * (not readable). Pricing-signature gates treat unreadable as UNKNOWN and
- * defer their decision instead of comparing against the defaulted flags.
+ * "file present and parsed, this bot simply has no/few flags — or the file
+ * is absent, a definitive empty whitelist" (readable) from "unreadable ->
+ * getWhitelistFlags collapsed to all-off defaults" (not readable).
+ * Pricing-signature gates treat unreadable as UNKNOWN and defer their
+ * decision instead of comparing against the defaulted flags.
  */
 function isMarketAdapterWhitelistReadable(): boolean {
     return loadMarketAdapterWhitelist() !== false;

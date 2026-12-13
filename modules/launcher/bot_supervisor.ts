@@ -384,6 +384,10 @@ function pidMatchesScriptCandidatesStrict(pid: number, expectedPaths: Set<string
     let args: string[] | null;
     if (typeof discovery.readArgsStrict === 'function') {
         args = discovery.readArgsStrict(pid);
+        // Deliberately no hasArgvSource guard here (unlike the monolithic
+        // probe): this strict path feeds destructive daemon-ownership
+        // decisions, where a permanent off-Linux null must stay deferred
+        // rather than read as "not the daemon" and unlink a live socket.
         if (args === null) return null;
     } else {
         args = readProcArgs(pid);

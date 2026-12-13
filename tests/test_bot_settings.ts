@@ -643,37 +643,28 @@ assert(
     'validateBotEntry should reject a negative legacy numeric edgeOrders'
 );
 
-// Legacy `activeOrders`/`reserveOrders` keys are aliased and validated under
-// the canonical names, so a pre-rename bots.json is never rejected.
-assert.strictEqual(
-    validateBotEntry({ name: 'Legacy', assetA: 'BTS', assetB: 'USD', activeOrders: { sell: 5, buy: 5 }, reserveOrders: 2, botFunds: { sell: '100%', buy: '100%' } }, 0, 'test'),
-    null,
-    'validateBotEntry should accept legacy activeOrders/reserveOrders keys'
-);
+// The legacy `activeOrders`/`reserveOrders` aliases were removed in 1.9.0:
+// an entry carrying only them no longer satisfies the canonical keys.
 assert(
-    validateBotEntry({ name: 'LegacyBad', assetA: 'BTS', assetB: 'USD', activeOrders: { sell: 5, buy: 5 }, reserveOrders: -1, botFunds: { sell: '100%', buy: '100%' } }, 0, 'test')?.includes('edgeOrders'),
-    'validateBotEntry should reject a negative legacy reserveOrders value'
+    validateBotEntry({ name: 'Legacy', assetA: 'BTS', assetB: 'USD', activeOrders: { sell: 5, buy: 5 }, reserveOrders: 2, botFunds: { sell: '100%', buy: '100%' } }, 0, 'test')?.includes("missing 'coreOrders'"),
+    'validateBotEntry must not alias legacy activeOrders to coreOrders'
 );
 
-// loadSettingsFile upgrades a pre-rename bots.json on disk: legacy keys are
-// rewritten to the canonical names so user settings migrate transparently.
+// loadSettingsFile no longer rewrites a pre-rename bots.json on disk.
 {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dexbot-bots-migrate-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dexbot-bots-legacy-'));
     const botsPath = path.join(tmpDir, 'bots.json');
-    fs.writeFileSync(botsPath, JSON.stringify({
+    const original = JSON.stringify({
         bots: [{
             name: 'Old', assetA: 'BTS', assetB: 'USD',
             activeOrders: { sell: 5, buy: 5 },
             reserveOrders: 2,
             botFunds: { sell: '100%', buy: '100%' },
         }],
-    }, null, 2));
+    }, null, 2);
+    fs.writeFileSync(botsPath, original);
     loadSettingsFile(botsPath, { silent: true });
-    const onDisk = JSON.parse(fs.readFileSync(botsPath, 'utf8'));
-    assert.deepStrictEqual(onDisk.bots[0].coreOrders, { sell: 5, buy: 5 }, 'loadSettingsFile must persist coreOrders');
-    assert.strictEqual(onDisk.bots[0].edgeOrders, 2, 'loadSettingsFile must persist edgeOrders');
-    assert.ok(!('activeOrders' in onDisk.bots[0]), 'activeOrders must be removed from disk');
-    assert.ok(!('reserveOrders' in onDisk.bots[0]), 'reserveOrders must be removed from disk');
+    assert.strictEqual(fs.readFileSync(botsPath, 'utf8'), original, 'loadSettingsFile must not rewrite legacy keys');
     fs.rmSync(tmpDir, { recursive: true, force: true });
 }
 

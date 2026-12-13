@@ -717,11 +717,8 @@ function analyzeOrder(botData: GridSnapshot, config: BotConfig, botKey: string):
   const _dynamicWeight = buildDynamicWeightInfo(botKey, config);
   const _ab = computeGridRangeScalingDisplay(config, _dynamicWeight);
   // Persisted generation basis, resolved once per row (tri-state in
-  // genesis_policy; whitelist flag read once here).
-  const _gridBasis = resolvePersistedGridBasis(
-    botData.debugInputs?.config,
-    getWhitelistFlags(botKey).asymmetricBounds === true
-  );
+  // genesis_policy).
+  const _gridBasis = resolvePersistedGridBasis(botData.debugInputs?.config);
   let gridPriceValue: unknown = null;
   let gridPriceLabel: unknown = null;
   let gridPriceStale = false;
@@ -804,7 +801,7 @@ function analyzeOrder(botData: GridSnapshot, config: BotConfig, botKey: string):
     // Grid range scaling (asymmetric bounds) display data, null if not applicable.
     asymmetricBounds: _ab,
     // Persisted generation basis: market-based retry vs AMA-based first pass
-    // (centralized predicate in genesis_policy; whitelist flag passed in).
+    // (centralized predicate in genesis_policy; explicit flag only).
     // Tri-state: rows without basis evidence are `unknown`, and
     // gridMarketBased stays their market-only projection for compat,
     // derived from the one tri-state result above.

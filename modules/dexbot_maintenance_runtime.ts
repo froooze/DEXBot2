@@ -26,7 +26,6 @@ import {
     normalizeNonNegativeFiniteNumber,
 } from './constants.js';
 import { BOT_LIVE_CONFIG_KEYS } from './runtime_settings.js';
-import { migrateLegacyOrderKeys } from './bot_defaults.js';
 import { acquireIfNotHeld } from './order/async_lock.js';
 const { readOpenOrdersGuarded } = chainOrders;
 import { PATHS, MANUAL_GRID_FULL_RESET_SOURCE } from './paths.js';
@@ -316,10 +315,7 @@ function normalizeBotEntryForFingerprint(entry: unknown): Record<string, unknown
         if ((BOT_CONFIG_FINGERPRINT_IGNORED_KEYS as readonly string[]).includes(key)) continue;
         out[key] = e[key];
     }
-    // Canonicalize legacy order-count keys so the fingerprint and the merged
-    // entry agree with the allowlist (`coreOrders`/`edgeOrders`) even when the
-    // on-disk bots.json still carries `activeOrders`/`reserveOrders`.
-    return migrateLegacyOrderKeys(out);
+    return out;
 }
 
 /**
@@ -364,7 +360,7 @@ function cloneJsonValue<T>(value: T): T {
 function mergeBotConfigKeysIntoRuntime(bot: BotLike, entry: unknown, keys: string[]): string[] {
     const applied: string[] = [];
     if (!bot?.config || !entry || typeof entry !== 'object') return applied;
-    const e = migrateLegacyOrderKeys({ ...(entry as Record<string, unknown>) });
+    const e = { ...(entry as Record<string, unknown>) };
     for (const key of keys) {
         // A deleted key applies as null (mirrors the former ?? null diff
         // semantics) so the running config can never keep a stale value.
@@ -396,7 +392,7 @@ function mergeBotConfigKeysIntoRuntime(bot: BotLike, entry: unknown, keys: strin
 function replaceBotConfigFromEntryPreservingRuntime(bot: BotLike, updatedBot: unknown, contextLabel: string) {
     const oldKey = bot.config.botKey;
     const oldIndex = bot.config.botIndex;
-    const u = migrateLegacyOrderKeys({ ...(updatedBot as Record<string, unknown>) });
+    const u = { ...(updatedBot as Record<string, unknown>) };
     // Preserve runtime-only properties set by the constructor
     // (timing, gridLimits, feeParams, etc.) that are not present
     // in the raw profile from bots.json.

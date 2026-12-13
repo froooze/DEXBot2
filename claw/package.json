@@ -1,6 +1,6 @@
 {
   "name": "dexbot2-claw",
-  "version": "1.8.1",
+  "version": "1.9.0",
   "private": true,
   "description": "Claw bridge and runtime integration layer for BitShares and DEXBot2.",
   "type": "module",

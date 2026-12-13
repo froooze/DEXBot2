@@ -817,18 +817,14 @@ function _validatePriceCorrectionEntry(manager: OrderManagerLike, entry: Pending
         // this orphan duplicated may have filled (slot free again) or the gap
         // band may have moved off the referenced slot — in both cases the next
         // sync re-evaluates/adopts the orphan and cancelling it now is pure
-        // fee churn (cancel + re-create next cycle). Legacy entries without a
-        // stamped cancelReason fall back to the duplicate snapshot shape (the
-        // queued gridOrder carried the occupant's different orderId).
+        // fee churn (cancel + re-create next cycle). Every producer stamps
+        // cancelReason (the unstamped-entry fallback was removed in 1.9.0).
         // 'adoption-rejected' and 'slot-unknown' keep cancelling: there the
         // untracked-ness IS the whole need.
         const refSlotId = entry.gridOrder?.id;
         const refSlot = (refSlotId && manager?.orders instanceof Map) ? manager.orders.get(refSlotId) : null;
-        const occupantSnapshotId = entry.gridOrder?.orderId;
-        const isDuplicateSnapshot = typeof occupantSnapshotId === 'string' && occupantSnapshotId.length > 0
-            && occupantSnapshotId !== entry.chainOrderId;
         const refSlotFree = !!refSlot && !isOrderPlaced(refSlot) && !refSlot.orderId;
-        if ((entry.cancelReason === 'duplicate-price-level' || (entry.cancelReason == null && isDuplicateSnapshot)) && refSlotFree) {
+        if (entry.cancelReason === 'duplicate-price-level' && refSlotFree) {
             return {
                 valid: false,
                 reason: `duplicate occupant on ${refSlotId} is gone (slot free); queued cancel is stale — orphan re-evaluates next sync`,

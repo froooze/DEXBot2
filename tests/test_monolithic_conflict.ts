@@ -211,17 +211,46 @@ test('unlock name lookalikes and embedded strings do not match', () => {
     }
 });
 
-test('empty command line is unknown when PID is alive', () => {
+test('empty command line is unknown when PID is alive (with an argv source)', () => {
     writePidFile('424242');
     setDiscovery({ cmdline: '' });
+    // Simulate a discovery WITH an argv source (Linux): empty argv stays
+    // UNKNOWN. The no-source double reads absent instead (next test).
+    const discovery = require('../modules/process_discovery').getProcessDiscovery();
+    Object.defineProperty(discovery, 'hasArgvSource', { value: true, configurable: true });
     const conflict = probeMonolithicConflict();
     assert.strictEqual(conflict.status, 'unknown');
     assert.strictEqual((conflict as { pid?: number }).pid, 424242);
 });
 
-test('whitespace-only command line is unknown', () => {
+test('empty command line with no argv source is absent (not proven script)', () => {
+    writePidFile('424242');
+    setDiscovery({ cmdline: '' });
+    assert.strictEqual(probeMonolithicConflict().status, 'absent');
+});
+
+test('strict argv null defers only with an argv source (permanent off-Linux null is absent)', () => {
+    writePidFile('424242');
+    // Transient null (argv source exists, e.g. Linux hidepid): unknown.
+    setDiscovery({ cmdline: 'node unlock.js' });
+    let discovery = require('../modules/process_discovery').getProcessDiscovery();
+    discovery.readArgsStrict = () => null;
+    Object.defineProperty(discovery, 'hasArgvSource', { value: true, configurable: true });
+    assert.strictEqual(probeMonolithicConflict().status, 'unknown');
+    // Permanent null (no argv source off Linux): not proven to be the
+    // script reads as absent instead of stranding the PID file forever.
+    discovery = new NullProcessDiscovery();
+    discovery.isAlive = () => true;
+    discovery.readArgsStrict = () => null;
+    setProcessDiscovery(discovery);
+    assert.strictEqual(probeMonolithicConflict().status, 'absent');
+});
+
+test('whitespace-only command line is unknown (with an argv source)', () => {
     writePidFile('424242');
     setDiscovery({ cmdline: '   ' });
+    const discovery = require('../modules/process_discovery').getProcessDiscovery();
+    Object.defineProperty(discovery, 'hasArgvSource', { value: true, configurable: true });
     assert.strictEqual(probeMonolithicConflict().status, 'unknown');
 });
 

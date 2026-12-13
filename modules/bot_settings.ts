@@ -1,9 +1,9 @@
 
 import { getStorage } from './storage/index.js';
-import { readBotsFileSync, writeJsonFileAtomic } from './bots_file_lock.js';
+import { readBotsFileSync } from './bots_file_lock.js';
 import { parseJsonWithComments } from './order/utils/system.js';
 import { createBotKey } from './account_orders.js';
-import { seedBotEntry, migrateLegacyOrderKeys } from './bot_defaults.js';
+import { seedBotEntry } from './bot_defaults.js';
 import { isSameBotName } from './utils/sanitize_key.js';
 import { isPositiveNumber, isPositiveNumberOrPercent, toDecimal } from './order/utils/math.js';
 import { resolveMinCollateralIncreaseThreshold } from './cr_planner.js';
@@ -42,10 +42,6 @@ export interface BotEntry extends UnknownRecord {
     accountId?: string;
     coreOrders?: UnknownRecord;
     edgeOrders?: number | UnknownRecord;
-    /** @deprecated legacy key, migrated to `coreOrders` at read time. */
-    activeOrders?: UnknownRecord;
-    /** @deprecated legacy key, migrated to `edgeOrders` at read time. */
-    reserveOrders?: number | UnknownRecord;
     botFunds?: { buy?: unknown; sell?: unknown };
     debtPolicy?: BotDebtPolicy;
 }
@@ -65,11 +61,6 @@ function loadSettingsFile(filePath: string, { silent = false, exitOnError = true
 
     try {
         const { config } = readBotsFileSync(filePath, parseJsonWithComments);
-        // Upgrade a pre-rename file in place: legacy `activeOrders`/
-        // `reserveOrders` keys become `coreOrders`/`edgeOrders` and the file is
-        // rewritten in canonical form. Idempotent; a failed write is
-        // non-fatal because the in-memory config is already canonical.
-        migratePersistedOrderKeys(filePath, config);
         return { config, filePath };
     } catch (err) {
         console.error('Failed to parse bot settings from', filePath);
@@ -96,32 +87,6 @@ function resolveRawBotEntries(settings: unknown): BotEntry[] {
     if (Array.isArray(settings.bots)) return settings.bots as BotEntry[];
     if (Object.keys(settings).length > 0) return [settings as BotEntry];
     return [];
-}
-
-/**
- * Persist the user-settings key upgrade: rewrite bots.json in canonical form
- * when any entry still carries the legacy `activeOrders`/`reserveOrders` keys.
- * Runs at the read funnel so an old file is transparently migrated.
- * @param {string} filePath - bots.json path
- * @param {unknown} config - Parsed bots.json document (mutated in place)
- * @returns {boolean} True when a legacy key was found and upgraded
- */
-function migratePersistedOrderKeys(filePath: string, config: unknown): boolean {
-    let changed = false;
-    for (const entry of resolveRawBotEntries(config)) {
-        if (isUnknownRecord(entry) && ('activeOrders' in entry || 'reserveOrders' in entry)) {
-            migrateLegacyOrderKeys(entry);
-            changed = true;
-        }
-    }
-    if (changed) {
-        try {
-            writeJsonFileAtomic(filePath, config);
-        } catch (err) {
-            console.error('Failed to persist upgraded bot settings to', filePath, '-', getErrorMessage(err));
-        }
-    }
-    return changed;
 }
 
 function normalizeBotEntry(entry: BotEntry, index: number = 0): BotEntry {
@@ -160,9 +125,7 @@ function selectActiveBotEntries(settings: unknown): BotEntry[] {
 
 function validateBotEntry(b: BotEntry, i: number, src: string): string | null {
     const problems: string[] = [];
-    // Legacy `activeOrders`/`reserveOrders` keys are accepted and validated
-    // under their canonical names so a pre-rename bots.json is not rejected.
-    const entry = migrateLegacyOrderKeys({ ...b });
+    const entry = b;
     const isCreditOnly = b.creditOnly === true;
     const required = isCreditOnly ? [] : ['assetA', 'assetB', 'coreOrders', 'botFunds'];
     for (const k of required) {

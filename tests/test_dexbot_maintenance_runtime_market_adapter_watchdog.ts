@@ -889,12 +889,13 @@ async function testLiveBotConfigHintsNonLiveChanges() {
             buildBotConfigFingerprint({ ...fileEntry, coreOrders: { buy: 5, sell: 5 } }),
             'live fingerprint must cover buy-window counts'
         );
-        // Legacy keys canonicalize before hashing, so a pre-rename bots.json
-        // fingerprints identically to its rewritten form (no spurious resync).
-        assert.strictEqual(
+        // Legacy keys no longer canonicalize before hashing (alias removal
+        // in 1.9.0): a pre-rename entry fingerprints as-is, distinct from
+        // the canonical form — rename the keys in bots.json.
+        assert.notStrictEqual(
             buildBotConfigFingerprint({ name: 'L', activeOrders: { buy: 5, sell: 5 }, reserveOrders: 1 }),
             buildBotConfigFingerprint({ name: 'L', coreOrders: { buy: 5, sell: 5 }, edgeOrders: 1 }),
-            'legacy activeOrders/reserveOrders fingerprint identically to canonical keys'
+            'legacy activeOrders/reserveOrders must not fingerprint as canonical keys'
         );
     } finally {
         if (previousOwner === undefined) delete process.env.DEXBOT_ADAPTER_OWNER;

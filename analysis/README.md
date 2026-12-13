@@ -574,11 +574,7 @@ Shared analyzers and chart renderers for the dynamic-weight signal path. Core en
 | Module | Purpose |
 |--------|---------|
 | `dynamic_weight_chart_generator.ts` | 4-panel uPlot chart with interactive knobs for dynamic weight tuning |
-| `kalman_trend_analyzer.ts` | Re-export shim → `market_adapter/core/signals/kalman_trend_analyzer.ts` |
-| `kalman_velocity_smoothing.ts` | Re-export shim → `market_adapter/core/signals/kalman_velocity_smoothing.ts` |
 | `kalman_chart_generator.ts` | Kalman signal chart generator |
-| `hurst_analyzer.ts` | Re-export shim → `market_adapter/core/signals/hurst_analyzer.ts` |
-| `permutation_entropy_analyzer.ts` | Re-export shim → `market_adapter/core/signals/permutation_entropy_analyzer.ts` |
 | `volatility_chart_generator.ts` | ATR volatility / symmetric shift chart generator |
 | `benchmark_ama_slope_smoothing.ts` | AMA-slope smoothing benchmark (`npm run analysis:smoothing-bench`) |
 | `backtest_ama_slope_huber.ts` | Huber-window lookback backtest for the AMA-slope estimator |
@@ -586,9 +582,9 @@ Shared analyzers and chart renderers for the dynamic-weight signal path. Core en
 
 </details>
 
-The four signal analyzers are canonical in `market_adapter/core/signals/`; the
-files here are thin re-export shims so analysis tooling keeps a local import
-path.
+The four signal analyzers are canonical in `market_adapter/core/signals/` and
+are imported from there directly (the former local re-export shims were
+removed).
 
 **Note:** `trend_detection/` has no external dependencies — runs directly from the compiled build (`node dist/...`).
 

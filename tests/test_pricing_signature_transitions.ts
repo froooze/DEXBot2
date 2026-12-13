@@ -320,22 +320,22 @@ async function run() {
         // SIG-06c: generation under an UNREADABLE whitelist stamps nothing
         // (null), never a collapsed-defaults `false` a later readable
         // startup would mismatch spuriously. Unreadability is simulated by
-        // stubbing storage.exists for the whitelist path only (the loader
-        // caches `false` exactly as for an unreadable document) — the
-        // shared whitelist FILE is never touched, so parallel test files
-        // writing it cannot collide with this window.
+        // replacing the (isolated temp) whitelist document with garbage —
+        // a present-but-unparsable file caches `false`. A MISSING file is
+        // a definitive empty whitelist (readable) since the 1.9.0 fix, so
+        // it must not be used to simulate unreadability here.
         const unreadableKey = `${runId}-unreadable`;
         writeSnapshot(unreadableKey);
         const unreadableManager = await makeManager(unreadableKey, 'pool');
-        const originalExists = storage.exists;
-        (storage as any).exists = (p: string) => (String(p) === wlFile ? false : originalExists(p));
+        const wlSaved = fs.existsSync(wlFile) ? fs.readFileSync(wlFile, 'utf8') : null;
+        fs.writeFileSync(wlFile, '{not json', 'utf8');
         resetMarketAdapterWhitelistCache();
         setDerivePriceTestHook(async () => 1100);
         try {
             await Grid.initializeGrid(unreadableManager);
         } finally {
             setDerivePriceTestHook(null);
-            (storage as any).exists = originalExists;
+            if (wlSaved == null) { try { fs.unlinkSync(wlFile); } catch {} } else fs.writeFileSync(wlFile, wlSaved, 'utf8');
             resetMarketAdapterWhitelistCache();
         }
         assert.strictEqual((unreadableManager as any)._pricingSignature, null, 'SIG-06c: unreadable whitelist -> no stamp written');

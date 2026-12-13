@@ -78,9 +78,4 @@ This folder contains the chart generators and re-export shims used by the analys
   `analysis/results/`. All smoothers are causal; the centred reference is used
   for metrics only.
 
-The Kalman/Hurst/PE analyzers below are re-export shims; the implementations live in `market_adapter/core/signals/` and are shared with the live market adapter:
-
-- `hurst_analyzer.ts` → `market_adapter/core/signals/hurst_analyzer.ts`
-- `kalman_trend_analyzer.ts` → `market_adapter/core/signals/kalman_trend_analyzer.ts`
-- `kalman_velocity_smoothing.ts` → `market_adapter/core/signals/kalman_velocity_smoothing.ts`
-- `permutation_entropy_analyzer.ts` → `market_adapter/core/signals/permutation_entropy_analyzer.ts`
+The Kalman/Hurst/PE analyzers are canonical in `market_adapter/core/signals/` and are shared with the live market adapter; analysis tooling imports them from there directly (the former local re-export shims were removed):

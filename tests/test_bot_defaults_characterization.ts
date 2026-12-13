@@ -37,6 +37,7 @@ const { normalizeBotDraft } = require('../modules/account_bots');
 const { normalizeBotEntry } = require('../modules/bot_settings');
 const {
     getWhitelistFlags,
+    isMarketAdapterWhitelistReadable,
     resetMarketAdapterWhitelistCache,
 } = require('../modules/market_adapter_whitelist');
 const { OrderManager } = require('../modules/order/manager');
@@ -163,19 +164,19 @@ function testDraftReserveOrdersMigrations() {
 }
 
 function testDraftLegacyKeyAliases() {
-    console.log(' - draft: legacy activeOrders/reserveOrders alias to coreOrders/edgeOrders...');
+    console.log(' - draft: legacy activeOrders/reserveOrders are NOT aliased (removed in 1.9.0)...');
     const legacy = normalizeBotDraft({
         activeOrders: { sell: 7, buy: 8 },
         reserveOrders: 3,
     });
-    assert.deepStrictEqual(legacy.coreOrders, { sell: 7, buy: 8 }, 'activeOrders → coreOrders');
-    assert.deepStrictEqual(legacy.edgeOrders, { buy: 3, sell: 0 }, 'numeric reserveOrders → edgeOrders');
-    assert.ok(!('activeOrders' in legacy), 'legacy activeOrders dropped');
-    assert.ok(!('reserveOrders' in legacy), 'legacy reserveOrders dropped');
+    assert.deepStrictEqual(legacy.coreOrders, { ...DEFAULT_CONFIG.coreOrders }, 'activeOrders must not seed coreOrders');
+    assert.deepStrictEqual(legacy.edgeOrders, { ...DEFAULT_CONFIG.edgeOrders }, 'reserveOrders must not seed edgeOrders');
+    assert.ok(!('activeOrders' in legacy), 'legacy activeOrders stripped by the draft seed');
+    assert.ok(!('reserveOrders' in legacy), 'legacy reserveOrders stripped by the draft seed');
 
-    // Canonical key wins when both are present.
+    // Canonical key is used as-is when present.
     const both = normalizeBotDraft({ coreOrders: { buy: 1, sell: 1 }, activeOrders: { buy: 9, sell: 9 } });
-    assert.deepStrictEqual(both.coreOrders, { buy: 1, sell: 1 }, 'coreOrders wins over legacy activeOrders');
+    assert.deepStrictEqual(both.coreOrders, { buy: 1, sell: 1 }, 'coreOrders kept verbatim');
 }
 
 function testDraftGridPriceFollowsDefaultConfig() {
@@ -260,13 +261,13 @@ function testEntryNormalization() {
         assert.ok(!(key in bare), `normalizeBotEntry must not seed '${key}' (validation relies on key absence)`);
     }
 
-    // Legacy keys alias to the canonical names at the runtime-load funnel; the
-    // numeric reserve form stays numeric here and is migrated by resolveEdgeCount.
+    // Legacy keys are not aliased to the canonical names since 1.9.0:
+    // normalize seeds only `active`, so no coreOrders/edgeOrders appear.
     const legacy = normalizeBotEntry({ name: 'l', activeOrders: { buy: 4, sell: 5 }, reserveOrders: 2 }, 0);
-    assert.deepStrictEqual(legacy.coreOrders, { buy: 4, sell: 5 }, 'legacy activeOrders aliased to coreOrders');
-    assert.strictEqual(legacy.edgeOrders, 2, 'legacy numeric reserveOrders aliased to edgeOrders');
-    assert.ok(!('activeOrders' in legacy), 'legacy activeOrders dropped on normalize');
-    assert.ok(!('reserveOrders' in legacy), 'legacy reserveOrders dropped on normalize');
+    assert.ok(!('coreOrders' in legacy), 'legacy activeOrders must not alias to coreOrders');
+    assert.ok(!('edgeOrders' in legacy), 'legacy reserveOrders must not alias to edgeOrders');
+    assert.ok(!('activeOrders' in legacy), 'legacy activeOrders stripped by normalize');
+    assert.ok(!('reserveOrders' in legacy), 'legacy reserveOrders stripped by normalize');
 }
 
 function testManagerConfigShape() {
@@ -333,6 +334,23 @@ function testWhitelistFlagDefaults() {
 
     writeWhitelist('{{{ not json');
     assert.deepStrictEqual(getWhitelistFlags('anything'), ALL_FALSE, 'malformed file → all flags false (fail closed)');
+    assert.strictEqual(isMarketAdapterWhitelistReadable(), false, 'malformed file → unreadable (UNKNOWN)');
+
+    // ENOENT race: exists() says present but the read hits a missing file.
+    // That is the definitive-empty case, not a parse failure: readable.
+    writeWhitelist({ whitelist: { racer: { ama: true } } });
+    const storage = require('../modules/storage').getStorage();
+    const originalExists = storage.exists;
+    storage.exists = () => true;
+    try {
+        fs.unlinkSync(WHITELIST_FILE);
+        resetMarketAdapterWhitelistCache();
+        assert.strictEqual(isMarketAdapterWhitelistReadable(), true, 'ENOENT race → readable empty whitelist');
+        assert.deepStrictEqual(getWhitelistFlags('racer'), ALL_FALSE, 'ENOENT race → all flags false');
+    } finally {
+        storage.exists = originalExists;
+        resetMarketAdapterWhitelistCache();
+    }
 }
 
 function main() {

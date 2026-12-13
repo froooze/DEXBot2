@@ -214,6 +214,8 @@ check('SMA and EMA periods default to 250 and respect explicit values', () => {
     const html = render();
     assert.ok(html.includes('Number(payload.smaPeriod || 250)'), 'in-page SMA fallback matches');
     assert.ok(html.includes('Number(payload.emaPeriod || 250)'), 'in-page EMA fallback matches');
+    assert.ok(html.includes('Math.round(period || 250)'), 'computeEMA falsy-period fallback matches the 250 default');
+    assert.ok(html.includes("getElementById('ema-period').value) || 250"), 'EMA input-sync fallback matches the 250 default');
 });
 
 check('reset badges scale with pxRatio (device px, not raw CSS px)', () => {

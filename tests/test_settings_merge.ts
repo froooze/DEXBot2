@@ -292,6 +292,25 @@ const DEFAULTS = Object.freeze({
 })();
 
 // =============================================================================
+// 13. Legacy DEFAULT_CONFIG order-count keys stripped without mutating defaults
+// =============================================================================
+
+(function testLegacyDefaultConfigKeysStripped() {
+    const legacyFrozen = Object.freeze({ active: true, activeOrders: { buy: 1, sell: 1 }, reserveOrders: 2 });
+    const legacyDefaults = { ...DEFAULTS, DEFAULT_CONFIG: legacyFrozen };
+    // Absent raw: result aliases the defaults object — strip must copy first
+    // (no mutation of the caller's defaults, no throw on frozen).
+    const r = mergeSettings(null, legacyDefaults);
+    assert.strictEqual((r.DEFAULT_CONFIG as any).activeOrders, undefined, 'absent-raw merge strips activeOrders');
+    assert.strictEqual((r.DEFAULT_CONFIG as any).reserveOrders, undefined, 'absent-raw merge strips reserveOrders');
+    assert.strictEqual((r.DEFAULT_CONFIG as any).active, true);
+    assert.deepStrictEqual(legacyFrozen.activeOrders, { buy: 1, sell: 1 }, 'caller defaults object unmutated');
+    // Present raw carrying legacy keys: stripped from the merged result too.
+    const r2 = mergeSettings({ DEFAULT_CONFIG: { activeOrders: { buy: 9, sell: 9 } } }, legacyDefaults);
+    assert.strictEqual((r2.DEFAULT_CONFIG as any).activeOrders, undefined, 'present-raw merge strips activeOrders');
+})();
+
+// =============================================================================
 // Results
 // =============================================================================
 

@@ -1970,7 +1970,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             return out;
         }
         function computeEMA(candles, period) {
-            const safePeriod = Math.max(1, Math.round(period || 500));
+            const safePeriod = Math.max(1, Math.round(period || 250));
             const cacheKey = amaComputeMode + '|' + safePeriod + '|' + candles.length;
             if (emaCache.has(cacheKey)) return emaCache.get(cacheKey);
             const alpha = 2 / (safePeriod + 1);
@@ -4159,7 +4159,7 @@ function generateHTML(data: TvChartInput, title: string = 'TradingView Style Res
             document.getElementById('ama-init-offset').disabled = !currentAmaInitOffsetEnabled;
             document.getElementById('ama-init-offset-val').textContent = currentAmaInitOffset + '%';
             currentEmaEnabled = document.getElementById('ema-toggle').checked;
-            currentEmaPeriod = clamp(Math.round(Number(document.getElementById('ema-period').value) || 500), 10, 2000);
+            currentEmaPeriod = clamp(Math.round(Number(document.getElementById('ema-period').value) || 250), 10, 2000);
             currentRangeEnabled = document.getElementById('range-toggle').checked;
             currentRangeScaleEnabled = document.getElementById('range-scale-toggle').checked;
             currentRangeSpan = Math.min(${RANGE_SPAN_MAX}, Math.max(${RANGE_SPAN_MIN}, Math.round((Number(document.getElementById('range-span').value) || ${RANGE_SPAN_DEFAULT}) * 20) / 20));

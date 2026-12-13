@@ -31,11 +31,9 @@ interface SeedOptions {
  * DEFAULT_CONFIG keys the draft seed must NEVER add. Seeding these would change
  * persisted bots.json bytes for existing bots and pre-satisfy
  * `validateBotEntry`'s required-key check (assetA/assetB), hiding genuine
- * configuration mistakes from the validator. `activeOrders`/`reserveOrders` are
- * legacy aliases migrated to `coreOrders`/`edgeOrders`, kept here so an older
- * general.settings.json that still carries them does not fail the parity guard.
+ * configuration mistakes from the validator.
  */
-export const DRAFT_EXCLUDED_KEYS = ['assetA', 'assetB', 'creditOnly', 'min_BTS_value', 'activeOrders', 'reserveOrders'];
+export const DRAFT_EXCLUDED_KEYS = ['assetA', 'assetB', 'creditOnly', 'min_BTS_value'];
 
 /**
  * Draft seed order — kept identical to the historical if-chain so a freshly
@@ -81,32 +79,6 @@ function clone<T>(value: T): T {
     return JSON.parse(JSON.stringify(value));
 }
 
-/**
- * Legacy bot-config key aliases: `activeOrders` → `coreOrders` and
- * `reserveOrders` → `edgeOrders`. Applied at every read/seed funnel so a
- * pre-rename or hand-edited `bots.json` keeps working: the new key wins when
- * both are present, the legacy key is dropped, and a later save rewrites the
- * entry in canonical form. Mutates and returns the passed object.
- *
- * Must run BEFORE fingerprinting and the live-config allowlist so both see the
- * canonical key (the maintained-key list and the raw-key fingerprint would
- * otherwise miss a legacy entry).
- * @param {Object} data - Bot entry or runtime config.
- * @returns {Object} The same object, aliased in place.
- */
-export function migrateLegacyOrderKeys<T extends UnknownRecord>(data: T): T {
-    const record = data as UnknownRecord;
-    if (record.coreOrders === undefined && record.activeOrders !== undefined) {
-        record.coreOrders = record.activeOrders;
-    }
-    if (record.edgeOrders === undefined && record.reserveOrders !== undefined) {
-        record.edgeOrders = record.reserveOrders;
-    }
-    delete record.activeOrders;
-    delete record.reserveOrders;
-    return data;
-}
-
 /** Numbers migrate to `{ buy, sell: 0 }` (floored, clamped at 0); anything
  *  that is not a plain object becomes the default; plain objects — including
  *  partial ones — are kept verbatim. */
@@ -136,7 +108,12 @@ function seedEdgeOrders(value: unknown, def: unknown): unknown {
  */
 export function seedBotDraft(base?: UnknownRecord | null, options: SeedOptions = {}): UnknownRecord {
     const defaults: UnknownRecord = options.defaults ?? DEFAULT_CONFIG;
-    const data: UnknownRecord = migrateLegacyOrderKeys(JSON.parse(JSON.stringify(base ?? {})));
+    const data: UnknownRecord = JSON.parse(JSON.stringify(base ?? {}));
+    // Legacy order-count keys are not aliased any more (removed in 1.9.0);
+    // strip them so an editor save cannot resurrect them beside the
+    // default-seeded canonical keys.
+    delete data.activeOrders;
+    delete data.reserveOrders;
     for (const key of DRAFT_SEED_ORDER) {
         const def = defaults[key];
         if (key === 'edgeOrders') {
@@ -174,7 +151,9 @@ export function seedBotDraft(base?: UnknownRecord | null, options: SeedOptions =
  */
 export function seedBotEntry<T extends UnknownRecord>(entry: T, options: SeedOptions = {}): T {
     const defaults: UnknownRecord = options.defaults ?? DEFAULT_CONFIG;
-    const data = migrateLegacyOrderKeys({ ...entry });
+    const data = { ...entry };
+    delete data.activeOrders;
+    delete data.reserveOrders;
     return { active: data.active === undefined ? defaults.active : data.active, ...data } as T;
 }
 

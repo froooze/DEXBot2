@@ -1171,7 +1171,7 @@ interface BotDraft extends UnknownRecord {
     /** Per-bot grid range asymmetry; absent = global/default. */
     asymmetricBounds?: { maxAsymmetryFactor?: number; [key: string]: unknown };
     /** Optional per-bot dynamic-weight settings (gains scale output and bonded caps). */
-    dynamicWeight?: { gain?: number; asymGain?: number; symGain?: number; [key: string]: unknown };
+    dynamicWeight?: { asymGain?: number; symGain?: number; [key: string]: unknown };
     weightDistribution: { sell: number; buy: number };
 }
 
@@ -1427,7 +1427,7 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
                  const dw = (data.dynamicWeight && typeof data.dynamicWeight === 'object')
                      ? (data.dynamicWeight as Record<string, unknown>)
                      : {};
-                 const asymGain = normalizeDynamicWeightGain(dw.asymGain ?? dw.gain ?? dataRec.gain ?? globalAma.DYNAMIC_WEIGHT_GAIN, globalAma.DYNAMIC_WEIGHT_GAIN);
+                 const asymGain = normalizeDynamicWeightGain(dw.asymGain ?? dataRec.asymGain ?? globalAma.DYNAMIC_WEIGHT_GAIN, globalAma.DYNAMIC_WEIGHT_GAIN);
                  const symGain = normalizeDynamicWeightSymGain(dw.symGain ?? dataRec.symGain ?? globalAma.DYNAMIC_WEIGHT_SYM_GAIN, globalAma.DYNAMIC_WEIGHT_SYM_GAIN);
                  console.log(`${sec}8) Dynamic:${r}   ${val}asymGain:${r} ${asymGain}, ${val}symGain:${r} ${symGain}`);
              }
@@ -1637,7 +1637,7 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
                 const dw = (data.dynamicWeight && typeof data.dynamicWeight === 'object')
                     ? (data.dynamicWeight as Record<string, unknown>)
                     : {};
-                const currentAsym = normalizeDynamicWeightGain(dw.asymGain ?? dw.gain ?? dataRec.gain ?? globalAma.DYNAMIC_WEIGHT_GAIN, globalAma.DYNAMIC_WEIGHT_GAIN);
+                const currentAsym = normalizeDynamicWeightGain(dw.asymGain ?? dataRec.asymGain ?? globalAma.DYNAMIC_WEIGHT_GAIN, globalAma.DYNAMIC_WEIGHT_GAIN);
                 const asymGain = await askNumberWithBounds(
                     `Asymmetric gain/scale (0 disables, 1=default base cap ${Number(globalAma.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP).toFixed(2)}, max cap ${Number(globalAma.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX).toFixed(2)}; base may be overridden by maxSlopeOffset)`,
                     currentAsym,
@@ -1654,10 +1654,17 @@ async function promptBotData(base: BotDraft = {} as BotDraft, index = 0, mode: B
                 );
                 if (symGain === '\x1b') break;
                 if (typeof asymGain !== 'number' || typeof symGain !== 'number') break;
-                // `asymGain` is canonical; `gain` remains readable on legacy
-                // persisted entries but is no longer mirrored on new writes.
+                // `asymGain` is the only read spelling since 1.9.0; drop any
+                // pre-rename `gain` keys (nested and top-level) a legacy
+                // entry still carries on save.
                 const nextDynamicWeight = { ...(dw || {}) };
                 delete nextDynamicWeight.gain;
+                delete dataRec.gain;
+                // Top-level gain spellings are shadowed by dynamicWeight.*
+                // from here on; strip them so they cannot resurrect stale
+                // values if the nested keys are removed later.
+                delete dataRec.asymGain;
+                delete dataRec.symGain;
                 data.dynamicWeight = { ...nextDynamicWeight, asymGain, symGain };
                 showMenu = true;
                 break;

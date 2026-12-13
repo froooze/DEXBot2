@@ -905,8 +905,8 @@ function testResolvePersistedGridMarketBased() {
   // The boolean market-based view is the tri-state's market projection,
   // derived by callers from the one resolvePersistedGridBasis result.
   const { resolvePersistedGridBasis } = require('../modules/order/genesis_policy');
-  const resolvePersistedGridMarketBased = (cfg: unknown, whitelisted: boolean) =>
-    resolvePersistedGridBasis(cfg, whitelisted) === 'market';
+  const resolvePersistedGridMarketBased = (cfg: unknown, _whitelisted?: boolean) =>
+    resolvePersistedGridBasis(cfg) === 'market';
 
   // Explicit persisted basis flag is authoritative in both directions.
   assert.strictEqual(resolvePersistedGridMarketBased({ recenteredOnLiveMarket: true }, false), true);
@@ -921,18 +921,13 @@ function testResolvePersistedGridMarketBased() {
   assert.strictEqual(resolvePersistedGridMarketBased({}, true), false);
   assert.strictEqual(resolvePersistedGridMarketBased({ rangeScalingFactor: 0.1, configuredMinPrice: '1.5x', configuredMaxPrice: '1.5x' }, true), false);
 
-  // Legacy fallback (no flag): whitelisted + pricing fields + null tilt
-  // factor = the live-market retry removed the tilt.
+  // Pre-flag legacy shapes (no flag): the factor-based inference was
+  // removed in 1.9.0 — null tilt is ambiguous (retry and plain AMA both
+  // record it), so every flag-less shape is not market-based evidence.
   const legacyMarketCfg = { rangeScalingFactor: null, configuredMinPrice: '1.5x', configuredMaxPrice: '1.5x' };
-  assert.strictEqual(resolvePersistedGridMarketBased(legacyMarketCfg, true), true);
-  // An undefined-valued flag key counts as absent (JS-side only) and the
-  // legacy fallback still applies.
-  assert.strictEqual(resolvePersistedGridMarketBased({ recenteredOnLiveMarket: undefined, ...legacyMarketCfg }, true), true);
-
-  // Same legacy shape for a non-whitelisted bot is a plain AMA grid
-  // (factor null by design) and must NOT be labeled market-based.
+  assert.strictEqual(resolvePersistedGridMarketBased(legacyMarketCfg, true), false);
+  assert.strictEqual(resolvePersistedGridMarketBased({ recenteredOnLiveMarket: undefined, ...legacyMarketCfg }, true), false);
   assert.strictEqual(resolvePersistedGridMarketBased(legacyMarketCfg, false), false);
-  // Partial pricing fields are not a pricing-context snapshot.
   assert.strictEqual(resolvePersistedGridMarketBased({ rangeScalingFactor: null, configuredMinPrice: '1.5x' }, true), false);
 
   // Integration: analyzeOrder surfaces the basis from the persisted
@@ -991,26 +986,23 @@ function testPersistedGridBasisTriState() {
 
   // Explicit flag is authoritative in both directions; a junk flag value
   // is unknown evidence, never an AMA guess.
-  assert.strictEqual(resolvePersistedGridBasis({ recenteredOnLiveMarket: true }, false), 'market');
-  assert.strictEqual(resolvePersistedGridBasis({ recenteredOnLiveMarket: false }, true), 'ama');
-  assert.strictEqual(resolvePersistedGridBasis({ recenteredOnLiveMarket: 'yes' }, true), 'unknown');
+  assert.strictEqual(resolvePersistedGridBasis({ recenteredOnLiveMarket: true }), 'market');
+  assert.strictEqual(resolvePersistedGridBasis({ recenteredOnLiveMarket: false }), 'ama');
+  assert.strictEqual(resolvePersistedGridBasis({ recenteredOnLiveMarket: 'yes' }), 'unknown');
 
   // No basis evidence at all (legacy rows a restore-persist already
-  // clobbered) resolves to unknown on both whitelist scopes.
-  assert.strictEqual(resolvePersistedGridBasis({}, true), 'unknown');
-  assert.strictEqual(resolvePersistedGridBasis({}, false), 'unknown');
-  assert.strictEqual(resolvePersistedGridBasis(undefined, true), 'unknown');
-  assert.strictEqual(resolvePersistedGridBasis({ gridPrice: 'ama2' }, true), 'unknown');
+  // clobbered) resolves to unknown.
+  assert.strictEqual(resolvePersistedGridBasis({}), 'unknown');
+  assert.strictEqual(resolvePersistedGridBasis(undefined), 'unknown');
+  assert.strictEqual(resolvePersistedGridBasis({ gridPrice: 'ama2' }), 'unknown');
 
-  // Legacy fallback shapes (no flag): whitelisted + null tilt + configured
-  // bounds = retry; non-whitelisted null tilt = plain AMA; an applied
-  // numeric tilt can only be the AMA first pass.
+  // The pre-flag inference from rangeScalingFactor was removed in 1.9.0:
+  // flag-less shapes (null/numeric tilt, configured bounds present or not)
+  // are ambiguous plain-AMA vs retry evidence — always unknown, never guessed.
   const legacy = { rangeScalingFactor: null, configuredMinPrice: '1.5x', configuredMaxPrice: '1.5x' };
-  assert.strictEqual(resolvePersistedGridBasis(legacy, true), 'market');
-  assert.strictEqual(resolvePersistedGridBasis(legacy, false), 'ama');
-  assert.strictEqual(resolvePersistedGridBasis({ ...legacy, rangeScalingFactor: 0.1 }, true), 'ama');
-  // Null tilt without the configured bounds is a partial row: unknown.
-  assert.strictEqual(resolvePersistedGridBasis({ rangeScalingFactor: null }, true), 'unknown');
+  assert.strictEqual(resolvePersistedGridBasis(legacy), 'unknown');
+  assert.strictEqual(resolvePersistedGridBasis({ ...legacy, rangeScalingFactor: 0.1 }), 'unknown');
+  assert.strictEqual(resolvePersistedGridBasis({ rangeScalingFactor: null }), 'unknown');
 
   // Integration: analyzeOrder surfaces unknown for a persisted config
   // without basis fields, and never calls such a grid market-based.

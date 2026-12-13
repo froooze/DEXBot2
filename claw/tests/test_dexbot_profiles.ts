@@ -169,6 +169,39 @@ async function testApplyBotSettingsPatchAcceptsNumericStringBounds() {
   assert.strictEqual(written.bots[0].minPrice, '0.55', 'numeric-string bounds must remain valid during unrelated updates');
 }
 
+async function testApplyBotSettingsPatchStripsLegacyOrderKeys() {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dexbot-profiles-legacykeys-'));
+  const profilesDir = path.join(dir, 'profiles');
+  await fs.mkdir(profilesDir, { recursive: true });
+  const botsFile = path.join(profilesDir, 'bots.json');
+  await fs.writeFile(botsFile, JSON.stringify({
+    bots: [{
+      name: 'legacykeys',
+      assetA: 'HONEST.MONEY',
+      assetB: 'BTS',
+      active: true,
+      startPrice: 'pool',
+      incrementPercent: 0.4,
+      targetSpreadPercent: 1.6,
+      weightDistribution: { sell: 0.5, buy: 0.5 },
+      botFunds: { sell: '100%', buy: '100%' },
+      coreOrders: { sell: 20, buy: 20 },
+      activeOrders: { sell: 7, buy: 8 },
+      reserveOrders: 3
+    }]
+  }, null, 2));
+
+  const adapter = createDexbotProfileAdapter(profilesDir);
+  await adapter.applyBotSettingsPatch('legacykeys', { incrementPercent: 0.5 }, { trigger: false });
+  let written = JSON.parse(await fs.readFile(botsFile, 'utf8'));
+  assert.ok(!('activeOrders' in written.bots[0]), 'stored legacy activeOrders stripped on unrelated patch');
+  assert.ok(!('reserveOrders' in written.bots[0]), 'stored legacy reserveOrders stripped on unrelated patch');
+
+  await adapter.applyBotSettingsPatch('legacykeys', { activeOrders: { buy: 9, sell: 9 } }, { trigger: false, allowUnknownKeys: true });
+  written = JSON.parse(await fs.readFile(botsFile, 'utf8'));
+  assert.ok(!('activeOrders' in written.bots[0]), 'patch-carried legacy keys are never persisted');
+}
+
 async function testApplyBotSettingsPatchRejectsUnknownNestedPatchKeys() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dexbot-profiles-nested-'));
   const profilesDir = path.join(dir, 'profiles');
@@ -744,6 +777,7 @@ async function main() {
   await testUpdateBotSettingsPreservesSingleObjectFormat();
   await testConcurrentUpdateBotSettingsPreservesBothPatches();
   await testApplyBotSettingsPatchAcceptsNumericStringBounds();
+  await testApplyBotSettingsPatchStripsLegacyOrderKeys();
   await testApplyBotSettingsPatchRejectsUnknownNestedPatchKeys();
   await testApplyBotSettingsPatchWritesTriggerAtomically();
   await testSparseBotPatchRespectsDefaultBackedValidation();

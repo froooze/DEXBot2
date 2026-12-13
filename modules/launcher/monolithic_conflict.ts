@@ -84,22 +84,40 @@ export function probeMonolithicConflict(): MonolithicConflictState {
     if (!alive) return absent(pidFile);
 
     let args: string[] = [];
+    let strict: string[] | null | undefined;
     try {
         // Tri-state read when available: an alive pid whose argv cannot be
         // read (EACCES/hidepid) is UNKNOWN, not absent — `readArgs` would
         // collapse it to `[]` and the empty check below already maps that
         // to unknown, but the strict read keeps the distinction explicit
         // (and immune to a future readArgs change).
-        const strict = typeof discovery.readArgsStrict === 'function' ? discovery.readArgsStrict(pid) : undefined;
+        strict = typeof discovery.readArgsStrict === 'function' ? discovery.readArgsStrict(pid) : undefined;
         if (strict === null) {
-            return unknown(pidFile, 'process command line could not be read', pid);
+            // Defer only when an argv source exists (Linux hidepid/EACCES is
+            // transient). Off Linux the null is permanent — deferring would
+            // strand the PID file on any alive recycled pid forever; mirror
+            // readLiveMonolithicPid: not proven to be the script = absent.
+            if (discovery.hasArgvSource === true) {
+                return unknown(pidFile, 'process command line could not be read', pid);
+            }
+            return absent(pidFile);
         }
         args = strict ?? discovery.readArgs(pid);
     } catch (err) {
         return unknown(pidFile, `process command line could not be read${errorCodeSuffix(err)}`, pid);
     }
 
-    if (!Array.isArray(args) || args.length === 0) {
+    if (!Array.isArray(args)) {
+        return unknown(pidFile, 'process command line could not be read', pid);
+    }
+    if (args.length === 0) {
+        // No argv source at all (off-Linux fallback without a tri-state
+        // read): an empty argv can never prove the script, mirroring
+        // readLiveMonolithicPid's stale reading instead of deferring
+        // forever. With an argv source, empty stays UNKNOWN (hidepid).
+        if (discovery.hasArgvSource !== true && strict === undefined) {
+            return absent(pidFile);
+        }
         return unknown(pidFile, 'process command line could not be read', pid);
     }
     if (!args.every((arg) => typeof arg === 'string')) {

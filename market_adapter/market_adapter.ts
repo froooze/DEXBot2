@@ -350,7 +350,7 @@ function applyMarketAdapterOverrides(target: AdapterTargetCfg, overrides: Adapte
             (target as Record<string, unknown>)[key] = value;
         }
     }
-    // Accept asymGain as a legacy/alias for gain (bot-level path already does).
+    // `asymGain` is the canonical bot-level spelling of the internal gain.
     if (overrides.gain == null && overrides.asymGain != null) target.gain = overrides.asymGain;
     // Per-field merge for asymmetricBounds so a bot-level override (e.g. only
     // minScaleSlots) does not wipe a market-level maxAsymmetryFactor. Mirrors how
@@ -933,7 +933,7 @@ function applyBotEntrySignalOverrides(merged: AdapterTargetCfg, bot: Record<stri
     const dw = bot?.dynamicWeight;
     const dwObj = (dw && typeof dw === 'object') ? (dw as Record<string, unknown>) : null;
     const botObj = bot as unknown as Record<string, unknown>;
-    const asym = dwObj?.asymGain ?? dwObj?.gain ?? botObj.asymGain ?? botObj.gain;
+    const asym = dwObj?.asymGain ?? botObj.asymGain;
     const sym = dwObj?.symGain ?? botObj.symGain;
     if (asym != null && asym !== '') merged.gain = normalizeDynamicWeightGain(asym);
     if (sym != null && sym !== '') merged.symGain = normalizeDynamicWeightSymGain(sym);

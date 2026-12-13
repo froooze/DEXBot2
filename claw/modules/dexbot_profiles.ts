@@ -8,7 +8,6 @@ import { PATHS, MANUAL_GRID_FULL_RESET_SOURCE } from '../../modules/paths.js';
 import { writeJsonFileAtomic as baseWriteJsonFileAtomic } from '../../modules/bots_file_lock.js';
 import { acquireFileLock } from '../../modules/file_lock.js';
 import { assertNoDuplicateBotKeys, normalizeBotEntry } from '../../modules/bot_settings.js';
-import { migrateLegacyOrderKeys } from '../../modules/bot_defaults.js';
 import { BOT_LIVE_CONFIG_KEYS } from '../../modules/runtime_settings.js';
 import { clone } from './utils.js';
 import { createBotKey, sanitizeKey } from '../../modules/account_orders.js';
@@ -214,7 +213,9 @@ function cloneBotSettings(value: any) {
  * Fills missing fields from DEFAULT_CONFIG and clamps values within bounds.
  */
 function normalizeBotSettings(bot: Partial<BotSettings> = {}) {
-  const normalized = migrateLegacyOrderKeys(cloneBotSettings(bot) || {});
+  const normalized = cloneBotSettings(bot) || {};
+  delete normalized.activeOrders;
+  delete normalized.reserveOrders;
 
   normalized.active = normalizeBooleanField(normalized.active, DEFAULT_CONFIG.active);
   normalized.dryRun = normalizeBooleanField(normalized.dryRun, DEFAULT_CONFIG.dryRun);
@@ -253,11 +254,19 @@ function normalizeBotSettings(bot: Partial<BotSettings> = {}) {
 }
 
 function mergeBotSettingsPatch(currentBot: Record<string, any> = {}, patch: Record<string, any> = {}) {
-  const next = migrateLegacyOrderKeys(cloneBotSettings(currentBot) || {});
-  patch = migrateLegacyOrderKeys({ ...patch });
+  const next = cloneBotSettings(currentBot) || {};
+  // Legacy order-count keys on the stored entry are stripped on merge
+  // (aliases removed in 1.9.0) so unrelated patches cannot perpetuate them.
+  delete next.activeOrders;
+  delete next.reserveOrders;
   const patchKeys = Object.keys(patch || {});
 
   for (const key of patchKeys) {
+    // Legacy order-count keys are never carried from a patch either
+    // (even via the allow-unknown escape hatch) — removed in 1.9.0.
+    if (key === 'activeOrders' || key === 'reserveOrders') {
+      continue;
+    }
     const value = patch[key];
     if (value === undefined) {
       continue;
@@ -507,12 +516,9 @@ function validateBotSettingsValue(field: any, value: any, errors: any[]) {
  * Returns collected errors and warnings without mutating the input.
  */
 function validateBotSettingsState(bot: Record<string, any> = {}) {
+  if (!bot || typeof bot !== 'object') bot = {};
   const errors: string[] = [];
   const warnings = [];
-  // Legacy key aliases collapse before validation so a pre-rename entry is
-  // neither rejected nor reported as an unrecognized key.
-  bot = migrateLegacyOrderKeys({ ...bot });
-
   for (const field of Object.keys(BOT_SETTINGS_NESTED_KEYS)) {
     if (bot[field] !== undefined) {
       validateBotSettingsValue(field, bot[field], errors);
@@ -594,7 +600,6 @@ function validateBotSettingsPatch(patch: Record<string, any> = {}, currentBot: R
     };
   }
 
-  patch = migrateLegacyOrderKeys({ ...patch });
   const patchKeys = Object.keys(patch);
 
   for (const key of patchKeys) {

@@ -237,6 +237,20 @@ function mergeSettings<T extends UnknownRecord>(rawInput: unknown, defaults: T):
         }
     }
 
+    // Post-processing: legacy DEFAULT_CONFIG order-count keys (activeOrders/
+    // reserveOrders, aliases removed in 1.9.0) must not resurrect into the
+    // live defaults from a stale general.settings.json.
+    if (isUnknownRecord(result.DEFAULT_CONFIG)
+        && ('activeOrders' in result.DEFAULT_CONFIG || 'reserveOrders' in result.DEFAULT_CONFIG)) {
+        // Copy before deleting: with no raw override, result.DEFAULT_CONFIG
+        // aliases the caller's defaults object by reference (and may be
+        // frozen) — never mutate it here.
+        const stripped = { ...result.DEFAULT_CONFIG };
+        delete stripped.activeOrders;
+        delete stripped.reserveOrders;
+        result.DEFAULT_CONFIG = stripped;
+    }
+
     // Post-processing: GRID_COMPARISON sub-object deep merge for GRID_LIMITS
     const rawGridLimits = raw.GRID_LIMITS;
     if (isUnknownRecord(rawGridLimits)) {
