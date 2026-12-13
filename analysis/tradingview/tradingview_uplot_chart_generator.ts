@@ -69,7 +69,7 @@ const AS_PERSIST_MIN = MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS_MIN;
 const AS_PERSIST_MAX = MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS_MAX;
 const AS_MAX_S_MIN = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN;
 const AS_MAX_S_MAX = 0.2;
-// Log-mapped maxS slider: position 0 = 0.05 %/bar, 1000 = 0.2 %/bar.
+// Log-mapped maxS slider: position 0 = AS_MAX_S_MIN (0.075 %/bar), 1000 = 0.2 %/bar.
 const AS_MAX_S_STEPS = 1000;
 const AS_ASYM_MIN = 0.15;
 const AS_ASYM_CHART_CAP = 0.55;

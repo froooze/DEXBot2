@@ -716,7 +716,7 @@ Uptrend:   maxPrice = center × (M × (1 + asymmetry))
 Neutral:   symmetric bounds (asymmetry = 0)
 ```
 
-`ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR` defaults to `0.33`; `0` disables the
+`ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR` defaults to `0.35`; `0` disables the
 tilt. `ASYMMETRIC_BOUNDS_MIN_SCALE_SLOTS` defaults to `10` and sets the minimum
 number of price levels the *tightened* side of a range-scaled grid must keep
 between the grid center and its bound (measured in `incrementPercent` steps);
@@ -733,7 +733,7 @@ per bot in `bots.json` under `asymmetricBounds`, which wins over those layers:
 {
   "globals": {
     "asymmetricBounds": {
-      "maxAsymmetryFactor": 0.33,
+      "maxAsymmetryFactor": 0.35,
       "minScaleSlots": 10
     }
   },
@@ -857,8 +857,8 @@ Main override knobs live in `profiles/market_adapter_settings.json`:
 `amaSlope.lookbackBars` (1–24 bars, same range as the DW research chart; `1` =
 raw per-bar log slope, no robustness), `amaSlope.emaAlpha` (`2/97`–`1`, `1` =
 off), `amaSlope.persistBars` (`0`–`10`, default `5`; `0`/`1` = no persistence
-gate), `amaSlope.maxSlopePct` (minimum `0.05`, no upper cap) and
-`asymmetricBounds.maxAsymmetryFactor` (default `0.33`, ceiling `0.65`; values
+gate), `amaSlope.maxSlopePct` (minimum `0.075`, no upper cap) and
+`asymmetricBounds.maxAsymmetryFactor` (default `0.35`, ceiling `0.65`; values
 above the ceiling are capped with a warning). Those values are applied **last**,
 so they override the `general.settings.json` values and
 `market_adapter_settings.json`. Absent fields fall back through those layers

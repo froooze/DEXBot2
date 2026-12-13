@@ -74,12 +74,12 @@ check('third line exposes the five knobs with the requested bounds', () => {
     assert.ok(html.includes('logarithmic: left = 1 (off), right = 0.0206'), 'EMA knob documents the log range');
     assert.ok(html.includes('function asEmaToSlider(') && html.includes('function asSliderToEma('), 'log mapping helpers');
     assert.deepStrictEqual(slider('as-persist'), { min: 0, max: 10 });
-    // maxS position is log-mapped to 0.05 → 0.2 %/bar.
+    // maxS position is log-mapped to DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN → 0.2 %/bar.
     assert.deepStrictEqual(slider('as-max-s'), { min: 0, max: 1000 });
     assert.ok(html.includes('Max slope %/bar used to scale the tilt, logarithmic'), 'maxS knob documents the log range');
     assert.ok(html.includes('function asMaxSToSlider(') && html.includes('function asSliderToMaxS('), 'maxS log mapping helpers');
     assert.deepStrictEqual(slider('as-max-asym'), { min: 0.15, max: 0.55 });
-    assert.ok(/id="as-max-asym"[^>]*step="0\.001"/.test(html), 'maxAsym step reaches the 0.333 code default precisely');
+    assert.ok(/id="as-max-asym"[^>]*step="0\.001"/.test(html), 'maxAsym step reaches the 0.35 code default precisely');
 });
 
 check('knob seeds come from the resolved gridSim config', () => {
@@ -97,7 +97,7 @@ check('default markers and reset use constants, not the bot config', () => {
         lb: asConst('DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS', 1, 24),
         ema: asConst('DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA', MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN, 1),
         persist: asConst('AMA_SLOPE_PERSIST_BARS', 0, 10),
-        maxS: asConst('DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT', 0.05, 0.2),
+        maxS: asConst('DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT', MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN, 0.2),
         maxAsym: asConst('ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR', 0.15, 0.55),
     });
     const defaults = payload.amaSlopeDefaults;
@@ -149,7 +149,7 @@ check('pool charts keep the row with default seeds', () => {
     assert.strictEqual(payload.amaSlopeKnobs.lb, MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS);
     assert.strictEqual(payload.amaSlopeKnobs.ema, MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA);
     assert.strictEqual(payload.amaSlopeKnobs.persist, MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS);
-    assert.strictEqual(payload.amaSlopeKnobs.maxS, 0.1);
+    assert.strictEqual(payload.amaSlopeKnobs.maxS, MARKET_ADAPTER_CODE_DEFAULTS.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT);
 });
 
 check('persist preview honors slope arm and reuses replay accepted slope', () => {

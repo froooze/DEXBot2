@@ -1525,10 +1525,10 @@ let MARKET_ADAPTER = {
     // Higher values require a stronger price move before AMA reaches full effect.
     // nob: amaS% (AMA Max Slope %). Editable in dexbot bot → 7) AMA-Slope
     // or per bot in bots.json (amaSlope.maxSlopePct); the bot entry wins.
-    DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT: 0.1,
+    DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT: 0.12,
     // Lower bound of the DW research chart's amaMaxSlopePct slider. The bot
     // editor checks only this minimum (no upper cap) for the global setting.
-    DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN: 0.05,
+    DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN: 0.075,
 
     // DYNAMIC_WEIGHT_KALMAN_MAX_SLOPE_PCT: Trend size that counts as "full strength" for
     // the Kalman composite branch. Kept separate from the AMA slope knob so the two
@@ -1743,8 +1743,8 @@ let MARKET_ADAPTER = {
     // giving the grid more room when the AMA center trails price in a trend.
     // 0 disables asymmetry. Recommended range: 0.15–0.35; editor ceiling 0.65.
     // Overridable per bot via market_adapter_settings.json or bots.json.
-    ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR: 0.33,
-    // Hard ceiling for the editor prompts; the shipped default is 0.33.
+    ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR: 0.35,
+    // Hard ceiling for the editor prompts; the shipped default is 0.35.
     ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR_MAX: 0.65,
 
     // ASYMMETRIC_BOUNDS_MIN_SCALE_SLOTS: Minimum number of price levels the

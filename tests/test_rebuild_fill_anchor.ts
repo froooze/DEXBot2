@@ -21,9 +21,11 @@
  *
  * Also pins why the free-fund spread correction did not heal it: the BUY side
  * is genuinely last-fill-blocked (no same-side re-placement), and the SELL
- * fallback does have free inventory and would place the two counter asks and
- * promote the boundary — it simply had no maintenance tick before the bots
- * were stopped. The planner assertion below is that fallback.
+ * fallback repairs the gap from the resting rail instead. Because the sell
+ * side already carries its full target live count, the repair is the
+ * count-neutral rotation (resting tail asks move into the gap slots at the
+ * same booked size) rather than minting surplus creates, and it promotes the
+ * boundary in the same plan. The planner assertion below is that fallback.
  */
 const assert = require('assert');
 const { createOrderGrid, anchorRebuildBoundaryToLastFill, applyRebuildFillAnchor, loadGrid } = require('../modules/order/grid');
@@ -361,15 +363,21 @@ async function testSpreadFallbackUsesFreeSellInventory() {
     // (slot-163 nearest the live window, slot-162 the exact fill counter),
     // promoting the boundary 159 -> 157 so both land on the sell rail.
     const sell = await Grid.prepareSpreadCorrectionOrders(manager, ORDER_TYPES.SELL, 2);
-    const placedIds = sell.ordersToPlace.map((o: any) => o.id).sort();
-    assert.deepStrictEqual(placedIds, ['slot-162', 'slot-163'],
-        `the counter asks must be placed in the gap, got ${placedIds.join(',')}`);
-    for (const order of sell.ordersToPlace) {
-        assert.ok(Number(order.price) > 1447.8543857890913,
-            `a counter SELL must sit above the last buy fill, got ${order.price}`);
+    // The sell side already carries its full target live count, so the
+    // live-count gate must refuse to mint surplus creates on top of it; the
+    // repair is the count-neutral rotation instead: resting tail asks move
+    // into the two gap slots at the same booked size.
+    assert.strictEqual(sell.ordersToPlace.length, 0,
+        'a full sell side must not mint new orders on top of its target');
+    const rotations = (sell.ordersToRotate || []).map((r: any) => `${r.id}->${r.newGridId}`).sort();
+    assert.deepStrictEqual(rotations, ['slot-182->slot-162', 'slot-183->slot-163'],
+        `resting asks must rotate into the gap, got ${rotations.join(',')}`);
+    for (const rotation of sell.ordersToRotate || []) {
+        assert.ok(Number(rotation.newPrice) > 1447.8543857890913,
+            `a counter SELL must sit above the last buy fill, got ${rotation.newPrice}`);
     }
     assert.strictEqual(sell.boundaryIdx, 157,
-        'placing the counter asks must promote the boundary so they are rail orders');
+        'the gap placements must promote the boundary so they are rail orders');
     const sellStart = MathUtils.getSellStartIdx(157, 4);
     assert.strictEqual(sellStart, 162, 'the promoted boundary must put sellStart at the fill counter');
     assert.ok(Math.abs(spreadPct(generation, 157, 4) - 1.5) < 0.02,
@@ -384,7 +392,7 @@ async function testSpreadFallbackUsesFreeSellInventory() {
     await run('RFA-4 SELL fill mirror anchors the boundary and keeps the spread', testSellMirror);
     await run('RFA-5 cold / off-ladder fills never move geometry', testColdAndOffLadderStayPut);
     await run('RFA-6 unsorted caller slots are indexed on the price ladder', testUnsortedSlotsUseTheLadder);
-    await run('RFA-7 free-fund SELL fallback places the counter asks + promotes the boundary', testSpreadFallbackUsesFreeSellInventory);
+    await run('RFA-7 SELL fallback rotates counter asks into the gap + promotes the boundary', testSpreadFallbackUsesFreeSellInventory);
     await run('RFA-8 loadGrid publishes the anchored boundary and retypes the rails', testLoadGridAnchorsPersistedBoundary);
     await run('RFA-9 rebuild anchor retypes the rails atomically', testApplyAnchorRetypesTheRails);
 

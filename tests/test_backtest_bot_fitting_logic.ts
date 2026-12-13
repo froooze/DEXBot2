@@ -154,11 +154,15 @@ function simParams(extra = {}) {
     // over ~one window, holds at +r while the series climbs, then decays to 0.
     //
     // The ratchet baseline is re-seeded on every reset, so a monotonic slope
-    // move of total |delta| fires ~|delta|/gate times. Keeping r (0.01 %/bar)
-    // between one and two gates (gate = 0.0072 %/bar) makes the onset and decay
-    // crossings single: 1 at onset, 1 at decay, silent while it holds.
+    // move of total |delta| fires ~|delta|/gate times. Keeping r between one
+    // and two gates (gate = AMA_SLOPE_DELTA_THRESHOLD_PERCENT% of the canonical
+    // maxSlopePct, derived below so the fixture tracks the shipped knob, not a
+    // hardcoded gate) makes the onset and decay crossings single: 1 at onset,
+    // 1 at decay, silent while it holds.
     const n = 100;
-    const rampFrom = 20, rampTo = 59, perBarPct = 0.01;
+    const rampFrom = 20, rampTo = 59;
+    const slopeGatePct = (MARKET_ADAPTER.AMA_SLOPE_DELTA_THRESHOLD_PERCENT / 100) * MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT;
+    const perBarPct = slopeGatePct * 1.25;
     const candles = Array.from({ length: n }, () => makeCandle(100));
     const amaValues = new Array(n).fill(100);
     for (let i = rampFrom; i <= rampTo; i++) amaValues[i] = 100 * Math.pow(1 + perBarPct / 100, i - rampFrom + 1);
