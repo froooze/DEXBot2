@@ -176,10 +176,12 @@ const TAIL_REFRESH_HOURS = 48;
 // How long after a bucket closes its last trade may still be indexed. A
 // bucket is settled once some query covering it ran at least this long after
 // the bucket closed — after that, re-querying it can only confirm what we
-// already have. Sized well above real Kibana indexing lag (minutes–hours)
-// while staying far below the 48h legacy fallback, so a rerun minutes after a
-// previous one costs a few hours of query instead of two days.
-const TAIL_SETTLE_LAG_MS = 6 * 3600 * 1000;
+// already have. 1h of lag + the 1h bucket itself means a rerun re-queries
+// ~2 tail buckets instead of the previous 7 (6h lag): late-indexed trades
+// arriving more than 1h after a bucket closed are frozen out — the accepted
+// trade for a fresher tail. (The fills cache in analysis/fills_cache.ts
+// mirrors this value under its own constant.)
+const TAIL_SETTLE_LAG_MS = 3600 * 1000;
 
 // Legacy-undated fallback horizon (see planWindowReuse): a missing bucket
 // range that ended longer ago than this is immutable when coverage carries
@@ -248,7 +250,7 @@ function readShardFile(shardFile: string, requestKey: unknown, isMatch: (meta: u
         // stands in: `persistShardFile` stamps `fetchedAt` at flush time and
         // the data in that file was queried in the same run, so the real query
         // time is at most one run-duration earlier. That optimism is minutes
-        // against a 6h settle lag and only touches the run's own tail; the
+        // against the settle lag and only touches the run's own tail; the
         // alternative — treating those spans as unverifiable — poisons the
         // whole window (see planWindowReuse) and silently disables the
         // late-indexing refresh on every cache that has one old shard.

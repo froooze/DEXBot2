@@ -377,12 +377,13 @@ function interiorGapCache(queried: { gte: number; lte: number }[]) {
     // the hole instead of being clamped to 48h on every run: canonical
     // segments never drop coverage anymore, so the hole cannot recur once
     // the healing query stamps it. The plan therefore includes the hole
-    // (10 days) plus the unsettled tail (~8h), and nothing older.
+    // (10 days) plus the unsettled tail (lag + elapsed + current), and
+    // nothing older.
     const holed = planWithUndatedSpan([
         { gte, lte: now - 20 * 24 * H, at: now - 2 * H },
         { gte: now - 10 * 24 * H, lte, at: now - 2 * H },
     ]);
-    assert.strictEqual(holed.missingHours, 10 * 24 + 8,
+    assert.strictEqual(holed.missingHours, 10 * 24 + TAIL_SETTLE_LAG_MS / H + 2,
         `a legacy coverage hole is queried once to heal, got ${holed.missingHours}h`);
     assert.strictEqual(holed.missing[0].gte, now - 20 * 24 * H + H,
         `the healing query starts at the hole, got ${new Date(holed.missing[0].gte).toISOString()}`);
@@ -435,7 +436,7 @@ function interiorGapCache(queried: { gte: number; lte: number }[]) {
     };
     const plan = planWindowReuse(localCache, { gteMs: gte, lteMs: lte, bucketMs: H, isTail: true, allowSubFetch: true, nowMs: now });
     assert.strictEqual(plan.missing.length, 1, `the unsettled tail must be one range, got ${JSON.stringify(plan.missing)}`);
-    assert.strictEqual(plan.missingHours, 8, `refresh covers lag+elapsed hours, not ${TAIL_REFRESH_HOURS}h — got ${plan.missingHours}`);
+    assert.strictEqual(plan.missingHours, TAIL_SETTLE_LAG_MS / H + 2, `refresh covers lag+elapsed hours, not ${TAIL_REFRESH_HOURS}h — got ${plan.missingHours}`);
     assert.ok(plan.missingHours < TAIL_REFRESH_HOURS, 'the refresh must be strictly smaller than the fixed 48h window');
 
     // Legacy cache (no `at` on disk) keeps the old, conservative 48h refresh.
@@ -534,7 +535,7 @@ function interiorGapCache(queried: { gte: number; lte: number }[]) {
         'a not-yet-settled frontier segment is not merged into history',
     );
     // Decreasing-`at` successor: the later segment verifies near its close
-    // (21H for buckets closing up to 21H — inside the 6h lag for its tail),
+    // (21H for buckets closing up to 21H — inside the settle lag for its tail),
     // while its earlier neighbour was verified at 100H. Merging the
     // successor under the predecessor's 100H would falsely settle buckets
     // 15H..20H forever (and persist the false stamp). Both-settled-under-
@@ -549,7 +550,7 @@ function interiorGapCache(queried: { gte: number; lte: number }[]) {
         { gte: 0, lte: 10 * H, at: 100 * H },
         { gte: 11 * H, lte: 20 * H, at: 21 * H },
     ]);
-    assert.strictEqual(neededAfterDecreasing[0].gte, 15 * H, 'buckets past the successor lag are still needed, not falsely settled');
+    assert.strictEqual(neededAfterDecreasing[0].gte, 21 * H - TAIL_SETTLE_LAG_MS, 'buckets past the successor lag are still needed, not falsely settled');
     // Idempotent on its own output (the flush change-detection relies on it).
     const once = canonicalizeQueriedRanges([
         { gte: 0, lte: 10 * H, at: 100 },
@@ -569,8 +570,8 @@ function interiorGapCache(queried: { gte: number; lte: number }[]) {
     const at = now - H;
     const needed = findNeededBucketRanges(gte, lte, H, [{ gte, lte, at }]);
     assert.strictEqual(needed.length, 1, `unsettled tail is one range, got ${JSON.stringify(needed)}`);
-    assert.strictEqual(needed[0].gte, at - 6 * H, 'first needed bucket is the first the lag-old query did not settle');
-    assert.strictEqual(needed[0].hours, 8, `lag+elapsed buckets, got ${needed[0].hours}h`);
+    assert.strictEqual(needed[0].gte, at - TAIL_SETTLE_LAG_MS, 'first needed bucket is the first the lag-old query did not settle');
+    assert.strictEqual(needed[0].hours, TAIL_SETTLE_LAG_MS / H + 2, `lag+elapsed buckets, got ${needed[0].hours}h`);
     // No coverage at all -> every bucket needs a query (absence alone proves nothing).
     assert.strictEqual(findNeededBucketRanges(gte, lte, H, [])[0].hours, 49);
     // A query long after every bucket closed settles the whole window.

@@ -129,14 +129,14 @@ async function main() {
             assert.strictEqual(calls1.length, 1);
 
             // A fill appears after the first query (Kibana indexing lag).
-            data.push(fill(iso(Date.UTC(2026, 0, 20, 11)), 1, 3));
+            data.push(fill(iso(Date.UTC(2026, 0, 20, 11, 30)), 1, 3));
             const calls2: Array<[number, number]> = [];
             const out2 = await fetchFillsCached(null, '1.2.3', startIso, endIso, {
                 cacheDir: dir, nowMs: Date.UTC(2026, 0, 20, 13), fetchRange: makeFetcher(data, calls2), quiet: true,
             });
             assert.strictEqual(calls2.length, 1, 'unsettled tail is re-queried');
-            // Settled boundary = first query time (Jan-20 12:00) - 6h = 06:00.
-            assert.strictEqual(calls2[0][0], Date.UTC(2026, 0, 20, 6) + 1, 'tail starts just past the settled boundary');
+            // Settled boundary = first query time (Jan-20 12:00) - lag.
+            assert.strictEqual(calls2[0][0], Date.UTC(2026, 0, 20, 12) - TAIL_SETTLE_LAG_MS + 1, 'tail starts just past the settled boundary');
             assert.strictEqual(calls2[0][1], Date.parse(endIso));
             assert.strictEqual(out2.length, 3, 'late-indexed fill is picked up');
         } finally {

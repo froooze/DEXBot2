@@ -45,8 +45,14 @@ import { fetchAllFills, FillRecord } from './fills_source.js';
 const storage = getStorage();
 const { readJSON } = storage;
 
-/** How long after a query its trailing fills may still be late-indexed. */
-const TAIL_SETTLE_LAG_MS = 6 * 3600 * 1000;
+/**
+ * How long after a query its trailing fills may still be late-indexed.
+ * Mirrors the candle cache's 1h lag (`window_cache.ts`): a rerun re-queries
+ * only the last ~1h of fills instead of 6h. Accepted trade, same as there:
+ * a fill indexed more than 1h after the query that certified its span is
+ * frozen out — `--refresh-account` remains the bypass for audit-grade PnL.
+ */
+const TAIL_SETTLE_LAG_MS = 3600 * 1000;
 /** Upper bound on spans persisted per shard (keeps coverage bookkeeping small). */
 const MAX_COVERAGE_SPANS = 64;
 const SHARD_EXT = '.json';
