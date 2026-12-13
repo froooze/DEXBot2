@@ -954,6 +954,7 @@ export interface PendingPriceCorrection extends UnknownRecord {
   chainOrderId?: string;
   isSurplus?: boolean;
   cancelOnly?: boolean;
+  cancelReason?: string;
   gapEvacuation?: boolean;
   queuedBy?: string;
   queuedAt?: number;

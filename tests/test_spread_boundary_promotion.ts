@@ -11,12 +11,14 @@ async function testSpreadBoundaryPromotion() {
     // MIN_SPREAD_ORDERS=2 reserves 2 of the 4 band slots, so a quota of 2
     // promotes exactly slot-4 and slot-5. After promotion boundary 3→5,
     // After promotion boundary 3→5, sellStartIdx 8→10 (empty SELL zone).
+    // coreOrders.buy=6 (live=4): headroom for both promoted funded creates
+    // under the live-count gate (at target they would route to rotations).
     const manager = new OrderManager({
         assetA: 'BASE',
         assetB: 'QUOTE',
         startPrice: 1,
         botFunds: { buy: 1000, sell: 1000 },
-        coreOrders: { buy: 4, sell: 0 },
+        coreOrders: { buy: 6, sell: 0 },
         incrementPercent: 1,
         targetSpreadPercent: 1
     });
@@ -224,12 +226,14 @@ async function testSellSideBoundaryPromotion() {
     // can drop at most buyEndIdx=1 step below its rail edge, so exactly one
     // gap slot (slot-4, closest to the SELL edge) is promoted.
     // Boundary 1→0, sellStartIdx 5→4. slot-4 lands at sellStartIdx, in-rail.
+    // coreOrders.sell=4 (live=3): one slot of headroom for the promoted
+    // funded create under the live-count gate.
     const manager = new OrderManager({
         assetA: 'BASE',
         assetB: 'QUOTE',
         startPrice: 1,
         botFunds: { buy: 1000, sell: 1000 },
-        coreOrders: { buy: 0, sell: 3 },
+        coreOrders: { buy: 0, sell: 4 },
         incrementPercent: 1,
         targetSpreadPercent: 1
     });
@@ -325,7 +329,10 @@ async function testPartialPlacementBoundaryPromotion() {
 
     const correction = await Grid.prepareSpreadCorrectionOrders(manager, ORDER_TYPES.BUY, 4);
 
-    const placedCount = correction.ordersToPlace.length;
+    // Placed = funded creates + count-neutral rotations into promoted slots
+    // (live buys are at target here, so the live-count gate routes over-cap
+    // candidates to rotation repair; both mechanisms place the slot).
+    const placedCount = correction.ordersToPlace.length + (correction.ordersToRotate?.length || 0);
     assert.ok(placedCount >= 1 && placedCount < 4,
         `Should place 1-3 promoted slots (budget-limited), got ${placedCount}`);
 
@@ -455,12 +462,14 @@ async function testPromotionAbsorbsPlacedInBandEdge() {
     // boundary slides past it) and 6 is empty. Absorbing 7 must NOT plan a
     // CREATE over the live order: the walk steps over it, promotes 6, and the
     // boundary derives from the placed slot (3 - (8-6) = 1).
+    // coreOrders.sell=6 (live sells=5): headroom for the one promoted
+    // funded create under the live-count gate.
     const manager = new OrderManager({
         assetA: 'BASE',
         assetB: 'QUOTE',
         startPrice: 1,
         botFunds: { buy: 1000, sell: 1000 },
-        coreOrders: { buy: 4, sell: 0 },
+        coreOrders: { buy: 4, sell: 6 },
         incrementPercent: 1,
         targetSpreadPercent: 1
     });
@@ -516,12 +525,14 @@ async function testBuyPromotionAbsorbsPlacedInBandEdge() {
     // already inside the band; the slide absorbs it, promotes the next empty
     // slot (5), and the boundary moves up to 5 (sellStart 10, ahead of the
     // placed sells at 10-11).
+    // coreOrders.buy=6 (live buys=5): headroom for the one promoted
+    // funded create under the live-count gate.
     const manager = new OrderManager({
         assetA: 'BASE',
         assetB: 'QUOTE',
         startPrice: 1,
         botFunds: { buy: 1000, sell: 1000 },
-        coreOrders: { buy: 4, sell: 0 },
+        coreOrders: { buy: 6, sell: 0 },
         incrementPercent: 1,
         targetSpreadPercent: 1
     });

@@ -246,6 +246,60 @@ async function run() {
         console.log('  - relocated cancel-only entry dropped without cancel broadcast');
     }
 
+    // ---- 1d4. Duplicate cancel-only entry whose occupant filled is dropped ----
+    // The orphan was queued as a duplicate of slot-91's occupant; the occupant
+    // filled before the drain and slot-91 is free again. Cancelling the orphan
+    // now would destroy the sole live order at that level (next sync adopts
+    // it) — pure fee churn. The stamped cancelReason re-validates the need.
+    {
+        const { manager } = createManager(
+            [{ id: 'slot-91', type: ORDER_TYPES.SELL, price: 0.312638, size: 850, state: ORDER_STATES.VIRTUAL }],
+            [{
+                gridOrder: { id: 'slot-91', orderId: '1.7.900000838', type: ORDER_TYPES.SELL },
+                chainOrderId: '1.7.900000833',
+                expectedPrice: 0.312638,
+                size: 850,
+                type: ORDER_TYPES.SELL,
+                isSurplus: true,
+                cancelOnly: true,
+                cancelReason: 'duplicate-price-level',
+                queuedAt: Date.now() - 1_000,
+                queuedBy: 'sync-duplicate-orphan',
+            }]
+        );
+        let cancelCalled = false;
+        const accountOrders = { cancelOrder: async () => { cancelCalled = true; return {}; } };
+        const out = await correctAllPriceMismatches(manager, 'acct', 'k', withCancelReads(accountOrders));
+        assert.strictEqual(cancelCalled, false, 'orphan whose duplicate occupant filled must not be cancelled');
+        assert.strictEqual(out.staleDropped, 1, 'stale duplicate cancel must be counted as stale');
+        console.log('  - duplicate cancel-only entry with filled occupant dropped without broadcast');
+    }
+
+    // ---- 1d5. Gap-band cancel-only entry whose slot left the band is dropped ----
+    {
+        const { manager } = createManager(
+            [{ id: 'slot-91', type: ORDER_TYPES.SELL, price: 0.312638, size: 850, state: ORDER_STATES.VIRTUAL }],
+            [{
+                gridOrder: { id: 'slot-91', type: ORDER_TYPES.SELL },
+                chainOrderId: '1.7.900000833',
+                expectedPrice: 0.312638,
+                size: 850,
+                type: ORDER_TYPES.SELL,
+                isSurplus: true,
+                cancelOnly: true,
+                cancelReason: 'gap-band',
+                queuedAt: Date.now() - 1_000,
+                queuedBy: 'sync-duplicate-orphan',
+            }]
+        );
+        let cancelCalled = false;
+        const accountOrders = { cancelOrder: async () => { cancelCalled = true; return {}; } };
+        const out = await correctAllPriceMismatches(manager, 'acct', 'k', withCancelReads(accountOrders));
+        assert.strictEqual(cancelCalled, false, 'orphan whose gap-band slot left the band must not be cancelled');
+        assert.strictEqual(out.staleDropped, 1, 'stale gap-band cancel must be counted as stale');
+        console.log('  - gap-band cancel-only entry outside the band dropped without broadcast');
+    }
+
     // ---- 1d3. Repaired type-mismatch entry is dropped without broadcast ----
     // A type-mismatch correction must not replay after the live slot has been
     // retyped to the chain order's actual side.

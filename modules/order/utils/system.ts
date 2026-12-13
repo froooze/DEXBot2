@@ -3423,10 +3423,31 @@ export async function applyGridDivergenceCorrections(manager: OrderManagerLike, 
                 }
             }
 
-            // Process holes: CREATE new orders for empty desired slots
+            // Process holes: CREATE new orders for empty desired slots.
+            // Projected-count gate: a hole CREATE assumes the surplus cancels
+            // queued above land in the same batch. A fresh-placement deferral
+            // breaks that pairing — the surplus stays live while the hole
+            // create would mint one order above the desired count until the
+            // grace expires (same mint class as the startup vacated-rail
+            // refill surplus). Only create while projected live count
+            // (current - queued cancels for this side + queued creates for
+            // desired slots) is below the desired count; desiredSlots is
+            // closest-first, so the farthest holes defer first.
+            const currentSideIds = new Set(currentOnChainOrders.map((o) => String(o.id)));
+            let projectedLiveCount = currentOnChainOrders.length
+                - actions.filter((a) => a.type === COW_ACTIONS.CANCEL && currentSideIds.has(String(a.id))).length
+                + actions.filter((a) => a.type === COW_ACTIONS.CREATE && desiredSlotIds.has(String(a.id ?? a.order?.id))).length;
             for (const slot of desiredSlots) {
                 const hasCreate = hasActionForOrder(actions, COW_ACTIONS.CREATE, slot);
                 if (!onChainBySlotId.has(slot.id) && slot.size > 0 && !hasCreate) {
+                    if (projectedLiveCount >= desiredSlots.length) {
+                        manager.logger.log(
+                            `[DIVERGENCE-COW] Deferring hole create for slot ${slot.id} — projected ${sideName} count ${projectedLiveCount} already at desired ${desiredSlots.length} (surplus cancel pending/deferred)`,
+                            'info'
+                        );
+                        continue;
+                    }
+                    projectedLiveCount++;
                     manager.logger.log(`[DIVERGENCE-COW] Queueing new placement for slot ${slot.id}`, 'info');
                     actions.push({
                         type: COW_ACTIONS.CREATE,

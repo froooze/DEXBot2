@@ -5977,6 +5977,19 @@ export function determineOrderSideByFunds(manager: OrderManagerLike, currentMark
 
         let remainingBudget = fundBudget.budget;
 
+        // LIVE-COUNT GATE: funded creates ADD live orders, so they are capped
+        // at the side's remaining headroom under its target (coreOrders +
+        // edge, the same target idiom as the divergence/startup paths).
+        // Without it, a full side (live == target, best order far because the
+        // boundary is stale) minted `missingSlots` funded creates on top —
+        // surplus until the next rebalance cancelled them. Over-cap
+        // candidates are not dropped: they stay out of `ordersToPlace` and
+        // flow into the count-neutral rotation repair below.
+        const liveSideCount = (sideName === 'buy' ? onChainView.onChainBuys : onChainView.onChainSells).length;
+        const sideTargetCount = Math.max(0, Number(manager.config?.coreOrders?.[sideName] ?? 1) || 0)
+            + resolveEdgeCount(manager.config, sideName);
+        const fundedCreateBudget = Math.max(0, sideTargetCount - liveSideCount);
+
         // FUNDING PROBE (diagnostic): one line per correction cycle showing the
         // quantities that decide whether candidates can be funded. availableFund
         // is min(funds.available[side], accountTotals[side]Free); when the
@@ -6020,6 +6033,15 @@ export function determineOrderSideByFunds(manager: OrderManagerLike, currentMark
                 'debug'
             );
             if (remainingBudget <= precisionEpsilon) break;
+            if (ordersToPlace.length >= fundedCreateBudget) {
+                manager.logger?.log?.(
+                    `[SPREAD-CORRECTION] Funded creates capped at ${fundedCreateBudget} on ${sideName} ` +
+                    `(live=${liveSideCount}, target=${sideTargetCount}) — remaining tightening candidate(s) ` +
+                    `route to rotation repair instead of minting surplus`,
+                    'info'
+                );
+                break;
+            }
 
             const createSize = Math.min(target.ideal, remainingBudget);
             if (createSize <= precisionEpsilon) continue;

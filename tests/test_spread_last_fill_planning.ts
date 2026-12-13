@@ -42,7 +42,10 @@ async function buildVoidedMidGrid() {
         assetB: 'QUOTE',
         startPrice: 1,
         botFunds: { buy: 1000, sell: 1000 },
-        coreOrders: { buy: 2, sell: 2 },
+        // buy=3 (live buys=2): one slot of headroom under the live-count
+        // gate so the promotable candidate can fund a create when the
+        // last-fill filter admits it (SLF-2); at target it would stall.
+        coreOrders: { buy: 3, sell: 2 },
         incrementPercent: 1,
         targetSpreadPercent: 1
     });

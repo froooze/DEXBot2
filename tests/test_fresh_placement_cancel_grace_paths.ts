@@ -294,6 +294,13 @@ async function testDivergencePath() {
             (a: any) => a.type === COW_ACTIONS.CANCEL
         );
         check('aged divergence surplus is cancelled', cancels.length >= 2, true);
+        // Control for the fresh case below: the hole at slot-5 is filled
+        // (direct CREATE or a rotation folded from a surplus cancel).
+        const agedHoleFill = captured.actions.some(
+            (a: any) => (a.type === COW_ACTIONS.CREATE && String(a.id) === 'slot-5')
+                || (a.type === COW_ACTIONS.UPDATE && String(a.newGridId) === 'slot-5')
+        );
+        check('aged divergence hole at slot-5 is filled', agedHoleFill, true);
     }
 
     {
@@ -311,6 +318,14 @@ async function testDivergencePath() {
         // without restoring the master size the commit claims a size the chain
         // never received.
         check('fresh divergence surplus keeps the master/chain size', working?.size, 100);
+        // Paired-create gate: the deferred fresh surplus stays live, so the
+        // slot-5 hole must NOT also be created/rotated into — live count
+        // would exceed the desired window until the grace expires.
+        const freshHoleFill = captured.actions.some(
+            (a: any) => (a.type === COW_ACTIONS.CREATE && String(a.id) === 'slot-5')
+                || (a.type === COW_ACTIONS.UPDATE && String(a.newGridId) === 'slot-5')
+        );
+        check('fresh divergence hole at slot-5 is deferred, not created', freshHoleFill, false);
     }
 }
 

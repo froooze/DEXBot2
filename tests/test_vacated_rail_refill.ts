@@ -1,5 +1,5 @@
 /**
- * Vacated-rail refill test suite (Phase 4, vacate+create atomic) — VRR-1..7.
+ * Vacated-rail refill test suite (Phase 4, vacate+create atomic) — VRR-1..10.
  *
  * Incident class: a startup reconcile re-map UPDATE points an unmatched
  * chain order onto a chosen rail slot, vacating the price level the order
@@ -205,6 +205,117 @@ async function testVRR6_CancelInFlightSlotStaysMatched() {
     console.log('✓ VRR-6 passed');
 }
 
+async function testVRR8_AtTargetChainGetsNoRefillSurplus() {
+    console.log('\n[VRR-8] Chain side already AT target: vacated far-rail levels must NOT be refilled...');
+    // Live shape (hourly rebuild): fresh grid, targetCount 2, chain holds 2
+    // sells sitting on the FAR rail slots 148/149. Both re-map onto the
+    // desired window slots 146/147 (pure updates, count unchanged). The
+    // vacated levels 148/149 are outside the window; refilling them would
+    // mint 2 surplus orders (4 live vs target 2) that a later restart
+    // reconcile must excess-cancel.
+    const manager = createManager();
+    manager.orders.set('slot-146', slot('slot-146', ORDER_TYPES.SELL, ORDER_STATES.VIRTUAL, 99, 10));
+    manager.orders.set('slot-147', slot('slot-147', ORDER_TYPES.SELL, ORDER_STATES.VIRTUAL, 100, 10));
+    manager.orders.set('slot-148', slot('slot-148', ORDER_TYPES.SELL, ORDER_STATES.VIRTUAL, 101, 10));
+    manager.orders.set('slot-149', slot('slot-149', ORDER_TYPES.SELL, ORDER_STATES.VIRTUAL, 102, 10));
+    const plannedCreates: any[] = [];
+    const plannedUpdates: any[] = [];
+    const plannedCancels: any[] = [];
+    const chain = [chainSell('1.7.100', 101, 10), chainSell('1.7.101', 102, 10)];
+    await _reconcileStartupSide({
+        orderType: ORDER_TYPES.SELL,
+        targetCount: 2,
+        chainSideOrders: chain,
+        unmatchedSideOrders: chain,
+        manager,
+        chainOrders: {},
+        account: 'acct',
+        privateKey: 'pk',
+        dryRun: false,
+        plannedCreates,
+        plannedUpdates,
+        plannedCancels,
+        planOnly: false,
+    });
+    assert.strictEqual(plannedUpdates.length, 2, 'both chain sells re-map onto the window as updates');
+    const refillCreates = plannedCreates.filter((c: any) => c.recovery?.source === 'startupVacatedRailRefill');
+    assert.strictEqual(refillCreates.length, 0, 'no refill create when the side is already at target');
+    assert.strictEqual(plannedCreates.length, 0, 'no creates at all — updates alone preserve the target count');
+    console.log('✓ VRR-8 passed');
+}
+
+async function testVRR9_AboveTargetChainExcessCancelsSuppressRefills() {
+    console.log('\n[VRR-9] Chain ABOVE target: excess cancels queued, vacated levels NOT refilled...');
+    const manager = createManager();
+    manager.orders.set('slot-146', slot('slot-146', ORDER_TYPES.SELL, ORDER_STATES.VIRTUAL, 99, 10));
+    manager.orders.set('slot-147', slot('slot-147', ORDER_TYPES.SELL, ORDER_STATES.VIRTUAL, 100, 10));
+    manager.orders.set('slot-148', slot('slot-148', ORDER_TYPES.SELL, ORDER_STATES.VIRTUAL, 101, 10));
+    manager.orders.set('slot-149', slot('slot-149', ORDER_TYPES.SELL, ORDER_STATES.VIRTUAL, 102, 10));
+    manager.orders.set('slot-150', slot('slot-150', ORDER_TYPES.SELL, ORDER_STATES.VIRTUAL, 103, 10));
+    const plannedCreates: any[] = [];
+    const plannedUpdates: any[] = [];
+    const plannedCancels: any[] = [];
+    const chain = [chainSell('1.7.100', 101, 10), chainSell('1.7.101', 102, 10), chainSell('1.7.102', 103, 10)];
+    await _reconcileStartupSide({
+        orderType: ORDER_TYPES.SELL,
+        targetCount: 2,
+        chainSideOrders: chain,
+        unmatchedSideOrders: chain,
+        manager,
+        chainOrders: {},
+        account: 'acct',
+        privateKey: 'pk',
+        dryRun: false,
+        plannedCreates,
+        plannedUpdates,
+        plannedCancels,
+        planOnly: true,
+    });
+    assert.strictEqual(plannedUpdates.length, 2, 'window re-maps planned as updates');
+    assert.strictEqual(plannedCancels.length, 1, 'one excess chain order queued for cancellation');
+    const refillCreates = plannedCreates.filter((c: any) => c.recovery?.source === 'startupVacatedRailRefill');
+    assert.strictEqual(refillCreates.length, 0, 'no refill create on an at/above-target side');
+    assert.strictEqual(plannedCreates.length, 0, 'surviving count (2) + creates (0) lands exactly on target');
+    console.log('✓ VRR-9 passed');
+}
+
+async function testVRR10_BelowTargetChainStillRefillsWithinHeadroom() {
+    console.log('\n[VRR-10] Chain BELOW target: legitimate vacated refill still fires within headroom...');
+    const manager = createManager();
+    manager.orders.set('slot-146', slot('slot-146', ORDER_TYPES.SELL, ORDER_STATES.ACTIVE, 99, 10, '1.7.146'));
+    manager.orders.set('slot-147', slot('slot-147', ORDER_TYPES.SELL, ORDER_STATES.VIRTUAL, 100, 10));
+    manager.orders.set('slot-148', slot('slot-148', ORDER_TYPES.SELL, ORDER_STATES.VIRTUAL, 101, 10));
+    manager.orders.set('slot-149', slot('slot-149', ORDER_TYPES.SELL, ORDER_STATES.VIRTUAL, 102, 10));
+    const plannedCreates: any[] = [];
+    const plannedUpdates: any[] = [];
+    const plannedCancels: any[] = [];
+    // matched=1 (slot-146, absent from the chain fixture as in VRR-1),
+    // target=3 -> desired [147,148]; 2 unmatched sells at 101 (vacates
+    // desired 148, excluded) and 102 (vacates 149, candidate). Projected
+    // count 2 < target 3, so the slot-149 refill legitimately fires.
+    const chain = [chainSell('1.7.100', 101, 10), chainSell('1.7.101', 102, 10)];
+    await _reconcileStartupSide({
+        orderType: ORDER_TYPES.SELL,
+        targetCount: 3,
+        chainSideOrders: chain,
+        unmatchedSideOrders: chain,
+        manager,
+        chainOrders: {},
+        account: 'acct',
+        privateKey: 'pk',
+        dryRun: false,
+        plannedCreates,
+        plannedUpdates,
+        plannedCancels,
+        planOnly: false,
+    });
+    assert.strictEqual(plannedUpdates.length, 2, 'both unmatched sells re-map onto the window');
+    const refillCreates = plannedCreates.filter((c: any) => c.recovery?.source === 'startupVacatedRailRefill');
+    assert.strictEqual(refillCreates.length, 1, 'exactly one refill (slot-149) within target headroom');
+    assert.strictEqual(refillCreates[0].gridOrder.id, 'slot-149');
+    console.log('✓ VRR-10 passed');
+}
+
 async function testVRR7_PhantomOrderIdNotRefilled() {
     console.log('\n[VRR-7] VIRTUAL slot with stale orderId (phantom) is not a refill target...');
     const manager = createManager();
@@ -229,6 +340,9 @@ async function runAllTests() {
     await testVRR5_VacatedSlotAlreadyDesiredGetsNoDouble();
     await testVRR6_CancelInFlightSlotStaysMatched();
     await testVRR7_PhantomOrderIdNotRefilled();
+    await testVRR8_AtTargetChainGetsNoRefillSurplus();
+    await testVRR9_AboveTargetChainExcessCancelsSuppressRefills();
+    await testVRR10_BelowTargetChainStillRefillsWithinHeadroom();
     console.log('\n=== All vacated-rail refill tests passed! ===');
 }
 

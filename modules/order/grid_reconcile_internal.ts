@@ -2166,7 +2166,7 @@ async function _reconcileStartupSide({
             refillCandidates.push(slotOrder);
             logger?.log?.(
                 `Startup: Re-map of ${chainOrder.id} vacates rail slot ${slotOrder.id} ` +
-                `@${Format.formatPrice6(slotOrder.price)} — queuing refill create (vacate+create atomic)`,
+                `@${Format.formatPrice6(slotOrder.price)} — refill candidate recorded (vacate+create atomic, headroom-gated)`,
                 'info'
             );
             return;
@@ -2267,25 +2267,12 @@ async function _reconcileStartupSide({
         }
     }
 
-    // Phase 4: queue refill creates for rail levels vacated by re-map updates.
-    // Follows the cancelInfo create precedent: execution-layer balance checks
-    // own the funding decision; planOnly passes collect the plans untouched.
-    for (const vacatedSlot of refillCandidates) {
-        logger?.log?.(
-            `Startup: Creating ${sideUpper} refill for vacated rail slot ${vacatedSlot.id} ` +
-            `(price=${Format.formatPrice6(vacatedSlot.price)}, size=${Format.formatSizeByOrderType(vacatedSlot.size, orderType, manager.assets)})`,
-            'info'
-        );
-        plannedCreates.push({
-            orderType,
-            gridOrder: { ...vacatedSlot },
-            orderLabel: `${sideUpper} refill for vacated rail slot`,
-            recovery: {
-                triggerMessage: `Startup: Triggering recovery sync after ${sideUpper} vacated-rail refill failure`,
-                source: 'startupVacatedRailRefill',
-            },
-        });
-    }
+    // Phase 4 (deferred to the end of this side pass): queue refill creates
+    // for rail levels vacated by re-map updates. The push happens after the
+    // dust/generic/excess planning below so the headroom gate there reads the
+    // ACTUAL planned cancels/creates for this side instead of estimating them
+    // here (an estimate drifted from the queued counts whenever the
+    // unsettled-fill gate or dust accounting moved between the two reads).
 
     const processedUnmatched = updatePool.slice(updateCount);
 
@@ -2346,7 +2333,8 @@ async function _reconcileStartupSide({
     // refills the EXPENSIVE end of the rail — the live incident
     // (12s of buys at 1282.78 -> 1310.04 while the market was ~1280). Defer
     // the top-up to the cycle after the fills (and their crawl) are committed;
-    // 1:1 repairs (cancelled-slot replacement, vacated-rail refill) still run.
+    // 1:1 repairs (cancelled-slot replacement, and vacated-rail refills within
+    // the target headroom gated at the end of this pass) still run.
     //
     // SCOPE: by default a bare manager exposes only MANAGER-level state here
     // (`_pendingFillCrawls`, `_fillBatchInFlight`). Callers that own a bot pass
@@ -2548,6 +2536,67 @@ async function _reconcileStartupSide({
     }
 
 
+
+    // Phase 4: queue refill creates for rail levels vacated by re-map updates,
+    // gated on the projected live count for this side. projected = this side's
+    // chain orders surviving every planned cancel (dust, excess, cancelled-
+    // slot, caller duplicates — matched by chain id, shelf orders excluded
+    // like the chainCount gate above) + this side's creates already planned
+    // (generic top-ups, cancelled-slot replacements). A refill may only run
+    // while projected < targetCount. Without the gate, a pass whose side
+    // already sat AT target (every order merely re-mapped onto the window)
+    // refilled the vacated far-rail levels on top — minting a surplus a
+    // later restart reconcile then had to excess-cancel (live: 20 sells
+    // updated + 4 refills created = 24 vs target 20, cancelled next restart).
+    if (refillCandidates.length > 0) {
+        const sideChainIds = new Set<string>();
+        for (const co of chainSideOrders) {
+            if (co?.id) sideChainIds.add(String(co.id));
+        }
+        const sideShelfIds = new Set<string>();
+        for (const s of manager.orders.values()) {
+            if (s?.orderId && parseSlotIndex(s?.id) === null && sideChainIds.has(String(s.orderId))) {
+                sideShelfIds.add(String(s.orderId));
+            }
+        }
+        const sideCancelledIds = new Set<string>();
+        for (const c of plannedCancels) {
+            const cid = c?.chainOrderId ? String(c.chainOrderId) : '';
+            if (cid && sideChainIds.has(cid)) sideCancelledIds.add(cid);
+        }
+        let projectedSideCount = 0;
+        for (const cid of sideChainIds) {
+            if (!sideCancelledIds.has(cid) && !sideShelfIds.has(cid)) projectedSideCount++;
+        }
+        projectedSideCount += plannedCreates.filter((c) => c?.orderType === orderType).length;
+        for (const vacatedSlot of refillCandidates) {
+            if (projectedSideCount >= targetCount) {
+                logger?.log?.(
+                    `Startup: Skipping ${sideUpper} refill for vacated rail slot ${vacatedSlot.id} ` +
+                    `(price=${Format.formatPrice6(vacatedSlot.price)}, size=${Format.formatSizeByOrderType(vacatedSlot.size, orderType, manager.assets)})` +
+                    ` — projected ${sideUpper} count ${projectedSideCount} already at target ${targetCount}; ` +
+                    `a refill create would mint surplus for a later excess-cancel`,
+                    'info'
+                );
+                continue;
+            }
+            projectedSideCount++;
+            logger?.log?.(
+                `Startup: Creating ${sideUpper} refill for vacated rail slot ${vacatedSlot.id} ` +
+                `(price=${Format.formatPrice6(vacatedSlot.price)}, size=${Format.formatSizeByOrderType(vacatedSlot.size, orderType, manager.assets)})`,
+                'info'
+            );
+            plannedCreates.push({
+                orderType,
+                gridOrder: { ...vacatedSlot },
+                orderLabel: `${sideUpper} refill for vacated rail slot`,
+                recovery: {
+                    triggerMessage: `Startup: Triggering recovery sync after ${sideUpper} vacated-rail refill failure`,
+                    source: 'startupVacatedRailRefill',
+                },
+            });
+        }
+    }
 
     return {
         chainCount,

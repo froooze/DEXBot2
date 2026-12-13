@@ -1607,7 +1607,7 @@ class SyncEngine {
             let idx: number;
             try { idx = slotIndexForPrice(chainOrder.price, genesisLadder); } catch {
                 unmatchedChainOrders.push({ chainOrderId, type: chainOrder.type, price: chainOrder.price, size: chainOrder.size, raw: rawChainOrders.get(chainOrderId), reason: 'no-available-nearest-slot' });
-                queueCorrection({ gridOrder: { id: `slot-unknown-${chainOrderId}`, type: chainOrder.type } as unknown as ManagedOrder, chainOrderId, expectedPrice: chainOrder.price, size: chainOrder.size, type: chainOrder.type, isSurplus: true, cancelOnly: true });
+                queueCorrection({ gridOrder: { id: `slot-unknown-${chainOrderId}`, type: chainOrder.type } as unknown as ManagedOrder, chainOrderId, expectedPrice: chainOrder.price, size: chainOrder.size, type: chainOrder.type, isSurplus: true, cancelOnly: true, cancelReason: 'slot-unknown' });
                 continue;
             }
             const slotId = `slot-${idx}`;
@@ -1656,7 +1656,7 @@ class SyncEngine {
                 unmatchedChainOrders.push({ chainOrderId, type: chainOrder.type, price: chainOrder.price, size: chainOrder.size, raw: rawChainOrders.get(chainOrderId), reason: 'duplicate-price-level', candidateSlotId: slotId });
                 const { level, suffix } = duplicateOrphanLogInfo(chainOrderId);
                 mgr.logger?.log?.(`[SYNC] Orphaned chain order ${chainOrderId} (${chainOrder.type}, price=${chainOrder.price}, size=${chainOrder.size}) — NOT adopted: duplicates slot ${slotId} (${occupying.orderId})${suffix}`, level);
-                queueCorrection({ gridOrder: occupying, chainOrderId, expectedPrice: chainOrder.price, size: chainOrder.size, type: chainOrder.type, isSurplus: true, cancelOnly: true });
+                queueCorrection({ gridOrder: occupying, chainOrderId, expectedPrice: chainOrder.price, size: chainOrder.size, type: chainOrder.type, isSurplus: true, cancelOnly: true, cancelReason: 'duplicate-price-level' });
                 continue;
             }
             // Gap exclusion: nearest slot in SPREAD gap → no adopt (boundary
@@ -1665,7 +1665,7 @@ class SyncEngine {
                 const inRail = isSlotInRail(boundaryIdx, gapSlots, chainOrder.type, { id: slotId });
                 if (!inRail) {
                     unmatchedChainOrders.push({ chainOrderId, type: chainOrder.type, price: chainOrder.price, size: chainOrder.size, raw: rawChainOrders.get(chainOrderId), reason: 'no-available-nearest-slot', candidateSlotId: slotId });
-                    queueCorrection({ gridOrder: { id: slotId, type: chainOrder.type } as unknown as ManagedOrder, chainOrderId, expectedPrice: chainOrder.price, size: chainOrder.size, type: chainOrder.type, isSurplus: true, cancelOnly: true });
+                    queueCorrection({ gridOrder: { id: slotId, type: chainOrder.type } as unknown as ManagedOrder, chainOrderId, expectedPrice: chainOrder.price, size: chainOrder.size, type: chainOrder.type, isSurplus: true, cancelOnly: true, cancelReason: 'gap-band' });
                     continue;
                 }
             }
@@ -1686,7 +1686,7 @@ class SyncEngine {
                 // Order update was rejected (fatal validation) — the chain
                 // order stays untracked and must not dangle on the book.
                 unmatchedChainOrders.push({ chainOrderId, type: chainOrder.type, price: chainOrder.price, size: chainOrder.size, raw: rawChainOrders.get(chainOrderId), reason: 'adoption-rejected', candidateSlotId: slotId });
-                queueCorrection({ gridOrder: slot, chainOrderId, expectedPrice: chainOrder.price, size: chainOrder.size, type: chainOrder.type, isSurplus: true, cancelOnly: true });
+                queueCorrection({ gridOrder: slot, chainOrderId, expectedPrice: chainOrder.price, size: chainOrder.size, type: chainOrder.type, isSurplus: true, cancelOnly: true, cancelReason: 'adoption-rejected' });
                 mgr.logger?.log?.(`[SYNC] Chain order ${chainOrderId} (${chainOrder.type}, price=${chainOrder.price}) NOT adopted into slot ${slotId}: order update rejected — queued for cancellation`, 'error');
             }
         }

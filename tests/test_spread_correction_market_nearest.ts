@@ -174,7 +174,13 @@ async function testGapBandOutranksRailPool() {
     await buildProductionGeometry(manager, [131, 148], [156, 175]);
 
     const correction = await Grid.prepareSpreadCorrectionOrders(manager, ORDER_TYPES.SELL, 1);
-    const placed = correction.ordersToPlace.map((o: any) => o.id);
+    // Live sells are AT target (20/20), so the live-count gate routes the
+    // gap slot through the count-neutral rotation repair instead of a
+    // funded create — the destination and boundary slide are identical.
+    const placed = [
+        ...correction.ordersToPlace.map((o: any) => o.id),
+        ...(correction.ordersToRotate || []).map((r: any) => r.newGridId)
+    ];
 
     assert(
         placed.length === 1,

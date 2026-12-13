@@ -22,7 +22,12 @@ async function testSizedOrphanSpreadCorrection() {
         assetB: 'QUOTE',
         startPrice: 1,
         botFunds: { buy: 0, sell: 100 },
-        coreOrders: { buy: 1, sell: 2 },
+        // sell=3 (not 2): the live-count gate caps funded creates at
+        // target - slot-N live count. This toy grid's only slot-N live sell
+        // is the readiness stand-in slot-9 (live=1), so target 3 leaves
+        // headroom for BOTH orphan creates; the non-slot-N ids below are
+        // fixture shorthand, not window-count geometry.
+        coreOrders: { buy: 1, sell: 3 },
         incrementPercent: 1,
         targetSpreadPercent: 1
     });

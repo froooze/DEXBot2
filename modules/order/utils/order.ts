@@ -813,6 +813,40 @@ function _validatePriceCorrectionEntry(manager: OrderManagerLike, entry: Pending
                 reason: `chain order is now owned by ${owningSlot.id || 'a live grid slot'}; queued duplicate-orphan cancel is stale`,
             };
         }
+        // Re-validate the ORIGINAL need, not just untracked-ness: the occupant
+        // this orphan duplicated may have filled (slot free again) or the gap
+        // band may have moved off the referenced slot — in both cases the next
+        // sync re-evaluates/adopts the orphan and cancelling it now is pure
+        // fee churn (cancel + re-create next cycle). Legacy entries without a
+        // stamped cancelReason fall back to the duplicate snapshot shape (the
+        // queued gridOrder carried the occupant's different orderId).
+        // 'adoption-rejected' and 'slot-unknown' keep cancelling: there the
+        // untracked-ness IS the whole need.
+        const refSlotId = entry.gridOrder?.id;
+        const refSlot = (refSlotId && manager?.orders instanceof Map) ? manager.orders.get(refSlotId) : null;
+        const occupantSnapshotId = entry.gridOrder?.orderId;
+        const isDuplicateSnapshot = typeof occupantSnapshotId === 'string' && occupantSnapshotId.length > 0
+            && occupantSnapshotId !== entry.chainOrderId;
+        const refSlotFree = !!refSlot && !isOrderPlaced(refSlot) && !refSlot.orderId;
+        if ((entry.cancelReason === 'duplicate-price-level' || (entry.cancelReason == null && isDuplicateSnapshot)) && refSlotFree) {
+            return {
+                valid: false,
+                reason: `duplicate occupant on ${refSlotId} is gone (slot free); queued cancel is stale — orphan re-evaluates next sync`,
+            };
+        }
+        if (entry.cancelReason === 'gap-band' && refSlotFree) {
+            const geometry = geometryTypeForSlotIndex(
+                parseSlotIndex(refSlotId),
+                manager?.boundaryIdx,
+                manager ? MathUtils.resolveGapSlots(manager as never) : null
+            );
+            if (geometry !== null && geometry !== ORDER_TYPES.SPREAD) {
+                return {
+                    valid: false,
+                    reason: `gap-band slot ${refSlotId} is no longer in the gap band (${geometry}); queued cancel is stale — orphan re-evaluates next sync`,
+                };
+            }
+        }
         return { valid: true, reason: 'cancel-only-untracked' };
     }
     if (entry.typeMismatch === true) {
