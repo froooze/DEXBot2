@@ -1525,7 +1525,7 @@ let MARKET_ADAPTER = {
     // Higher values require a stronger price move before AMA reaches full effect.
     // nob: amaS% (AMA Max Slope %). Editable in dexbot bot → 7) AMA-Slope
     // or per bot in bots.json (amaSlope.maxSlopePct); the bot entry wins.
-    DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT: 0.12,
+    DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT: 0.125,
     // Lower bound of the DW research chart's amaMaxSlopePct slider. The bot
     // editor checks only this minimum (no upper cap) for the global setting.
     DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN: 0.075,
