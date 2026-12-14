@@ -1546,15 +1546,15 @@ let MARKET_ADAPTER = {
 
     // DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA: Recursive EMA applied to the per-bar
     // Huber AMA slope (not to price). 1 = off (raw Huber), lower = heavier
-    // smoothing; mean lag is (1-alpha)/alpha bars. Default 0.1 (9 bars
-    // mean lag) vs previous 0.25 (~3 bars) and 0.077 (~12 bars). The range matches the DW
+    // smoothing; mean lag is (1-alpha)/alpha bars. Default 0.2 (4 bars
+    // mean lag) vs previous 0.1 (9 bars), 0.25 (~3 bars) and 0.077 (~12 bars). The range matches the DW
     // research slider: MIN is the 96-bar variance-equivalent alpha 2/(96+1),
     // MAX 1 disables the EMA.
     // Overridable per deployment in `profiles/general.settings.json`
     // (`MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA`),
     // per market/bot via `amaSlope.emaAlpha`, or per bot in bots.json; the bot
     // entry wins. Edit a bot in `dexbot bot` → `7) AMA-Slope`.
-    DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA: 0.1,
+    DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA: 0.2,
     DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN: 2 / 97,
     DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MAX: 1,
 
@@ -1599,10 +1599,10 @@ let MARKET_ADAPTER = {
     // AMA_SLOPE_PERSIST_BARS: consecutive confirming bars required before the
     // slope-delta grid reset (trigger B) fires once enabled. 1 = legacy behavior
     // (no persistence). Filters short-lived slope excursions without adding trend
-    // latency. Default 5; previously raised 3 -> 4 after fill-model sweeps
-    // showed fewer slope resets and lower churn with the slope signal itself
-    // unchanged.
-    AMA_SLOPE_PERSIST_BARS: 5,
+    // latency. Default 4; history 3 -> 4 (after fill-model sweeps showed fewer
+    // slope resets and lower churn with the slope signal itself unchanged),
+    // then 5, now lowered back to 4.
+    AMA_SLOPE_PERSIST_BARS: 4,
 
     // AMA_SLOPE_PERSIST_BARS_MIN/MAX: bounds for the per-bot `persist` prompt
     // in `dexbot bot` → 7) AMA-Slope. 0 disables the gate and 1 is the same

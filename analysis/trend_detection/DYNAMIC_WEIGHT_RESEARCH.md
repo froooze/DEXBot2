@@ -165,7 +165,7 @@ All panels share aligned vertical time grid lines, and the bottom output panel s
 |------|-------|---------|---------|
 | **nz%** | 0–0.25 | 0.00 | Neutral zone: dead-band below which offset is forced to 0 |
 | **lb** | 1–24 | 1 | Logarithmic. Lookback bars for the Huber AMA slope fit; `1` = raw per-bar log slope, no robustness |
-| **ema** | 0.0206–1 | 0.1 | Logarithmic. EMA alpha on the slope series: left = 1 (off), right = 96-bar equivalent (`2/(N+1)`). Same helper/default as the live adapter |
+| **ema** | 0.0206–1 | 0.2 | Logarithmic. EMA alpha on the slope series: left = 1 (off), right = 96-bar equivalent (`2/(N+1)`). Same helper/default as the live adapter |
 | **amaS%** | 0.075–0.2 | 0.125 | Logarithmic. Gear ratio for per-bar AMA slope saturation |
 | **kalS%** | 1–2 | 1.5 | Logarithmic. Gear ratio for Kalman composite saturation |
 

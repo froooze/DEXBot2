@@ -827,10 +827,10 @@ Main override knobs live in `profiles/market_adapter_settings.json`:
 | `maxVolatilityOffset` | Optional base maximum symmetric downward shift at `symGain=1`; invalid values fall back to `DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP`, explicit `0` disables; effective cap is `maxVolatilityOffset * symGain`, capped at `DYNAMIC_WEIGHT_SYMMETRIC_SHIFT_CLAMP_MAX` |
 | `amaSlopePercentMode` | Slope override units: `perBar` for percent per bar, or `window`/unset for legacy cumulative percent over the lookback |
 | `amaSlope.lookbackBars` | AMA slope lookback; slope is averaged per bar over this window (default 1) |
-| `amaSlope.persistBars` | Slope-delta persistence gate: consecutive confirming bars required before the slope reset fires (default `MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS`, 5; the constants layer merges `profiles/general.settings.json`, so a `MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS` entry there sets the global default). `1` = legacy fire-on-first-crossing; `0` = disable. Negative/absent values fall through to the global flag. Editable per bot in `dexbot bot` → `7) AMA-Slope` (`persist`, `0`–`10`); the bots.json entry beats the global value in the live adapter and in the TV replay |
+| `amaSlope.persistBars` | Slope-delta persistence gate: consecutive confirming bars required before the slope reset fires (default `MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS`, 4; the constants layer merges `profiles/general.settings.json`, so a `MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS` entry there sets the global default). `1` = legacy fire-on-first-crossing; `0` = disable. Negative/absent values fall through to the global flag. Editable per bot in `dexbot bot` → `7) AMA-Slope` (`persist`, `0`–`10`); the bots.json entry beats the global value in the live adapter and in the TV replay |
 | `amaSlope.persistEnabled` | Per-bot tri-state override of the master switch: `false` disables the gate for this bot/market even when `AMA_SLOPE_PERSIST_ENABLED` is on, `true` forces it on, unset follows the global flag |
 | `amaSlope.neutralZonePct` | Dead band around flat average AMA slope |
-| `amaSlope.emaAlpha` | Recursive EMA alpha applied to the per-bar Huber AMA slope (default `0.1`; `1` = off, `2/97` ≈ 0.0206 = strongest). Adds `(1-alpha)/alpha` bars of lag, e.g. ~9 bars at the default. Unitless — not converted by `amaSlopePercentMode`. Also settable via `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` in `profiles/general.settings.json` (the fallback the per-bot editor displays; there is no general-settings UI for it) |
+| `amaSlope.emaAlpha` | Recursive EMA alpha applied to the per-bar Huber AMA slope (default `0.2`; `1` = off, `2/97` ≈ 0.0206 = strongest). Adds `(1-alpha)/alpha` bars of lag, e.g. ~4 bars at the default. Unitless — not converted by `amaSlopePercentMode`. Also settable via `MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` in `profiles/general.settings.json` (the fallback the per-bot editor displays; there is no general-settings UI for it) |
 | `amaSlope.maxSlopePct` | Average AMA slope saturation |
 | `amaSlopeDeltaThresholdPercent` | Average AMA slope delta threshold for slope-based resets |
 | `minOutputThreshold` | Minimum trend output before directional shift applies |
@@ -856,7 +856,7 @@ Main override knobs live in `profiles/market_adapter_settings.json`:
 **Per-bot UI:** in `dexbot bot`, choose a bot and open `7) AMA-Slope`. It edits
 `amaSlope.lookbackBars` (1–24 bars, same range as the DW research chart; `1` =
 raw per-bar log slope, no robustness), `amaSlope.emaAlpha` (`2/97`–`1`, `1` =
-off), `amaSlope.persistBars` (`0`–`10`, default `5`; `0`/`1` = no persistence
+off), `amaSlope.persistBars` (`0`–`10`, default `4`; `0`/`1` = no persistence
 gate), `amaSlope.maxSlopePct` (minimum `0.075`, no upper cap) and
 `asymmetricBounds.maxAsymmetryFactor` (default `0.35`, ceiling `0.65`; values
 above the ceiling are capped with a warning). Those values are applied **last**,
