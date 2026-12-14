@@ -42,7 +42,7 @@ function resolveKalmanVelocitySmoothingConfig(config: KalmanVelocityConfig = {},
     const blend = Math.max(0, Math.min(125, config.kalmanSmoothPct ?? defaults.kalmanSmoothPct ?? 75)) / 100;
     const dispScale = Math.max(1.0, Math.min(3.0, config.kalmanDispScaleMult ?? defaults.kalmanDispScaleMult ?? 1.8));
     const dispThreshold = Math.max(0.25, Math.min(3.0, config.kalmanDispThresholdMult ?? defaults.kalmanDispThresholdMult ?? 1.5));
-    const spanPct = Math.max(25, Math.min(125, config.kalmanSmoothSpanPct ?? defaults.kalmanSmoothSpanPct ?? 75));
+    const spanPct = Math.max(10, Math.min(110, config.kalmanSmoothSpanPct ?? defaults.kalmanSmoothSpanPct ?? 50));
     const smoothingBudget = Number.isFinite(config.smoothingBudget)
         ? config.smoothingBudget as number
         : (Number.isFinite(defaults.smoothingBudget) ? defaults.smoothingBudget as number : 0.60);

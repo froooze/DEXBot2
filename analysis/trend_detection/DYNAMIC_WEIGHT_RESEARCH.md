@@ -143,7 +143,7 @@ All panels share aligned vertical time grid lines, and the bottom output panel s
 | **kfd** | 1–3x | 1.80x | Displacement scale multiplier for the adaptive smoothing confidence ramp |
 | **dsp** | 0.25–4x | 1.00x | Minimum displacement scale floor used by the Kalman confidence ramp |
 | **kdt** | 0.25–3x | 1.50x | Displacement threshold multiplier for when the adaptive EMA starts to loosen |
-| **kfs** | 25–125% | 75% | Adaptive EMA span ratio (slider reversed: right = smoother) |
+| **kfs** | 10–110% | 50% | Adaptive EMA span ratio (slider reversed: right = smoother) |
 | **cf** | 0–5 | 0 | Signal confirmation bars for the latched/raw signal overlay |
 
 **Adaptive EMA (kf, kfs, kdt, kfd)**: When displacement is near equilibrium, the Kalman velocity is low-pass filtered more aggressively — trimming whipsaws in sideways chop while keeping fast reaction in trends. Behavior:

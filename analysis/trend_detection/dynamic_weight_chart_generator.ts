@@ -131,7 +131,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
     const KFD_MIN = 1.0,      KFD_MAX = 3.0;
     const DSP_MIN = 0.25,     DSP_MAX = 4.0;
     const KDT_MIN = 0.25,     KDT_MAX = 3.0;
-    const KFS_MIN = 25,       KFS_MAX = 125;
+    const KFS_MIN = 10,       KFS_MAX = 110;
     const CF_MIN = 0,         CF_MAX = 5;
     const REGI_MIN = 0,       REGI_MAX = 2;
     // AMA slope EMA: range and default come from MARKET_ADAPTER so the chart
