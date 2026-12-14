@@ -397,13 +397,13 @@ is a **Huber-robust linear regression of `ln(AMA)` over the lookback window**
 function is bounded, so one outlier bar cannot drag it, which is what a plain
 mean (and the older two-point endpoint difference it is equivalent to) would do.
 A recursive EMA is then applied to those per-bar values
-(`computeAmaSlopeEmaSeries`, default alpha `0.077` via
+(`computeAmaSlopeEmaSeries`, default alpha `0.1` via
 `DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA` / `amaSlope.emaAlpha`; `1` = raw Huber),
 trimming sparse-trade spikes at ~`(1-alpha)/alpha` bars of extra lag. The
 TradingView grid-reset replay and range band use the same shaped series.
-Operationally, that lag (~12 bars at the default) adds to the slope-delta
+Operationally, that lag (~9 bars at the default) adds to the slope-delta
 persistence gate (`AMA_SLOPE_PERSIST_BARS`, default `5`): a real reversal needs
-roughly 17 confirming bars to recenter instead of 5 with EMA disabled at the
+roughly 14 confirming bars to recenter instead of 5 with EMA disabled at the
 same persistence gate.
 Enabling the EMA on live bots therefore requires explicit sign-off on the slower
 reversal response; see

@@ -174,7 +174,7 @@ function simParams(extra = {}) {
         // Isolate the raw slope trigger; production gates it (default K=5).
         slopePersistBars: 1,
         // Pin the smoothing this test is calibrated against, independent of
-        // the shipped AMA-slope defaults (LB=1, ema=0.077, K=5).
+        // the shipped AMA-slope defaults (LB=1, ema=0.1, K=5).
         slopeLookbackBars: 16,
         slopeEmaAlpha: 0.25,
     }));

@@ -74,7 +74,7 @@ These docs fall into three tiers:
 
 ### 📉 [AMA-Slope Window](AMA_SLOPE_WINDOW.md)
 *Why the Huber slope window is 16h and gated by a 4-bar persistence check.*
-- **Decision**: `DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS` 20 → 16 originally, since reduced to the shipped `1`; `AMA_SLOPE_PERSIST_ENABLED` true (`AMA_SLOPE_PERSIST_BARS` now `5`, EMA α=0.077)
+- **Decision**: `DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS` 20 → 16 originally, since reduced to the shipped `1`; `AMA_SLOPE_PERSIST_ENABLED` true (`AMA_SLOPE_PERSIST_BARS` now `5`, EMA α=0.1)
 - **Rationale**: shorter, more responsive window plus the persistence gate cuts slope-reset churn (~35%) and whipsaw without changing the estimator
 - **Evidence**: measured reset/lag/whipsaw table from a live 1h pool via `backtest_ama_slope_huber.ts`
 
