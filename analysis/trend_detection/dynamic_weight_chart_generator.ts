@@ -127,7 +127,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
     const KAL_MS_MIN = 1,  KAL_MS_MAX = 2;
     const TH_MIN = 0,         TH_MAX = 0.25;
     const NZ_MIN = 0,         NZ_MAX = 0.25;
-    const KF_MIN = 0,         KF_MAX = 200;
+    const KF_MIN = 0,         KF_MAX = 150;
     const KFD_MIN = 1.0,      KFD_MAX = 3.0;
     const DSP_MIN = 0.25,     DSP_MAX = 4.0;
     const KDT_MIN = 0.25,     KDT_MAX = 3.0;
@@ -436,7 +436,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
                 <div class="group-sep"></div>
                 <div class="row-break"></div>
         <div class="ctrl ms-kal"><label for="kal-ms-slider">kalS%</label><input type="range" id="kal-ms-slider" min="0" max="1000" value="${kalMsInitSlider}" title="Kalman Max Slope % (${KAL_MS_MIN}-${KAL_MS_MAX})"><span class="val" id="kal-ms-value">${clampedKalMs.toFixed(2)}</span></div>
-        <div class="ctrl kf"><label for="kf-slider">kf</label><input type="range" id="kf-slider" min="${KF_MIN}" max="${KF_MAX}" value="${defaultKalmanSmoothPct}" title="Kalman smoothing blend (${KF_MIN} = raw, 100 = current adaptive smoothing, ${KF_MAX} = stronger smoothing)"><span class="val" id="kf-value">${defaultKalmanSmoothPct}%</span></div>
+        <div class="ctrl kf"><label for="kf-slider">kf</label><input type="range" id="kf-slider" min="${KF_MIN}" max="${KF_MAX}" value="${defaultKalmanSmoothPct}" title="Kalman smoothing blend (${KF_MIN} = raw, 100 = full adaptive smoothing, ${KF_MAX} = over-weighted smoothing)"><span class="val" id="kf-value">${defaultKalmanSmoothPct}%</span></div>
                 <div class="ctrl kfd"><label for="kfd-slider">kfd</label><input type="range" id="kfd-slider" min="${KFD_MIN * 100}" max="${KFD_MAX * 100}" value="${Math.round(defaultKalmanDispScaleMult * 100)}" title="Kalman displacement scale multiplier (${KFD_MIN}x to ${KFD_MAX}x)"><span class="val" id="kfd-value">${defaultKalmanDispScaleMult.toFixed(2)}x</span></div>
                 <div class="ctrl dsp"><label for="dsp-slider">dsp</label><input type="range" id="dsp-slider" min="${DSP_MIN * 100}" max="${DSP_MAX * 100}" value="${Math.round(defaultDispScaleMinPct * 100)}" title="Minimum displacement scale floor (${DSP_MIN}x to ${DSP_MAX.toFixed(1)}x)"><span class="val" id="dsp-value">${defaultDispScaleMinPct.toFixed(2)}x</span></div>
                 <div class="ctrl kdt"><label for="kdt-slider">kdt</label><input type="range" id="kdt-slider" min="${KDT_MIN * 100}" max="${KDT_MAX * 100}" value="${Math.round(defaultKalmanDispThresholdMult * 100)}" title="Kalman displacement threshold multiplier (${KDT_MIN}x to ${KDT_MAX}x)"><span class="val" id="kdt-value">${defaultKalmanDispThresholdMult.toFixed(2)}x</span></div>
