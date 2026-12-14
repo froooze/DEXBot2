@@ -40,7 +40,8 @@ import { generateHTML } from './trend_detection/volatility_chart_generator.js';
 import type { VolatilityRow } from './trend_detection/volatility_chart_generator.js';
 import { MARKET_ADAPTER } from '../modules/constants.js';
 import { PATHS } from '../modules/paths.js';
-import { getCandleClose } from './math_utils.js';
+import { getCandleClose, normalizeCandle } from './math_utils.js';
+import { loadBotMeta, resolveAmaComputeMode } from './bot_key_utils.js';
 import { writeChartFile, toFileUrl } from './chart_utils.js';
 import { CLI_TAGS, savedLine } from '../modules/cli_progress.js';
 import { listAvailableBots, type SourceConfig } from './resolve_source.js';
@@ -128,26 +129,61 @@ async function main() {
             return;
         }
 
-        const { source, amaConfig, candles } = await loadAnalysisCandles(config);
+        const { source, botKey, amaConfig, meta, candles } = await loadAnalysisCandles(config);
         if (!config.quiet) console.log(`[Volatility] Loading candles from ${source.name}...`);
 
+        // Compute orientation: the live adapter computes AMA and ATR on the
+        // bot's own pair orientation (weightVariance = atr/amaPrice in bot
+        // units). When a bot is attached to candles in the opposite (pool)
+        // orientation, compute there and reciprocate the AMA back for
+        // display — ATR on inverted candles is NOT the reciprocal of the
+        // display ATR, so both series must be rebuilt in compute units
+        // (same orientation fix as the dw/tv charts).
+        const chartMeta = meta as { assetA?: { symbol?: unknown; id?: unknown } | string; assetB?: { symbol?: unknown; id?: unknown } | string } | null;
+        const amaComputeMode = resolveAmaComputeMode(botKey ? loadBotMeta(botKey) : null, chartMeta);
+        const amaComputeInverted = amaComputeMode === 'inverse';
+        // Reciprocation is its own inverse: one helper converts both
+        // display→compute (inputs) and compute→display (the AMA series).
+        const orientPrice = (price: number): number =>
+            amaComputeInverted && Number.isFinite(price) && price > 0 ? 1 / price : price;
+        // Inverted OHLC tuples for the ATR recompute (high/low swap, open/close
+        // stay in place — per-trade reciprocation). Rows without a complete
+        // finite-positive OHLC pass through untouched (ATR chain-break
+        // semantics for invalid rows are preserved by computeATRSeries).
+        const atrCandles = amaComputeInverted
+            ? candles.map((c) => {
+                const n = normalizeCandle(c);
+                if (!n) return c;
+                const { open, high, low, close } = n;
+                if (![open, high, low, close].every((v) => Number.isFinite(v) && v > 0)) return c;
+                return [n.time * 1000, 1 / open, 1 / low, 1 / high, 1 / close, n.volume];
+            })
+            : candles;
+
         const closes = candles.map(c => getCandleClose(c) ?? 0);
-        const ama3Values = calculateAMA(closes, amaConfig);
+        const amaComputeValues = calculateAMA(amaComputeInverted ? closes.map(orientPrice) : closes, amaConfig);
         const atrPeriod = normalizeAtrPeriod(config.atrPeriod);
-        const atrs = computeATRSeriesNormalized(candles, atrPeriod);
+        const atrs = computeATRSeriesNormalized(atrCandles, atrPeriod);
 
         const allResults: VolatilityRow[] = [];
         for (let i = 0; i < candles.length; i++) {
             const { marketPrice, timestamp } = source.extractMarketPrice(candles[i]);
-            const amaPrice = ama3Values[i] ?? null;
+            // amaPrice/atr are compute-orientation (bot units) for the
+            // weightVariance ratio; ama3Price below is reciprocated back to
+            // display units for the price panel.
+            const amaComputePrice = amaComputeValues[i] ?? null;
+            const amaPrice = amaComputePrice == null || !amaComputeInverted
+                ? amaComputePrice
+                : orientPrice(amaComputePrice);
             const atr = atrs[i] ?? 0;
-            const weightVariance = amaPrice > 0 ? atr / amaPrice : 0;
+            const weightVariance = amaComputePrice > 0 ? atr / amaComputePrice : 0;
             const shift = computeShift(weightVariance, config.exponent, config.scaleX, config.threshold, config.clamp);
 
             allResults.push({
                 timestamp,
                 price: marketPrice,
                 ama3Price: amaPrice,
+                amaComputePrice,
                 atr,
                 weightVariance,
                 rawSymmetricDelta: shift.rawSymmetricDelta,
@@ -161,6 +197,8 @@ async function main() {
         const html = generateHTML({
             allResults,
             candles,
+            amaComputeMode,
+            atrCandles: amaComputeInverted ? atrCandles : undefined,
             volatilityThreshold: config.threshold,
             volatilityExponent: config.exponent,
             volatilityScaleX: config.scaleX,

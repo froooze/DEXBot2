@@ -466,7 +466,7 @@ Same pipeline and flags as `tv`; renders the ATR-based symmetric volatility
 research chart used to tune the dynamic-weight penalty. Research knobs
 (`--threshold`, `--atr-period`, `--exp`, `--scale-x`, `--clamp`) live on
 `analysis/analyze_volatility.js`.
-**Output:** `vol_<bot|pool_<id>|<a>_<b>>_1h_<N>m.html` (`_feed` for feed charts)
+**Output:** `vol_<bot|pool_<id>[_<bot>]|<a>_<b>[_<bot>]>_1h_<N>m.html` (`_feed` for feed charts; `[<bot>]` = auto-attached bot on pool/pair charts)
 ```bash
 dexbot vol <bot>
 dexbot vol 133 --month 6

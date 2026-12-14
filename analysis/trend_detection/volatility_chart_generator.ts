@@ -14,6 +14,7 @@ interface VolatilityRow {
     timestamp: string | number;
     price: number;
     ama3Price?: number | null;
+    amaComputePrice?: number | null;
     atr?: number;
     weightVariance?: number | null;
     rawSymmetricDelta?: number;
@@ -34,6 +35,14 @@ interface VolatilityChartInput {
     minWeight?: number;
     maxWeight?: number;
     candles?: unknown[];
+    // Pair orientation ('normal' | 'inverse' vs the payload prices) AMA/ATR
+    // were computed on — the attached bot's own orientation when reversed.
+    // In inverse mode amaComputePrice rows ride along as amaComputePrices
+    // and atrCandles carries the compute-orientation candle rows, so the
+    // in-page ATR/AMA recomputation stays in bot units while ama3Prices
+    // remains the display-reciprocated series.
+    amaComputeMode?: string;
+    atrCandles?: unknown[];
     [key: string]: unknown;
 }
 
@@ -57,8 +66,16 @@ function generateHTML(data: VolatilityChartInput, title = 'ATR Volatility Resear
     const dates = results.map((r: VolatilityRow, i: number) => toEpochSeconds(r.timestamp || Date.now(), i));
     const prices: (number | null)[] = results.map((r: VolatilityRow) => r.price);
     const ama3Prices = results.map((r: VolatilityRow) => r.ama3Price ?? null);
+    const amaComputeInverted = data.amaComputeMode === 'inverse';
+    // Embed the compute series only when rows actually carry it: an all-null
+    // array would be truthy in-page and silently blank the recomputation.
+    const hasAmaComputePrices = amaComputeInverted && results.some((r: VolatilityRow) => r.amaComputePrice != null);
+    const amaComputePrices: (number | null)[] | null = hasAmaComputePrices
+        ? results.map((r: VolatilityRow) => r.amaComputePrice ?? null)
+        : null;
     const baseVarianceSeries = results.map((r: VolatilityRow) => r.weightVariance ?? null);
     const candleRows = Array.isArray(data.candles) ? data.candles : [];
+    const atrCandleRows = amaComputeInverted && Array.isArray(data.atrCandles) ? data.atrCandles : null;
 
     const realBarCount = results.length;
     const lastDate = dates[dates.length - 1];
@@ -66,6 +83,7 @@ function generateHTML(data: VolatilityChartInput, title = 'ATR Volatility Resear
         dates.push(lastDate + (i * interval));
         prices.push(null);
         ama3Prices.push(null);
+        if (amaComputePrices) amaComputePrices.push(null);
         baseVarianceSeries.push(null);
     }
 
@@ -73,7 +91,10 @@ function generateHTML(data: VolatilityChartInput, title = 'ATR Volatility Resear
         dates,
         prices,
         ama3Prices,
+        amaComputePrices,
+        amaComputeMode: amaComputeInverted ? 'inverse' : 'normal',
         candles: candleRows,
+        atrCandles: atrCandleRows,
         atrPeriod: defaultAtrPeriod,
         varianceSeries: baseVarianceSeries,
         realBarCount,
@@ -217,6 +238,12 @@ function generateHTML(data: VolatilityChartInput, title = 'ATR Volatility Resear
         const SCALE_LOG_MIN = Math.log(${JSON.stringify(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MIN)});
         const SCALE_LOG_MAX = Math.log(${JSON.stringify(MARKET_ADAPTER.DYNAMIC_WEIGHT_VOLATILITY_SCALE_X_MAX)});
         const candleRows = Array.isArray(data.candles) ? data.candles : [];
+        // ATR/AMA recomputation runs in compute units when the chart was
+        // computed on the reversed bot orientation: atrCandles carries the
+        // inverted rows and amaComputePrices the compute AMA, while
+        // ama3Prices stays display-only. Normal mode: identical series.
+        const atrCandleRows = Array.isArray(data.atrCandles) ? data.atrCandles : candleRows;
+        const amaComputeSource = data.amaComputePrices || data.ama3Prices;
         const baseVarianceSeries = Array.isArray(data.varianceSeries) ? data.varianceSeries : [];
 
         let currentAtrPeriod = Math.max(${MARKET_ADAPTER.DYNAMIC_WEIGHT_ATR_PERIOD_MIN}, Math.min(${MARKET_ADAPTER.DYNAMIC_WEIGHT_ATR_PERIOD_MAX}, Math.round(data.atrPeriod ?? ${JSON.stringify(defaultAtrPeriod)})));
@@ -278,12 +305,12 @@ function generateHTML(data: VolatilityChartInput, title = 'ATR Volatility Resear
 
         /* Sync with market_adapter/core/strategies/atr/calculator.ts computeATRSeries() — injected above */
         function rebuildVarianceSeries() {
-            if (!candleRows.length) return baseVarianceSeries.slice();
+            if (!atrCandleRows.length) return baseVarianceSeries.slice();
 
-            const atrSeries = computeATRSeries(candleRows, currentAtrPeriod);
+            const atrSeries = computeATRSeries(atrCandleRows, currentAtrPeriod);
             const next = new Array(data.dates.length).fill(null);
             for (let i = 0; i < data.realBarCount; i++) {
-                const amaPrice = data.ama3Prices[i];
+                const amaPrice = amaComputeSource[i];
                 const atr = atrSeries[i] ?? 0;
                 next[i] = amaPrice > 0 ? atr / amaPrice : 0;
             }

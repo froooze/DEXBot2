@@ -140,9 +140,9 @@ function testAmaComputeOrientation() {
 function testPoolPairBotAttachIncludesDw() {
     // Pool/pair dw charts auto-attach the largest-funded bot trading the
     // pair (like tv) so the DW AMA preset + compute orientation are the
-    // bot's, not the AMA3-on-pool-orientation fallback. vol stays excluded.
+    // bot's, not the AMA3-on-pool-orientation fallback. vol attaches too.
     const chartSource = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'chart_command.js'), 'utf8');
-    assert.match(chartSource, /cmd === 'tv' \|\| cmd === 'dw'/, 'pool/pair bot attach covers dw');
+    assert.match(chartSource, /cmd === 'tv' \|\| cmd === 'dw' \|\| cmd === 'vol'/, 'pool/pair bot attach covers tv/dw/vol');
 }
 
 function testRunIsSharedPipeline() {

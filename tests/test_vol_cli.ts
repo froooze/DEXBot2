@@ -44,6 +44,54 @@ function testMonthFlagCanonicalWithAlias() {
     assert.throws(() => parseArgs(['A/B', '--month=-1'], 'vol'), /--month: invalid value/);
 }
 
+function testVolComputeOrientation() {
+    // The live adapter computes AMA + ATR in bot units (weightVariance =
+    // atr/amaPrice). When a bot is attached to pool-orientation candles the
+    // vol chart must compute there too: the payload carries the compute AMA
+    // and the inverted ATR candle rows, and the in-page recomputation must
+    // source from them (ama3Prices/candles stay display-only).
+    const { generateHTML } = require('../analysis/trend_detection/volatility_chart_generator');
+    const rows = [];
+    const displayCandles = [];
+    const atrCandles = [];
+    for (let i = 0; i < 12; i++) {
+        const display = 0.001 - i * 0.00005;
+        rows.push({
+            timestamp: 1700000000000 + i * 3600000,
+            price: display,
+            ama3Price: display,
+            amaComputePrice: 1 / display,
+            atr: 2,
+            weightVariance: 0.01,
+        });
+        displayCandles.push([1700000000000 + i * 3600000, display, display * 1.01, display * 0.99, display, 100]);
+        atrCandles.push([1700000000000 + i * 3600000, 1 / display, 1 / (display * 0.99), 1 / (display * 1.01), 1 / display, 100]);
+    }
+    const html = generateHTML({
+        allResults: rows,
+        candles: displayCandles,
+        amaComputeMode: 'inverse',
+        atrCandles,
+    }, 'Orientation Test');
+    const payload = JSON.parse(html.match(/<script id="payload" type="application\/json">([\s\S]*?)<\/script>/)[1]);
+    assert.strictEqual(payload.amaComputeMode, 'inverse');
+    assert.deepStrictEqual(
+        payload.amaComputePrices.slice(0, rows.length),
+        rows.map((r: { amaComputePrice: number }) => r.amaComputePrice),
+        'payload carries the compute-orientation AMA series',
+    );
+    assert.deepStrictEqual(payload.atrCandles, atrCandles, 'payload carries the compute-orientation ATR rows');
+    assert.deepStrictEqual(payload.candles, displayCandles, 'display candles stay in payload orientation');
+    assert.match(html, /data\.amaComputePrices \|\| data\.ama3Prices/, 'in-page variance source prefers the compute AMA');
+    assert.match(html, /data\.atrCandles/, 'in-page ATR recompute prefers the compute candle rows');
+
+    const normalHtml = generateHTML({ allResults: rows, candles: displayCandles }, 'Orientation Test');
+    const normalPayload = JSON.parse(normalHtml.match(/<script id="payload" type="application\/json">([\s\S]*?)<\/script>/)[1]);
+    assert.strictEqual(normalPayload.amaComputeMode, 'normal');
+    assert.strictEqual(normalPayload.amaComputePrices, null, 'normal mode embeds no duplicate compute series');
+    assert.strictEqual(normalPayload.atrCandles, null, 'normal mode embeds no duplicate ATR rows');
+}
+
 function testRunIsSharedPipeline() {
     const chartCommand = require('../scripts/chart_command');
     assert.strictEqual(typeof chartCommand.run, 'function', 'scripts/chart_command exports the shared run() pipeline');
@@ -143,6 +191,7 @@ async function testAnalyzerHonorsPipelineTitle() {
 async function run() {
     testParseArgsLabelsVol();
     testMonthFlagCanonicalWithAlias();
+    testVolComputeOrientation();
     testRunIsSharedPipeline();
     testVolRendersThroughVolatilityAnalyzer();
     await Promise.all([

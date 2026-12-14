@@ -130,8 +130,9 @@ const RENDERERS: Record<ChartCmd, ChartRenderer> = {
         cliTag: CLI_TAGS.volatility,
         usageBlurb: [
             'One-step volatility research chart: ATR-driven symmetric weight shift for dynamic weight.',
-            'A bot target feeds its resolved AMA config; research knobs (--threshold, --atr-period,',
-            '--exp, --scale-x, --clamp) stay on analysis/analyze_volatility.js.',
+            'A bot target (or a pool/pair auto-attached bot) feeds its resolved AMA config',
+            'and compute orientation; research knobs (--threshold, --atr-period, --exp,',
+            '--scale-x, --clamp) stay on analysis/analyze_volatility.js.',
         ],
     },
 };
@@ -153,7 +154,7 @@ function printUsage(cmd: ChartCmd = 'tv'): void {
     console.log('  --feed           Price-feed candles (MPA pairs; BTS/MPA or MPA/MPA cross)');
     console.log('  --pool           Force LP pool candles (errors when the pair has no pool)');
     console.log('  --book           Force order-book fill candles (--orderbook is an alias)');
-    console.log('  Note: pool/pair charts auto-attach the largest-funded bot trading the pair (tv/dw only); chart a bot directly for a specific one.');
+    console.log('  Note: pool/pair charts auto-attach the largest-funded bot trading the pair; chart a bot directly for a specific one.');
     if (cmd === 'tv') {
         console.log('  --serve [port]   (tv only) Local live-refresh server on 127.0.0.1: the in-chart Refresh button');
         console.log('                   re-runs this command to regenerate the HTML, then reloads the tab (default port 4173).');
@@ -450,20 +451,19 @@ async function run(cmd: ChartCmd, argv: string[] = process.argv.slice(2)): Promi
             }
         }
 
-        // ── Order-overlay bot for pool/pair charts (tv/dw only) ──────────────
+        // ── Order-overlay bot for pool/pair charts ───────────────────────────
         // A bot target already carries its botKey. Pool/pair targets resolve
-        // their assets above, so tv/dw auto-attach the bot trading that pair
-        // (either orientation — pool asset order often differs from the
-        // bot's, and reversed overlays are inverted into chart units by the
-        // tv renderer via --orders-invert). With several candidates the one
-        // using the most funds (deployed grid value) is the default; anyone
-        // wanting a specific bot charts that bot target directly. dw needs
-        // the same bot so its AMA preset and compute orientation match the
-        // live adapter (and tv) instead of the AMA3-on-pool-orientation
-        // fallback; vol keeps its previous no-bot behavior for pool/pair
-        // targets.
+        // their assets above, so every renderer auto-attaches the bot trading
+        // that pair (either orientation — pool asset order often differs from
+        // the bot's, and reversed overlays are inverted into chart units by
+        // the tv renderer via --orders-invert). With several candidates the
+        // one using the most funds (deployed grid value) is the default;
+        // anyone wanting a specific bot charts that bot target directly. dw
+        // and vol need the same bot so their AMA preset and compute
+        // orientation match the live adapter (and tv) instead of the
+        // AMA3-on-pool-orientation fallback.
         let overlayInverted = false;
-        if (!botHit && (cmd === 'tv' || cmd === 'dw')) {
+        if (!botHit && (cmd === 'tv' || cmd === 'dw' || cmd === 'vol')) {
             const candidates = findBotsTradingPair(assetA.symbol, assetB.symbol);
             if (candidates.length === 1) {
                 // Attach only when a persisted grid exists — otherwise the
