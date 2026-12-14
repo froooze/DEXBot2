@@ -2236,9 +2236,9 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
         // holds the numerics this context resolved to (a reload redefining
         // startPrice as a string mode must not strand omitted bounds).
         const recoveredPricing = pricingRecoveryForConfig(priorPricing, manager.config);
-        if ('startPrice' in recoveredPricing) manager.config.startPrice = recoveredPricing.startPrice as any;
-        if ('minPrice' in recoveredPricing) manager.config.minPrice = recoveredPricing.minPrice as any;
-        if ('maxPrice' in recoveredPricing) manager.config.maxPrice = recoveredPricing.maxPrice as any;
+        if ('startPrice' in recoveredPricing) manager.config.startPrice = recoveredPricing.startPrice as GridConfig['startPrice'];
+        if ('minPrice' in recoveredPricing) manager.config.minPrice = recoveredPricing.minPrice as GridConfig['minPrice'];
+        if ('maxPrice' in recoveredPricing) manager.config.maxPrice = recoveredPricing.maxPrice as GridConfig['maxPrice'];
         const mpRaw = manager.config.startPrice;
         // Raw operator mode for THIS call, propagated through the recenter
         // recursion: the recursive call starts from the derived numeric value,
@@ -2608,8 +2608,8 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
             && Number.isFinite(mp) && mp > 0
             && numericMinOk && numericMaxOk;
         const retryOnLivePool = async (): Promise<void> => {
-            manager.config.minPrice = configuredMinPrice as any;
-            manager.config.maxPrice = configuredMaxPrice as any;
+            manager.config.minPrice = configuredMinPrice;
+            manager.config.maxPrice = configuredMaxPrice;
             try {
                 return await initializeGrid(manager, {
                     ...options,
@@ -2623,8 +2623,8 @@ export async function initializeGrid(manager: OrderManagerLike, options: { skipL
                 });
             } catch (e) {
                 // Restore operator-config values only when retry failed.
-                manager.config.minPrice = configuredMinPrice as any;
-                manager.config.maxPrice = configuredMaxPrice as any;
+                manager.config.minPrice = configuredMinPrice;
+                manager.config.maxPrice = configuredMaxPrice;
                 throw e;
             }
         };

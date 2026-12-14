@@ -2134,7 +2134,7 @@ function considerDeferredHoldEscalation(bot: BotLike, strandedOrders: HeldChainO
     // dropped the request outright (skipped, not requeued into a follow-up),
     // un-consume it so the next maintenance cycle retries instead of
     // stranding the holds for the whole cooldown.
-    void Promise.resolve(fired as unknown).then((result: any) => {
+    void Promise.resolve(fired).then((result) => {
         if (result?.skipped && !result?.requeued && bot._lastDeferredHoldResyncAt === now) {
             bot._lastDeferredHoldResyncAt = lastAt;
         }
@@ -4610,7 +4610,7 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                             : [];
                         // Only escalate for stranded holds (out-of-rail/out-of-grid/no-genesis
                         // deferred) which reload intentionally keeps. Transient holds are excluded.
-                        reloadLeftUnhealedCondition = remaining.some((u: any) => isStrandedHoldOrder(u));
+                        reloadLeftUnhealedCondition = remaining.some((u) => isStrandedHoldOrder(u));
                         if (reloadLeftUnhealedCondition) {
                             bot._warn(`[RECOVERY] Reload left ${remaining.length} deferred hold(s) (stranded); escalating to full reset`);
                         }
@@ -4618,15 +4618,15 @@ function wireStructuralGridResyncRequest(bot: BotLike) {
                         const orders = bot.manager?.orders instanceof Map ? Array.from(bot.manager.orders.values()) : [];
                         const boundaryIdx = Number(bot.manager?.boundaryIdx);
                         const gapSlots = resolveGapSlots(bot.manager, bot.manager?._genesis?.gapSlots);
-                        const isOnChain = (o: any) => (o?.state === 'active' || o?.state === 'partial')
+                        const isOnChain = (o: ManagedOrder) => (o?.state === 'active' || o?.state === 'partial')
                             && Number(o?.size) > 0
                             && typeof o?.id === 'string' && o.id.startsWith('slot-')
                             && Boolean(o?.orderId);
-                        const activeBuys = orders.filter((o: any) => isOnChain(o) && o?.type === 'buy').length;
-                        const activeSells = orders.filter((o: any) => isOnChain(o) && o?.type === 'sell').length;
+                        const activeBuys = orders.filter((o) => isOnChain(o) && o?.type === 'buy').length;
+                        const activeSells = orders.filter((o) => isOnChain(o) && o?.type === 'sell').length;
                         const oneSideEmpty = activeBuys === 0 || activeSells === 0;
                         const slotPrices = orders
-                            .map((o: any) => Number(o?.price))
+                            .map((o) => Number(o?.price))
                             .filter((p: number) => Number.isFinite(p))
                             .sort((a: number, b: number) => a - b);
                         if (oneSideEmpty && Number.isFinite(boundaryIdx) && Number.isFinite(gapSlots) && slotPrices.length > 0) {

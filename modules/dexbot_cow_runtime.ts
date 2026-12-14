@@ -2271,8 +2271,8 @@ function considerGridPriceInvariantEscalation(bot: BotLike, slotId: unknown, pri
     // restore, every subsequent rejecting batch would re-enter here, and
     // the error log must stay throttled to the cooldown cadence even
     // though the escalation itself retries.
-    const prevAttemptAt = Number((bot as any)._lastGridPriceInvariantResyncAttemptAt) || 0;
-    (bot as any)._lastGridPriceInvariantResyncAttemptAt = now;
+    const prevAttemptAt = Number(bot._lastGridPriceInvariantResyncAttemptAt) || 0;
+    bot._lastGridPriceInvariantResyncAttemptAt = now;
 
     const expected = inv?.expected != null ? Number(inv.expected) : NaN;
     const actual = Number(price);
@@ -2293,9 +2293,9 @@ function considerGridPriceInvariantEscalation(bot: BotLike, slotId: unknown, pri
     // Same stamp discipline as the deferred-hold escalation: un-consume the
     // cooldown stamp if the handler dropped the request outright, so the
     // still-violating slot re-escalates on a later batch.
-    void Promise.resolve(fired as unknown).then((result: any) => {
-        if (result?.skipped && !result?.requeued && (bot as any)._lastGridPriceInvariantResyncAt === now) {
-            (bot as any)._lastGridPriceInvariantResyncAt = lastAt;
+    void Promise.resolve(fired).then((result) => {
+        if (result?.skipped && !result?.requeued && bot._lastGridPriceInvariantResyncAt === now) {
+            bot._lastGridPriceInvariantResyncAt = lastAt;
         }
     }).catch(() => { /* fireStructuralResync already logs scheduling failures */ });
     return streak;
