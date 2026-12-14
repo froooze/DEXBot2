@@ -127,7 +127,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
     const KAL_MS_MIN = 1,  KAL_MS_MAX = 2;
     const TH_MIN = 0,         TH_MAX = 0.25;
     const NZ_MIN = 0,         NZ_MAX = 0.25;
-    const KF_MIN = 0,         KF_MAX = 150;
+    const KF_MIN = 0,         KF_MAX = 125;
     const KFD_MIN = 1.0,      KFD_MAX = 3.0;
     const DSP_MIN = 0.25,     DSP_MAX = 4.0;
     const KDT_MIN = 0.25,     KDT_MAX = 3.0;
@@ -336,7 +336,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         .ctrl.kdt input[type="range"] { accent-color: #f78166; width: 80px; }
         .ctrl.kdt .val { color: #f78166; }
         .ctrl.kfs label { min-width: 20px; }
-        .ctrl.kfs input[type="range"] { accent-color: #ffab70; width: 80px; }
+        .ctrl.kfs input[type="range"] { accent-color: #ffab70; width: 80px; direction: rtl; }
         .ctrl.kfs .val { color: #ffab70; }
         .ctrl.ms-ama label { min-width: 32px; }
         .ctrl.ms-ama input[type="range"] { accent-color: #e3b341; width: 80px; }
@@ -440,7 +440,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
                 <div class="ctrl kfd"><label for="kfd-slider">kfd</label><input type="range" id="kfd-slider" min="${KFD_MIN * 100}" max="${KFD_MAX * 100}" value="${Math.round(defaultKalmanDispScaleMult * 100)}" title="Kalman displacement scale multiplier (${KFD_MIN}x to ${KFD_MAX}x)"><span class="val" id="kfd-value">${defaultKalmanDispScaleMult.toFixed(2)}x</span></div>
                 <div class="ctrl dsp"><label for="dsp-slider">dsp</label><input type="range" id="dsp-slider" min="${DSP_MIN * 100}" max="${DSP_MAX * 100}" value="${Math.round(defaultDispScaleMinPct * 100)}" title="Minimum displacement scale floor (${DSP_MIN}x to ${DSP_MAX.toFixed(1)}x)"><span class="val" id="dsp-value">${defaultDispScaleMinPct.toFixed(2)}x</span></div>
                 <div class="ctrl kdt"><label for="kdt-slider">kdt</label><input type="range" id="kdt-slider" min="${KDT_MIN * 100}" max="${KDT_MAX * 100}" value="${Math.round(defaultKalmanDispThresholdMult * 100)}" title="Kalman displacement threshold multiplier (${KDT_MIN}x to ${KDT_MAX}x)"><span class="val" id="kdt-value">${defaultKalmanDispThresholdMult.toFixed(2)}x</span></div>
-                <div class="ctrl kfs"><label for="kfs-slider">kfs</label><input type="range" id="kfs-slider" min="${KFS_MIN}" max="${KFS_MAX}" value="${defaultKalmanSmoothSpanPct}" title="Adaptive EMA span ratio (${KFS_MIN}% span / ${KFS_MAX}% span; floor fixed at 0)"><span class="val" id="kfs-value">${defaultKalmanSmoothSpanPct}%</span></div>
+                <div class="ctrl kfs"><label for="kfs-slider">kfs</label><input type="range" id="kfs-slider" min="${KFS_MIN}" max="${KFS_MAX}" value="${defaultKalmanSmoothSpanPct}" title="Adaptive EMA span ratio (${KFS_MIN}% span / ${KFS_MAX}% span; floor fixed at 0; slider reversed, right = smoother)"><span class="val" id="kfs-value">${defaultKalmanSmoothSpanPct}%</span></div>
                 <div class="ctrl cf"><label for="cf-slider">cf</label><input type="range" id="cf-slider" min="${CF_MIN}" max="${CF_MAX}" value="${defaultSignalConfirmBars}" title="Signal confirmation bars (0 disables latching; otherwise flips after N opposite echo bars)"><span class="val" id="cf-value">${defaultSignalConfirmBars}</span></div>
                 <div class="ctrl off"><label for="gain-slider">gain</label><input type="range" id="gain-slider" min="0" max="1000" value="${gainInitSlider}" title="Output gain/scale (${GAIN_MIN.toFixed(1)}-${GAIN_MAX.toFixed(1)}). Bonds offset cap = base×gain (gain=1 → cap ${MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP.toFixed(2)}, gain=2 → cap ${MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX.toFixed(2)}). Chart floor 0.5; live gain=0 disables dynamic weight."><span class="val" id="gain-value">${clampedGain.toFixed(3)}</span></div>
                 <div class="ctrl regime"><label for="regime-slider">regi</label><input type="range" id="regime-slider" min="0" max="${REGI_MAX * 100}" value="${regimeInitSlider}" title="Regime Sensitivity"><span class="val" id="regime-value">${defaultRegimeSensitivity.toFixed(2)}</span></div>

@@ -139,17 +139,17 @@ All panels share aligned vertical time grid lines, and the bottom output panel s
 ### Kalman Smoothing
 | Knob | Range | Default | Purpose |
 |------|-------|---------|---------|
-| **kf** | 0–150 | 75 | Sideways-regime Kalman smoothing blend (0 = raw velocity, 100 = full adaptive smoothing, 150 = over-weighted smoothing) |
+| **kf** | 0–125 | 75 | Sideways-regime Kalman smoothing blend (0 = raw velocity, 100 = full adaptive smoothing, 125 = over-weighted smoothing) |
 | **kfd** | 1–3x | 1.80x | Displacement scale multiplier for the adaptive smoothing confidence ramp |
 | **dsp** | 0.25–4x | 1.00x | Minimum displacement scale floor used by the Kalman confidence ramp |
 | **kdt** | 0.25–3x | 1.50x | Displacement threshold multiplier for when the adaptive EMA starts to loosen |
-| **kfs** | 25–125% | 75% | Adaptive EMA span ratio |
+| **kfs** | 25–125% | 75% | Adaptive EMA span ratio (slider reversed: right = smoother) |
 | **cf** | 0–5 | 0 | Signal confirmation bars for the latched/raw signal overlay |
 
 **Adaptive EMA (kf, kfs, kdt, kfd)**: When displacement is near equilibrium, the Kalman velocity is low-pass filtered more aggressively — trimming whipsaws in sideways chop while keeping fast reaction in trends. Behavior:
 - `kf = 0` → raw Kalman velocity (no smoothing)
 - `kf = 100` → full adaptive EMA result
-- `kf > 100` → pushes further toward the adaptive signal (up to 150)
+- `kf > 100` → pushes further toward the adaptive signal (up to 125)
 - `kf = 75` (default) → three quarters of the adaptive EMA, keeping the default closer to raw velocity and less laggy than full adaptive smoothing
 
 **dsp (displacement scale)**: Controls how fast displacement confidence saturates. Smaller values make it saturate faster (less displacement needed for full confidence); larger values require more displacement. The live default is `1.0` (`DYNAMIC_WEIGHT_DISP_SCALE_MIN_PCT`); neither the live adapter nor the chart clamps it above or below that, so the slider's `0.25` floor is usable in both.

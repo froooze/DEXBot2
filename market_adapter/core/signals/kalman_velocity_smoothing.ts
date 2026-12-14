@@ -39,7 +39,7 @@ interface KalmanHistoryPoint {
 }
 
 function resolveKalmanVelocitySmoothingConfig(config: KalmanVelocityConfig = {}, defaults: Partial<KalmanVelocityConfig> = {}) {
-    const blend = Math.max(0, Math.min(150, config.kalmanSmoothPct ?? defaults.kalmanSmoothPct ?? 75)) / 100;
+    const blend = Math.max(0, Math.min(125, config.kalmanSmoothPct ?? defaults.kalmanSmoothPct ?? 75)) / 100;
     const dispScale = Math.max(1.0, Math.min(3.0, config.kalmanDispScaleMult ?? defaults.kalmanDispScaleMult ?? 1.8));
     const dispThreshold = Math.max(0.25, Math.min(3.0, config.kalmanDispThresholdMult ?? defaults.kalmanDispThresholdMult ?? 1.5));
     const spanPct = Math.max(25, Math.min(125, config.kalmanSmoothSpanPct ?? defaults.kalmanSmoothSpanPct ?? 75));
