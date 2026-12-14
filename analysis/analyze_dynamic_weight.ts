@@ -29,6 +29,7 @@ import { PATHS } from '../modules/paths.js';
 import { writeChartFile, toFileUrl } from './chart_utils.js';
 import { CLI_TAGS, savedLine } from '../modules/cli_progress.js';
 import { getCandleClose } from './math_utils.js';
+import { loadBotMeta, resolveAmaComputeMode } from './bot_key_utils.js';
 import { listAvailableBots, type SourceConfig } from './resolve_source.js';
 import { baseAnalysisConfig, consumeCommonAnalysisArg, loadAnalysisCandles } from './analyze_args.js';
 
@@ -103,9 +104,24 @@ async function main() {
             return;
         }
 
-        const { source, amaConfig, amaKey, candles } = await loadAnalysisCandles(config);
+        const { source, botKey, amaConfig, amaKey, meta, candles } = await loadAnalysisCandles(config);
 
         const AMA_CONFIG = amaConfig;
+        // Compute orientation: the live adapter runs AMA/Kalman on the bot's
+        // own pair orientation. When a bot is attached to candles in the
+        // opposite (pool) orientation, compute there and reciprocate the AMA
+        // back for display — AMA on 1/price bends tighter/differently than on
+        // price, so the pool-orientation AMA lagged the live one (same fix
+        // the TradingView chart got via amaComputeMode). Hurst (log returns)
+        // and PE (ordinal patterns) are reciprocal-invariant, but they are
+        // fed the same compute price so every signal sees one series.
+        const chartMeta = meta as { assetA?: { symbol?: unknown; id?: unknown }; assetB?: { symbol?: unknown; id?: unknown } } | null;
+        const amaComputeMode = resolveAmaComputeMode(botKey ? loadBotMeta(botKey) : null, chartMeta);
+        const amaComputeInverted = amaComputeMode === 'inverse';
+        // Reciprocation is its own inverse, so this one helper converts both
+        // display→compute (inputs) and compute→display (the AMA series).
+        const orientPrice = (price: number): number =>
+            amaComputeInverted && Number.isFinite(price) && price > 0 ? 1 / price : price;
         if (!config.quiet) console.log(`[DynamicWeight] Loading candles from ${source.name}...`);
 
         // ── Kalman analysis ──────────────────────────────────────────────────
@@ -132,6 +148,7 @@ async function main() {
             hurst: number | null;
             pe: number | null;
             ama3Price?: number | null;
+            amaComputePrice?: number | null;
             atr?: number;
             weightVariance?: number;
             amaSlopePct?: number | null;
@@ -143,9 +160,12 @@ async function main() {
         const allResults: DynamicWeightResult[] = [];
         for (let i = 0; i < candles.length; i++) {
             const { marketPrice, timestamp } = source.extractMarketPrice(candles[i]);
-            const result = analyzer.update(marketPrice) as DynamicWeightResult;
-            const hurst = hurstAnalyzer.update(marketPrice);
-            const pe    = peAnalyzer.update(marketPrice);
+            // Signals run on the compute (bot) orientation; `price` below
+            // stays in display (payload) orientation for the price panel.
+            const computePrice = orientPrice(marketPrice);
+            const result = analyzer.update(computePrice) as DynamicWeightResult;
+            const hurst = hurstAnalyzer.update(computePrice);
+            const pe    = peAnalyzer.update(computePrice);
             result.timestamp = timestamp;
             result.price = marketPrice;
             result.hurst = hurst.isReady ? hurst.hurst : null;
@@ -155,7 +175,7 @@ async function main() {
 
         // ── AMA weight calculation ───────────────────────────────────────────
         const closes = candles.map(c => getCandleClose(c) ?? 0);
-        const amaValues = calculateAMA(closes, AMA_CONFIG);
+        const amaValues = calculateAMA(amaComputeInverted ? closes.map(orientPrice) : closes, AMA_CONFIG);
         // Precompute with the same window the chart will display: --lb outside
         // the slider range is clamped there, so it must be clamped here too or
         // the shipped slope payload describes a different window.
@@ -200,7 +220,14 @@ async function main() {
                 currentSlopePct: emaSlopeSeries[i],
             });
 
-            allResults[i].ama3Price = amaValues[i] ?? null;
+            // ama3Price is the display series (reciprocated back when the
+            // compute orientation is inverse); amaComputePrice keeps the
+            // bot-orientation series the slope/weight recomputation needs.
+            const amaComputePrice = amaValues[i] ?? null;
+            allResults[i].amaComputePrice = amaComputePrice;
+            allResults[i].ama3Price = amaComputePrice == null || !amaComputeInverted
+                ? amaComputePrice
+                : orientPrice(amaComputePrice);
             allResults[i].atr = atr;
             allResults[i].weightVariance = weightVariance;
             allResults[i].amaSlopePct = weights.slopePct;
@@ -214,6 +241,7 @@ async function main() {
             allResults,
             amaConfig: AMA_CONFIG,
             amaKey,
+            amaComputeMode,
             amaWeightConfig: {
                 ...AMA_WEIGHT_CONFIG,
                 lookbackBars: lbBars,

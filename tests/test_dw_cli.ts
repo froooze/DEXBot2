@@ -47,6 +47,104 @@ function testMonthFlagCanonicalWithAlias() {
     assert.throws(() => parseArgs(['A/B', '--month=-1']), /--month: invalid value/);
 }
 
+function testAmaComputeOrientation() {
+    // The live adapter runs AMA/Kalman on the bot's own pair orientation.
+    // When a bot is attached to candles in the opposite (pool) orientation,
+    // the DW analyzer must compute there (inverse) and reciprocate the AMA
+    // back for display; AMA on 1/price bends differently than on price, so
+    // pool-orientation computation lagged the live AMA badly.
+    const { resolveAmaComputeMode } = require('../analysis/bot_key_utils');
+    const chartMeta = { assetA: { symbol: 'TOKENA' }, assetB: { symbol: 'TOKENB' } };
+    assert.strictEqual(
+        resolveAmaComputeMode({ assetA: 'TOKENB', assetB: 'TOKENA' }, chartMeta),
+        'inverse',
+        'reversed bot orientation computes inverse',
+    );
+    assert.strictEqual(
+        resolveAmaComputeMode({ assetA: 'TOKENA', assetB: 'TOKENB' }, chartMeta),
+        'normal',
+        'same bot orientation computes normal',
+    );
+    assert.strictEqual(
+        resolveAmaComputeMode({ assetA: 'TOKENB', assetB: 'TOKENA' }, { assetA: 'TOKENA', assetB: 'TOKENB' }),
+        'inverse',
+        'bare-string asset meta also detects the reversed orientation',
+    );
+    assert.strictEqual(resolveAmaComputeMode(null, chartMeta), 'normal', 'no bot: payload orientation');
+    assert.strictEqual(
+        resolveAmaComputeMode({ assetA: 'TOKENB', assetB: 'TOKENA' }, null),
+        'normal',
+        'no chart meta: payload orientation',
+    );
+
+    // Generator payload: inverse mode embeds the compute-orientation AMA
+    // beside the display series, and the in-page slope/weight recomputation
+    // must source from the compute series (ama3Prices is display-only then).
+    const { generateHTML } = require('../analysis/trend_detection/dynamic_weight_chart_generator');
+    const rows = [];
+    for (let i = 0; i < 12; i++) {
+        const display = 0.001 - i * 0.00005;
+        rows.push({
+            timestamp: 1700000000000 + i * 3600000,
+            price: display,
+            ama3Price: display,
+            amaComputePrice: 1 / display,
+        });
+    }
+    const html = generateHTML({
+        allResults: rows,
+        amaConfig: { erPeriod: 781, fastPeriod: 5.2, slowPeriod: 71.5 },
+        amaComputeMode: 'inverse',
+    }, 'Orientation Test');
+    const payload = JSON.parse(html.match(/<script id="payload" type="application\/json">([\s\S]*?)<\/script>/)[1]);
+    assert.strictEqual(payload.amaComputeMode, 'inverse');
+    assert.deepStrictEqual(
+        payload.amaComputePrices.slice(0, rows.length),
+        rows.map((r: { amaComputePrice: number }) => r.amaComputePrice),
+        'payload carries the compute-orientation AMA series',
+    );
+    assert.deepStrictEqual(
+        payload.ama3Prices.slice(0, rows.length),
+        rows.map((r: { ama3Price: number }) => r.ama3Price),
+        'display AMA series stays in payload price units',
+    );
+    assert.match(html, /data\.amaComputePrices \|\| data\.ama3Prices/, 'in-page slope source prefers the compute series');
+
+    // Seed SMA line in inverse mode is the reciprocated compute-orientation
+    // SMA (mean of 1/price over the ER window), not the display-price SMA.
+    const expectedSeed = 1 / (rows.reduce((s: number, r: { price: number }) => s + 1 / r.price, 0) / rows.length);
+    assert.ok(
+        Math.abs(payload.amaSeedSmaLine[0] - expectedSeed) / expectedSeed < 1e-12,
+        'inverse seed SMA reciprocates the compute-orientation SMA',
+    );
+
+    // Inverse mode without compute rows must not embed an all-null compute
+    // series (truthy in-page, would blank the slope recomputation).
+    const bareRows = rows.map((r: { timestamp: number; price: number; ama3Price: number }) => ({
+        timestamp: r.timestamp, price: r.price, ama3Price: r.ama3Price,
+    }));
+    const bareHtml = generateHTML({
+        allResults: bareRows,
+        amaConfig: { erPeriod: 781, fastPeriod: 5.2, slowPeriod: 71.5 },
+        amaComputeMode: 'inverse',
+    }, 'Orientation Test');
+    const barePayload = JSON.parse(bareHtml.match(/<script id="payload" type="application\/json">([\s\S]*?)<\/script>/)[1]);
+    assert.strictEqual(barePayload.amaComputePrices, null, 'inverse mode without compute rows embeds no compute series');
+
+    const normalHtml = generateHTML({ allResults: rows, amaConfig: { erPeriod: 781, fastPeriod: 5.2, slowPeriod: 71.5 } }, 'Orientation Test');
+    const normalPayload = JSON.parse(normalHtml.match(/<script id="payload" type="application\/json">([\s\S]*?)<\/script>/)[1]);
+    assert.strictEqual(normalPayload.amaComputeMode, 'normal');
+    assert.strictEqual(normalPayload.amaComputePrices, null, 'normal mode embeds no duplicate compute series');
+}
+
+function testPoolPairBotAttachIncludesDw() {
+    // Pool/pair dw charts auto-attach the largest-funded bot trading the
+    // pair (like tv) so the DW AMA preset + compute orientation are the
+    // bot's, not the AMA3-on-pool-orientation fallback. vol stays excluded.
+    const chartSource = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'chart_command.js'), 'utf8');
+    assert.match(chartSource, /cmd === 'tv' \|\| cmd === 'dw'/, 'pool/pair bot attach covers dw');
+}
+
 function testRunIsSharedPipeline() {
     const chartCommand = require('../scripts/chart_command');
     assert.strictEqual(typeof chartCommand.run, 'function', 'scripts/chart_command exports the shared run() pipeline');
@@ -141,6 +239,8 @@ async function testUnknownFlagFailsWithDwUsage() {
 async function run() {
     testParseArgsLabelsDw();
     testMonthFlagCanonicalWithAlias();
+    testAmaComputeOrientation();
+    testPoolPairBotAttachIncludesDw();
     testRunIsSharedPipeline();
     testPipelineRunsQuietForAllChartCommands();
     await Promise.all([

@@ -81,7 +81,7 @@ node dist/analysis/analyze_dynamic_weight.js \
 
 Output: `analysis/charts/dynamic_weight_chart.html` (open in browser)
 
-`dexbot dw` writes an auto-named chart instead: `analysis/charts/dw_<bot|pool_<id>|<a>_<b>>_1h_<N>m.html`.
+`dexbot dw` writes an auto-named chart instead: `analysis/charts/dw_<bot|pool_<id>[_<bot>]|<a>_<b>[_<bot>]>_1h_<N>m.html` (`[<bot>]` = auto-attached bot on pool/pair charts).
 
 **Note**: Hurst requires 256 bars and PE requires 58 bars before their regime signals become active. The first portion of the chart will show the full weight without regime gating.
 

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { generateHTML } from './tradingview_uplot_chart_generator.js';
 import { resolveGridResetSimConfig, toGridSimPayload } from './grid_reset_config.js';
-import { resolveAmaConfig } from '../bot_key_utils.js';
+import { resolveAmaConfig, resolveAmaComputeMode } from '../bot_key_utils.js';
 import { MARKET_ADAPTER } from '../../modules/constants.js';
 import { loadCandleFile } from '../math_utils.js';
 import { getErrorMessage } from '../../modules/utils/errors.js';
@@ -17,7 +17,6 @@ import { loadAnalysisCandles } from '../analyze_args.js';
 import { writeChartFile, toFileUrl } from '../chart_utils.js';
 import { CLI_TAGS, savedLine } from '../../modules/cli_progress.js';
 import { PATHS } from '../../modules/paths.js';
-import { isSameAssetSymbol } from '../../modules/utils/asset_symbols.js';
 
 
 const DEFAULT_CHART_DIR = PATHS.ANALYSIS.CHARTS_DIR;
@@ -241,13 +240,7 @@ async function main() {
         // and reciprocates for the opposite view, so bending and range
         // scaling mirror instead of recomputing on the other orientation.
         const chartMeta = jsonMeta as { assetA?: { symbol?: unknown; id?: unknown }; assetB?: { symbol?: unknown; id?: unknown } } | null;
-        const chartRefA = chartMeta?.assetA?.symbol || chartMeta?.assetA?.id || null;
-        const chartRefB = chartMeta?.assetB?.symbol || chartMeta?.assetB?.id || null;
-        const amaComputeMode = (botMeta && chartRefA && chartRefB
-            && isSameAssetSymbol(botMeta.assetA, chartRefB)
-            && isSameAssetSymbol(botMeta.assetB, chartRefA))
-            ? 'inverse'
-            : 'normal';
+        const amaComputeMode = resolveAmaComputeMode(botMeta, chartMeta);
         const hasAmaGridPrice = AMA_KEYWORDS.has(String(botMeta?.gridPrice || '').trim().toLowerCase());
         // AMA is auto-enabled for gridPrice "ama"/"ama1-4" bots; there is no
         // CLI switch any more (the in-chart AMA toggle owns that choice).

@@ -9,7 +9,7 @@ import { parseJsonWithComments } from '../modules/order/utils/system.js';
 import { MARKET_ADAPTER } from '../modules/constants.js';
 import { loadMarketProfiles, findMarketProfile } from '../modules/market_profiles.js';
 import { isSameBotName, sanitizeKey } from '../modules/utils/sanitize_key.js';
-import { canonicalizeBotAssetSymbols } from '../modules/utils/asset_symbols.js';
+import { canonicalizeBotAssetSymbols, isSameAssetSymbol } from '../modules/utils/asset_symbols.js';
 // Single source of truth for bot keys (named AND unnamed bots) so analysis
 // tools resolve the same files production writes.
 import { createBotKey } from '../modules/account_orders.js';
@@ -503,6 +503,33 @@ function resolveAmaConfig(botKey: unknown): AmaConfig {
     return { erPeriod: builtin.erPeriod, fastPeriod: builtin.fastPeriod, slowPeriod: builtin.slowPeriod };
 }
 
+/**
+ * Orientation the AMA overlays/signals must be computed on for a chart whose
+ * candles are in `chartMeta`'s pair order: the bot's own orientation when the
+ * bot's assetA/B are reversed vs the chart candles ('inverse'), else the
+ * payload orientation ('normal'). The live adapter runs its AMA/Kalman on the
+ * bot orientation, and AMA is not reciprocal-invariant (ER/smoothing on
+ * 1/price bends differently), so computing on the pool orientation makes the
+ * researched AMA/slope lag the live one. Same rule the TradingView analyzer
+ * stamps as amaComputeMode; kept here so other analyzers share one definition.
+ */
+function resolveAmaComputeMode(
+    botMeta: BotEntry | null | undefined,
+    chartMeta: { assetA?: { symbol?: unknown; id?: unknown } | string; assetB?: { symbol?: unknown; id?: unknown } | string } | null | undefined,
+): 'normal' | 'inverse' {
+    // Asset nodes arrive as {symbol, id, ...} objects in candle-file meta
+    // but as bare symbol strings in some inline/assembled series meta.
+    const refOf = (node: { symbol?: unknown; id?: unknown } | string | undefined): unknown =>
+        typeof node === 'string' ? node || null : node?.symbol || node?.id || null;
+    const chartRefA = refOf(chartMeta?.assetA);
+    const chartRefB = refOf(chartMeta?.assetB);
+    return botMeta && chartRefA && chartRefB
+        && isSameAssetSymbol(botMeta.assetA, chartRefB)
+        && isSameAssetSymbol(botMeta.assetB, chartRefA)
+        ? 'inverse'
+        : 'normal';
+}
+
 function resolveAmaKey(botKey: unknown): string {
     const botMeta = loadBotMeta(botKey);
     if (!botMeta) return 'AMA3';
@@ -513,6 +540,6 @@ function resolveAmaKey(botKey: unknown): string {
     return 'AMA3';
 }
 
-export { loadBotSettings, sanitizeKey, computeBotKey, resolveBotKey, candleFileForBot, resolveCandleFile, loadBotMeta, getStoredBotAccountId, findBotKeyByAccountRef, persistBotAccountId, resolveAmaConfig, resolveAmaKey, isAccountIdRef, matchBotEntryTarget, matchBotAccountTarget, matchBotTargetIn }
+export { loadBotSettings, sanitizeKey, computeBotKey, resolveBotKey, candleFileForBot, resolveCandleFile, loadBotMeta, getStoredBotAccountId, findBotKeyByAccountRef, persistBotAccountId, resolveAmaConfig, resolveAmaKey, resolveAmaComputeMode, isAccountIdRef, matchBotEntryTarget, matchBotAccountTarget, matchBotTargetIn }
 export type { BotTargetKind, BotTargetMatch };
 

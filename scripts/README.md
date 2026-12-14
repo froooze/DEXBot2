@@ -451,7 +451,7 @@ the final chart link. An explicit `--book` disables this fallback.
 Same pipeline and flags as `tv`; renders the dynamic-weight research chart
 (AMA slope + Kalman blend, Hurst/PE regime gate). Research knobs (`--alpha`,
 `--gain`, `--dw`, `--lb`) live on `analysis/analyze_dynamic_weight.js`.
-**Output:** `dw_<bot|pool_<id>|<a>_<b>>_1h_<N>m.html` (`_feed` for feed charts)
+**Output:** `dw_<bot|pool_<id>[_<bot>]|<a>_<b>[_<bot>]>_1h_<N>m.html` (`_feed` for feed charts; `[<bot>]` = auto-attached bot on pool/pair charts)
 ```bash
 dexbot dw <bot>
 dexbot dw 133 --month 6

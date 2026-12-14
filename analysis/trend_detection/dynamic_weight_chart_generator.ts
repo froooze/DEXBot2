@@ -50,6 +50,7 @@ interface DynamicWeightRow {
     isReady?: boolean;
     signal?: string | null;
     ama3Price?: number | null;
+    amaComputePrice?: number | null;
 }
 
 interface DynWeightCfg {
@@ -76,6 +77,12 @@ interface DynamicWeightChartInput {
     marketAdapter?: DynWeightCfg;
     amaWeightConfig?: DynWeightCfg;
     amaConfig?: { erPeriod?: number; fastPeriod?: number; slowPeriod?: number };
+    // Pair orientation ('normal' | 'inverse' vs the payload prices) the AMA
+    // was computed on — the attached bot's own orientation when reversed.
+    // In inverse mode the compute-orientation AMA series rides along as
+    // amaComputePrices so the in-page slope/weight recomputation runs there
+    // while ama3Prices stays the display (reciprocated) series.
+    amaComputeMode?: string;
     alpha?: number;
     gain?: number;
     dispWeight?: number;
@@ -242,6 +249,13 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
     const signals            = results.map((r: DynamicWeightRow) => r.signal);
     const amaLabel           = data.amaKey || 'AMA3';
     const ama3Prices         = results.map((r: DynamicWeightRow) => r.ama3Price ?? null);
+    const amaComputeInverted = data.amaComputeMode === 'inverse';
+    // Embed the compute series only when rows actually carry it: an all-null
+    // array would be truthy in-page and silently blank the slope recomputation.
+    const hasAmaComputePrices = amaComputeInverted && results.some((r: DynamicWeightRow) => r.amaComputePrice != null);
+    const amaComputePrices: (number | null)[] | null = hasAmaComputePrices
+        ? results.map((r: DynamicWeightRow) => r.amaComputePrice ?? null)
+        : null;
     const defaultAmaKey = MARKET_ADAPTER.DEFAULT_AMA_KEY as keyof typeof MARKET_ADAPTER.AMAS;
     const amaErPeriod        = data.amaConfig?.erPeriod ?? MARKET_ADAPTER.AMAS[defaultAmaKey].erPeriod;
     const amaSlowPeriod      = data.amaConfig?.slowPeriod ?? MARKET_ADAPTER.AMAS[defaultAmaKey].slowPeriod;
@@ -255,12 +269,17 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         let seedCount = 0;
         for (let i = 0; i <= amaSeedWindowEnd; i++) {
             if (Number.isFinite(prices[i])) {
-                seedSum += prices[i] as number;
+                // In inverse mode the seed is the SMA of the compute series
+                // (1/price), reciprocated for display — not the SMA of the
+                // display prices (the two differ over a wide ER window).
+                const p = prices[i] as number;
+                seedSum += amaComputeInverted && p > 0 ? 1 / p : p;
                 seedCount++;
             }
         }
         if (seedCount > 0) {
-            const seedSma = seedSum / seedCount;
+            const computeSeed = seedSum / seedCount;
+            const seedSma = amaComputeInverted && computeSeed > 0 ? 1 / computeSeed : computeSeed;
             for (let i = 0; i <= amaSeedWindowEnd; i++) {
                 amaSeedSmaLine[i] = seedSma;
             }
@@ -282,6 +301,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         kalmanIsReady.push(null);
         signals.push(null);
         ama3Prices.push(null);
+        if (amaComputePrices) amaComputePrices.push(null);
         amaSeedSmaLine.push(null);
     }
 
@@ -461,7 +481,7 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         </div>
     </div>
 
-    <script id="payload" type="application/json">${serializeJsonForScript({ dates, prices, hurstArr, peArr, hurstSegments, peSegments, ama3Prices, amaSeedSmaLine, kalmanVelocityPctRaw, kalmanVelocityPct, kalmanDisplacementPct, kalmanIsReady, signals, alpha: defaultAlpha, gain: clampedGain, kalmanSmoothPct: defaultKalmanSmoothPct, kalmanDispScaleMult: defaultKalmanDispScaleMult, kalmanDispThresholdMult: defaultKalmanDispThresholdMult, kalmanSmoothSpanPct: defaultKalmanSmoothSpanPct, signalConfirmBars: defaultSignalConfirmBars, neutralZonePct: defaultNeutralZone, dispWeight: defaultDispWeight, amaMaxSlopePct: defaultAmaMaxSlopePct, kalmanMaxSlopePct: clampedKalMs, minOutputThreshold: defaultMinOutputThreshold, outputClamp: defaultOutputClamp, outputClampBase: defaultOutputClamp, outputClampMax: data.outputClampMax ?? ma.outputClampMax ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX, regimeSensitivity: defaultRegimeSensitivity, absoluteThreshold: defaultAbsoluteThreshold, lookbackBars, amaErPeriod, amaSlowPeriod, amaWarmupBars, amaSlopeReadyBars, realBarCount, amaSlopeLogMin: AMA_MS_LOG_MIN_N, amaSlopeLogMax: AMA_MS_LOG_MAX_N, kalSlopeLogMin: KAL_MS_LOG_MIN_N, kalSlopeLogMax: KAL_MS_LOG_MAX_N, lbLogMin: LB_LOG_MIN_N, lbLogMax: LB_LOG_MAX_N, sliderRanges: SLIDER_RANGES, amaSlopeEmaAlpha: clampedEma, dispScaleMinPct: defaultDispScaleMinPct, weightMin: MARKET_ADAPTER.DYNAMIC_WEIGHT_MIN_WEIGHT, weightMax: MARKET_ADAPTER.DYNAMIC_WEIGHT_MAX_WEIGHT, marketAdapter: ma, amaWeightConfig, hNodes: [0.5 + MARKET_ADAPTER.HURST_ZONE_BAND, 0.5, 0.5 - MARKET_ADAPTER.HURST_ZONE_BAND], pNodes: MARKET_ADAPTER.PE_NODES, regimeTable: MARKET_ADAPTER.REGIME_TABLE })}</script>
+    <script id="payload" type="application/json">${serializeJsonForScript({ dates, prices, hurstArr, peArr, hurstSegments, peSegments, ama3Prices, amaComputePrices, amaComputeMode: amaComputeInverted ? 'inverse' : 'normal', amaSeedSmaLine, kalmanVelocityPctRaw, kalmanVelocityPct, kalmanDisplacementPct, kalmanIsReady, signals, alpha: defaultAlpha, gain: clampedGain, kalmanSmoothPct: defaultKalmanSmoothPct, kalmanDispScaleMult: defaultKalmanDispScaleMult, kalmanDispThresholdMult: defaultKalmanDispThresholdMult, kalmanSmoothSpanPct: defaultKalmanSmoothSpanPct, signalConfirmBars: defaultSignalConfirmBars, neutralZonePct: defaultNeutralZone, dispWeight: defaultDispWeight, amaMaxSlopePct: defaultAmaMaxSlopePct, kalmanMaxSlopePct: clampedKalMs, minOutputThreshold: defaultMinOutputThreshold, outputClamp: defaultOutputClamp, outputClampBase: defaultOutputClamp, outputClampMax: data.outputClampMax ?? ma.outputClampMax ?? MARKET_ADAPTER.DYNAMIC_WEIGHT_ASYMMETRIC_OFFSET_CLAMP_MAX, regimeSensitivity: defaultRegimeSensitivity, absoluteThreshold: defaultAbsoluteThreshold, lookbackBars, amaErPeriod, amaSlowPeriod, amaWarmupBars, amaSlopeReadyBars, realBarCount, amaSlopeLogMin: AMA_MS_LOG_MIN_N, amaSlopeLogMax: AMA_MS_LOG_MAX_N, kalSlopeLogMin: KAL_MS_LOG_MIN_N, kalSlopeLogMax: KAL_MS_LOG_MAX_N, lbLogMin: LB_LOG_MIN_N, lbLogMax: LB_LOG_MAX_N, sliderRanges: SLIDER_RANGES, amaSlopeEmaAlpha: clampedEma, dispScaleMinPct: defaultDispScaleMinPct, weightMin: MARKET_ADAPTER.DYNAMIC_WEIGHT_MIN_WEIGHT, weightMax: MARKET_ADAPTER.DYNAMIC_WEIGHT_MAX_WEIGHT, marketAdapter: ma, amaWeightConfig, hNodes: [0.5 + MARKET_ADAPTER.HURST_ZONE_BAND, 0.5, 0.5 - MARKET_ADAPTER.HURST_ZONE_BAND], pNodes: MARKET_ADAPTER.PE_NODES, regimeTable: MARKET_ADAPTER.REGIME_TABLE })}</script>
 
     <script>
         const data = JSON.parse(document.getElementById('payload').textContent);
@@ -510,7 +530,11 @@ function generateHTML(data: DynamicWeightChartInput, title = 'Dynamic Weight Res
         const kalMsSliderToVal = (pos) => Math.exp(KAL_MS_LOG_MIN + (pos / 1000) * (KAL_MS_LOG_MAX - KAL_MS_LOG_MIN));
 
         let currentLookbackBars = data.lookbackBars ?? ${JSON.stringify(lookbackBars)};
-        const currentAmaSource = data.ama3Prices;
+        // Slope/weight recomputation runs on the compute orientation (the
+        // bot's own, amaComputePrices) when the AMA was computed inverted;
+        // ama3Prices is then the display-reciprocated series for the price
+        // panel only. Normal mode: both series are identical.
+        const currentAmaSource = data.amaComputePrices || data.ama3Prices;
         const LB_LOG_MIN = data.lbLogMin;
         const LB_LOG_MAX = data.lbLogMax;
         const lbSliderToVal = (pos) => Math.round(Math.exp(LB_LOG_MIN + (pos / 1000) * (LB_LOG_MAX - LB_LOG_MIN)));

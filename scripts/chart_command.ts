@@ -118,8 +118,9 @@ const RENDERERS: Record<ChartCmd, ChartRenderer> = {
         cliTag: CLI_TAGS.dynamicWeight,
         usageBlurb: [
             'One-step dynamic-weight research chart (AMA slope + Kalman, Hurst/PE regime gate).',
-            'A bot target feeds its resolved AMA config; research knobs (--alpha, --gain, --dw,',
-            '--lb) stay on analysis/analyze_dynamic_weight.js.',
+            'A bot target (or a pool/pair auto-attached bot) feeds its resolved AMA config',
+            'and compute orientation; research knobs (--alpha, --gain, --dw, --lb) stay on',
+            'analysis/analyze_dynamic_weight.js.',
         ],
     },
     vol: {
@@ -152,7 +153,7 @@ function printUsage(cmd: ChartCmd = 'tv'): void {
     console.log('  --feed           Price-feed candles (MPA pairs; BTS/MPA or MPA/MPA cross)');
     console.log('  --pool           Force LP pool candles (errors when the pair has no pool)');
     console.log('  --book           Force order-book fill candles (--orderbook is an alias)');
-    console.log('  Note: pool/pair charts auto-attach the largest-funded bot trading the pair (tv only); chart a bot directly for a specific one.');
+    console.log('  Note: pool/pair charts auto-attach the largest-funded bot trading the pair (tv/dw only); chart a bot directly for a specific one.');
     if (cmd === 'tv') {
         console.log('  --serve [port]   (tv only) Local live-refresh server on 127.0.0.1: the in-chart Refresh button');
         console.log('                   re-runs this command to regenerate the HTML, then reloads the tab (default port 4173).');
@@ -449,17 +450,20 @@ async function run(cmd: ChartCmd, argv: string[] = process.argv.slice(2)): Promi
             }
         }
 
-        // ── Order-overlay bot for pool/pair charts (tv only) ─────────────────
+        // ── Order-overlay bot for pool/pair charts (tv/dw only) ──────────────
         // A bot target already carries its botKey. Pool/pair targets resolve
-        // their assets above, so tv auto-attaches the bot trading that pair
+        // their assets above, so tv/dw auto-attach the bot trading that pair
         // (either orientation — pool asset order often differs from the
         // bot's, and reversed overlays are inverted into chart units by the
         // tv renderer via --orders-invert). With several candidates the one
         // using the most funds (deployed grid value) is the default; anyone
-        // wanting a specific bot charts that bot target directly. dw/vol
-        // keep their previous no-bot behavior for pool/pair targets.
+        // wanting a specific bot charts that bot target directly. dw needs
+        // the same bot so its AMA preset and compute orientation match the
+        // live adapter (and tv) instead of the AMA3-on-pool-orientation
+        // fallback; vol keeps its previous no-bot behavior for pool/pair
+        // targets.
         let overlayInverted = false;
-        if (!botHit && cmd === 'tv') {
+        if (!botHit && (cmd === 'tv' || cmd === 'dw')) {
             const candidates = findBotsTradingPair(assetA.symbol, assetB.symbol);
             if (candidates.length === 1) {
                 // Attach only when a persisted grid exists — otherwise the
@@ -478,7 +482,7 @@ async function run(cmd: ChartCmd, argv: string[] = process.argv.slice(2)): Promi
                     botMeta = picked.meta;
                     overlayInverted = picked.reversed === true;
                 } else {
-                    console.warn(`[${cmd}] Warning: ${candidates.length} bots trade ${assetA.symbol}/${assetB.symbol} (${candidates.map((c) => c.botKey).join(', ')}), none with a readable live grid to rank by funds; rendering without the order overlay (chart a bot directly for its overlay)`);
+                    console.warn(`[${cmd}] Warning: ${candidates.length} bots trade ${assetA.symbol}/${assetB.symbol} (${candidates.map((c) => c.botKey).join(', ')}), none with a readable live grid to rank by funds; rendering without an attached bot (chart a bot directly for its overlay and config)`);
                 }
             }
         }

@@ -10,7 +10,10 @@
  *
  * Data source: one or more `dw_pool_<id>_1h_<range>.html` charts. The chart's
  * embedded payload carries `prices` (closes) and `ama3Prices` (the production
- * AMA values), so no separate candle download is needed. Every candidate sees
+ * AMA values; when the chart was computed on the reversed bot orientation,
+ * `amaComputePrices` carries the compute-orientation series and `ama3Prices`
+ * is its display reciprocal — the benchmark slopes the compute series), so
+ * no separate candle download is needed. Every candidate sees
  * the identical Huber slope series produced by the canonical production
  * estimator; only the smoothing stage differs.
  *
@@ -129,7 +132,13 @@ function loadChart(file: string, lookbackOverride: number | null): ChartData {
     if (!m) throw new Error(`No embedded payload in ${file}`);
     const p = JSON.parse(m[1]);
     const prices = (p.prices ?? []).map(Number);
-    const ama = (p.ama3Prices ?? []).map(Number);
+    // Prefer the compute-orientation AMA when present: in inverse-mode dw
+    // charts ama3Prices is the display reciprocal, whose log-slope is the
+    // negated production slope.
+    const amaSource = Array.isArray(p.amaComputePrices) && p.amaComputePrices.length === prices.length
+        ? p.amaComputePrices
+        : p.ama3Prices;
+    const ama = (amaSource ?? []).map(Number);
     if (prices.length < 100 || ama.length !== prices.length) {
         throw new Error(`Unexpected payload series lengths in ${file}`);
     }
