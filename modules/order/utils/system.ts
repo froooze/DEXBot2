@@ -3187,7 +3187,7 @@ export async function applyGridDivergenceCorrections(manager: OrderManagerLike, 
     const { hasActionForOrder, removeActionsForOrder, optimizeRebalanceActions } = require('./validate') as {
         hasActionForOrder: (actions: CowAction[], actionType: string | null, orderRef: { id?: string | null; orderId?: string | null }) => boolean;
         removeActionsForOrder: (actions: CowAction[], actionType: string | null, orderRef: { id?: string | null; orderId?: string | null }) => void;
-        optimizeRebalanceActions: (actions: CowAction[], masterGrid: Map<string, ManagedOrder>, options?: { logger?: (msg: string, level?: string) => void; boundaryIdx?: number | null; gapSlots?: number; assets?: unknown }) => CowAction[];
+        optimizeRebalanceActions: (actions: CowAction[], masterGrid: Map<string, ManagedOrder>, options?: { logger?: (msg: string, level?: string) => void; boundaryIdx?: number | null; gapSlots?: number; assets?: unknown; dustThresholdPercent?: number }) => CowAction[];
     };
 
     // Phase 1: Pre-lock grid resizing using COW
@@ -3470,6 +3470,7 @@ export async function applyGridDivergenceCorrections(manager: OrderManagerLike, 
         // executor already handles rotation UPDATEs (newGridId + newPrice remap).
         const optimizedActions = optimizeRebalanceActions(actions, manager.orders, {
             logger: (msg: string, level?: string) => manager.logger?.log?.(msg, level),
+            dustThresholdPercent: manager.config?.gridLimits?.PARTIAL_DUST_THRESHOLD_PERCENTAGE,
             boundaryIdx: pendingBoundaryIdx ?? undefined,
             // Same absent-aware gap as the adopt/rotation classifier above:
             // a raw unpublished _gapSlots would skip the rotation fold.

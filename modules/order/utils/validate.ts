@@ -89,6 +89,7 @@ interface OptimizeActionsOptions {
     boundaryIdx?: number;
     gapSlots?: number;
     assets?: AssetPair | null;
+    dustThresholdPercent?: number;
     [key: string]: unknown;
 }
 
@@ -460,6 +461,38 @@ function clampRotationSizeForPartial(surplusMaster: ManagedOrder | null, holeSiz
 }
 
 /**
+ * Would the COW executor deterministically refuse a rotation at the clamped
+ * size? The executor validates every rotation UPDATE with
+ * `validateOrderSizeForExecution` (dexbot_cow_runtime.ts): the emitted size
+ * must clear the double-dust threshold of the DESTINATION order's ideal size
+ * (`action.order.idealSize || action.order.size`). A PARTIAL surplus clamped
+ * to a remainder below that threshold (the 5–10% dead zone: above the
+ * single-dust cancel threshold, below double-dust) therefore replays the
+ * same plan → skip → restore loop forever — the source stays live at its old
+ * slot (inside the gap band after the boundary crawl that created the
+ * surplus), GAP-EVAC re-plans the identical rotation, and the boundary
+ * freezes under `placed_order_in_band`. The planner must not emit a rotation
+ * its own executor is guaranteed to skip (same rule as COW-017 for dust
+ * holes): callers fall back to cancel + create at the full hole size.
+ *
+ * @param {number} clampedSize - Rotation size after the PARTIAL clamp
+ * @param {Object|null} holeOrder - Destination hole order (ideal/size basis)
+ * @param {number} [dustThresholdPercent] - Executor percent (default 5)
+ * @returns {{below: boolean, threshold: number, ideal: number}}
+ */
+function rotationBelowDoubleDust(clampedSize: number, holeOrder: ManagedOrder | null | undefined, dustThresholdPercent: number | undefined): { below: boolean; threshold: number; ideal: number } {
+    const ideal = toFiniteNumber((holeOrder as ManagedOrder | undefined)?.idealSize || (holeOrder as ManagedOrder | undefined)?.size);
+    if (!Number.isFinite(ideal) || ideal <= 0) return { below: false, threshold: 0, ideal: 0 };
+    const threshold = getDoubleDustThreshold(ideal, dustThresholdPercent);
+    const size = toFiniteNumber(clampedSize);
+    return {
+        below: Number.isFinite(size) && threshold > 0 && size < threshold,
+        threshold,
+        ideal,
+    };
+}
+
+/**
  * Stamp a rotation UPDATE as a gap-evacuation when plan-build geometry says
  * it moves a live order OUT of the gap band onto its rail. The stamp freezes
  * the boundary + gap width AT PLAN-BUILD TIME (B-stamp) so the COW executor's
@@ -677,6 +710,29 @@ function reconcileGrid(masterGrid: Map<string, ManagedOrder>, targetGrid: Map<st
             const hole = healthyHoles[i];
             const clampedSize = clampRotationSizeForPartial(surplus.master, hole.order.size, logger, hole.id);
 
+            // Sub-double-dust remainder (see rotationBelowDoubleDust): the
+            // executor would skip this rotation on every cycle and restore
+            // the source, stranding it forever (in the gap band when the
+            // surplus came from a PARTIAL fill the crawl bypassed). Cancel
+            // the remainder and create the hole at full size instead — the
+            // freed remainder funds the create in the same batch. The
+            // fallback marker lets the fresh-placement cancel guard in the
+            // COW wrapper defer the pair as one group.
+            const dust = rotationBelowDoubleDust(clampedSize, hole.order, dustThresholdPercent);
+            if (dust.below && surplus.master.orderId) {
+                if (logger) {
+                    logger(
+                        `[RECONCILE] Rotation ${surplus.id} -> ${hole.id} clamped to ${Format.formatAmount8(clampedSize)} ` +
+                        `below the double-dust threshold ${Format.formatAmount8(dust.threshold)} (ideal ${Format.formatAmount8(dust.ideal)}) — ` +
+                        `the executor would skip it every cycle; cancelling the remainder and creating the hole at full size instead`,
+                        'warn'
+                    );
+                }
+                actions.push({ type: COW_ACTIONS.CANCEL, id: surplus.id, orderId: surplus.master.orderId, reason: 'surplus-below-double-dust-rotation' });
+                actions.push({ type: COW_ACTIONS.CREATE, id: hole.id, order: hole.order, fallbackForCancelId: surplus.id });
+                continue;
+            }
+
             let rotation: CowAction = {
                 type: COW_ACTIONS.UPDATE,
                 id: surplus.id,
@@ -838,6 +894,23 @@ function optimizeRebalanceActions(actions: CowAction[], masterGrid: Map<string, 
 
         const createAction = remainingCreates.splice(bestIdx, 1)[0];
         const clampedSize = clampRotationSizeForPartial(masterOrder, toFiniteNumber(createAction?.order?.size), logger, createAction.id);
+        // Same executor mirror as pairRotations: folding this pair into a
+        // rotation whose clamped size is below the double-dust threshold
+        // would re-create the plan → skip → restore loop the planner just
+        // avoided. Keep the cancel + create pair unfolded.
+        const dust = rotationBelowDoubleDust(clampedSize, createAction?.order, options?.dustThresholdPercent);
+        if (dust.below) {
+            if (logger) {
+                logger(
+                    `[RECONCILE] Keeping cancel+create for ${cancelAction.id} -> ${createAction.id} unfolded: ` +
+                    `rotation size ${Format.formatAmount8(clampedSize)} is below the double-dust threshold ${Format.formatAmount8(dust.threshold)} (ideal ${Format.formatAmount8(dust.ideal)}) — the executor would skip the folded rotation every cycle`,
+                    'warn'
+                );
+            }
+            optimized.push(cancelAction);
+            optimized.push({ ...createAction, fallbackForCancelId: cancelAction.id });
+            continue;
+        }
         let rotation: CowAction = {
             type: COW_ACTIONS.UPDATE,
             id: cancelAction.id,

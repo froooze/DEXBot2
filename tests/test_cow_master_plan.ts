@@ -1023,6 +1023,143 @@ async function testCOW019_PartialRotationClampedToBookedRemainder() {
     console.log('✓ COW-019 passed');
 }
 
+/**
+ * COW-020: a PARTIAL surplus clamped into the 5–10% dead zone (above the
+ * single-dust cancel threshold, below the double-dust threshold of the hole
+ * ideal) must NOT be planned as a rotation — the COW executor refuses it in
+ * `validateOrderSizeForExecution` on every cycle, restores the source, and
+ * the identical plan (→ skip → restore) strands the source at its old slot
+ * forever (live incident: the residual sat inside the 4-slot gap band after
+ * the boundary crawl, GAP-EVAC re-planned the same rotation every sweep, the
+ * rail-derived boundary froze on `placed_order_in_band`).
+ *
+ * Fix: both rotation-pairing sites fall back to cancel + create at the full
+ * hole size when the clamped size is below the double-dust threshold.
+ * COW-019's above-threshold clamp (68% of hole) still rotates.
+ */
+async function testCOW020_SubDoubleDustPartialFallsBackToCancelCreate() {
+    console.log('\n[COW-020] Testing sub-double-dust PARTIAL rotation falls back to cancel+create...');
+
+    // Case A: reconcileGrid — PARTIAL remainder 0.9 against a 100 hole
+    // (double-dust = 10 at 5%; single-dust would be 5 — this remainder is
+    // even below single-dust, the strongest form of the dead zone).
+    const masterA = new Map([
+        ['slot-150', {
+            id: 'slot-150',
+            type: ORDER_TYPES.SELL,
+            state: ORDER_STATES.PARTIAL,
+            price: 1049,
+            size: 0.9,
+            orderId: '1.7.4101'
+        }],
+        ['slot-170', {
+            id: 'slot-170',
+            type: ORDER_TYPES.SELL,
+            state: ORDER_STATES.VIRTUAL,
+            price: 1069,
+            size: 0,
+            orderId: null
+        }]
+    ]);
+    const targetA = new Map([
+        ['slot-150', {
+            id: 'slot-150',
+            type: ORDER_TYPES.SELL,
+            state: ORDER_STATES.VIRTUAL,
+            price: 1049,
+            size: 0
+        }],
+        ['slot-170', {
+            id: 'slot-170',
+            type: ORDER_TYPES.SELL,
+            state: ORDER_STATES.ACTIVE,
+            price: 1069,
+            size: 100,
+            idealSize: 100
+        }]
+    ]);
+
+    const resultA = reconcileGrid(masterA, targetA, null, { dustThresholdPercent: 5 });
+    assert.strictEqual(resultA.actions.filter(a => a.type === 'update').length, 0,
+        'sub-double-dust remainder must not emit a rotation UPDATE the executor will skip every cycle');
+    const cancelsA = resultA.actions.filter(a => a.type === 'cancel');
+    assert.strictEqual(cancelsA.length, 1, 'the remainder surplus must be cancelled instead');
+    assert.strictEqual(cancelsA[0].id, 'slot-150');
+    assert.strictEqual(cancelsA[0].reason, 'surplus-below-double-dust-rotation');
+    const createsA = resultA.actions.filter(a => a.type === 'create');
+    assert.strictEqual(createsA.length, 1, 'the hole must be created at full size in the same plan');
+    assert.strictEqual(createsA[0].id, 'slot-170');
+    assert.strictEqual(createsA[0].order.size, 100, 'fallback CREATE carries the full hole size, not the remainder');
+    assert.strictEqual(createsA[0].fallbackForCancelId, 'slot-150',
+        'fallback CREATE links to its cancel so the fresh-placement guard defers the pair as one group');
+
+    // Case B: optimizeRebalanceActions — the cancel+create fold must not
+    // re-create the doomed rotation (the COW wrapper folds reconcile output).
+    const actionsB = [
+        { type: 'cancel', id: 'slot-150', orderId: '1.7.4101', reason: 'surplus-below-double-dust-rotation' },
+        { type: 'create', id: 'slot-170', order: { id: 'slot-170', type: ORDER_TYPES.SELL, price: 1069, size: 100, idealSize: 100 } }
+    ];
+    const masterB = new Map([
+        ['slot-150', {
+            id: 'slot-150',
+            type: ORDER_TYPES.SELL,
+            state: ORDER_STATES.PARTIAL,
+            price: 1049,
+            size: 0.9,
+            orderId: '1.7.4101'
+        }]
+    ]);
+    const resultB = optimizeRebalanceActions(actionsB, masterB, { dustThresholdPercent: 5 });
+    assert.strictEqual(resultB.filter(a => a.type === 'update').length, 0,
+        'optimize fold must keep a sub-double-dust pair unfolded (cancel + create)');
+    assert.strictEqual(resultB.filter(a => a.type === 'cancel').length, 1, 'cancel survives the fold');
+    assert.strictEqual(resultB.filter(a => a.type === 'create').length, 1, 'create survives the fold');
+
+    // Case C (control): a remainder ABOVE double-dust still rotates at the
+    // clamped size (COW-019 behavior unchanged).
+    const masterC = new Map([
+        ['slot-150', {
+            id: 'slot-150',
+            type: ORDER_TYPES.SELL,
+            state: ORDER_STATES.PARTIAL,
+            price: 1049,
+            size: 30,
+            orderId: '1.7.4101'
+        }],
+        ['slot-170', {
+            id: 'slot-170',
+            type: ORDER_TYPES.SELL,
+            state: ORDER_STATES.VIRTUAL,
+            price: 1069,
+            size: 0,
+            orderId: null
+        }]
+    ]);
+    const targetC = new Map([
+        ['slot-150', {
+            id: 'slot-150',
+            type: ORDER_TYPES.SELL,
+            state: ORDER_STATES.VIRTUAL,
+            price: 1049,
+            size: 0
+        }],
+        ['slot-170', {
+            id: 'slot-170',
+            type: ORDER_TYPES.SELL,
+            state: ORDER_STATES.ACTIVE,
+            price: 1069,
+            size: 100,
+            idealSize: 100
+        }]
+    ]);
+    const resultC = reconcileGrid(masterC, targetC, null, { dustThresholdPercent: 5 });
+    const updatesC = resultC.actions.filter(a => a.type === 'update');
+    assert.strictEqual(updatesC.length, 1, 'above-threshold remainder must still rotate (COW-019)');
+    assert.strictEqual(updatesC[0].newSize, 30, 'rotation stays clamped to the booked remainder');
+
+    console.log('✓ COW-020 passed');
+}
+
 async function runAllTests() {
     console.log('=== Copy-on-Write Master Plan Test Suite ===\n');
     
@@ -1048,6 +1185,7 @@ async function runAllTests() {
     await testCOW018c_PartialPreservePathNormalizesMalformedSize();
     await testCOW018d_ActiveOrderSizeUpdatedWithUpdateAction();
     await testCOW019_PartialRotationClampedToBookedRemainder();
+    await testCOW020_SubDoubleDustPartialFallsBackToCancelCreate();
     
     console.log('\n=== All COW tests passed! ===');
 }

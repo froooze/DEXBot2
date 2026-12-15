@@ -6064,8 +6064,22 @@ async function updateOrdersOnChainBatchCOWBody(
                 effectiveBoundary = railEffective;
             }
         } else if (railBoundary.reason) {
+            // Fail closed to the COMMITTED boundary, not the planned one:
+            // effectiveBoundary at this point is the plan/refill-hold value,
+            // and the rail gate just refused it (unsafe/crossed/over-ceiling).
+            // Keeping the planned value would commit exactly the boundary
+            // the gate declared unsafe — stranding the live order whose
+            // rotation this batch skipped (its restore is what the gate
+            // saw) and consuming the owed crawls as if the move had landed.
+            // The committed boundary strands strictly fewer orders by
+            // construction (it was valid when committed); crawls stay owed
+            // via boundaryHeld below and the next plan re-derives.
+            const committedBoundary = Format.toKnownNumber(bot.manager?.boundaryIdx);
+            if (Number.isFinite(committedBoundary)) {
+                effectiveBoundary = committedBoundary as number;
+            }
             bot.manager.logger.log(
-                `[COW] Boundary rail-derived: unusable (${railBoundary.reason}); keeping ${effectiveBoundary}`,
+                `[COW] Boundary rail-derived: unusable (${railBoundary.reason}); keeping committed ${effectiveBoundary} over planned ${workingBoundary}`,
                 'warn'
             );
         }

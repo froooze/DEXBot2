@@ -373,15 +373,25 @@ class COWRebalanceEngine {
         // construction has no remaining same-type hole to fold into — so no
         // needed repricing is discarded here. If a generator ever emits both,
         // the symptom is only a one-cycle repricing deferral.
+        // A sub-double-dust rotation fallback pairs a CANCEL on the surplus
+        // slot with a CREATE on the HOLE slot (different ids, linked by
+        // fallbackForCancelId): deferring only the cancel would mint the
+        // hole while the fresh source still lives. Drop the pair as one
+        // group, same as the same-slot type-mismatch pair above.
         const plannedActions: CowAction[] = deferredFreshCancelSlots.size > 0
-            ? (reconcileResult.actions as CowAction[]).filter((action) => !deferredFreshCancelSlots.has(String(action.id)))
+            ? (reconcileResult.actions as CowAction[]).filter((action) =>
+                !deferredFreshCancelSlots.has(String(action.id))
+                && !(action.type === COW_ACTIONS.CREATE
+                    && action.fallbackForCancelId
+                    && deferredFreshCancelSlots.has(String(action.fallbackForCancelId))))
             : reconcileResult.actions as CowAction[];
 
         const optimizedActions = optimizeRebalanceActions(plannedActions, masterGrid, {
             logger: (msg: string, level?: string) => this.logger?.log(msg, level),
             boundaryIdx: targetBoundary ?? undefined,
             gapSlots: gapSlots ?? undefined,
-            assets: this.assets
+            assets: this.assets,
+            dustThresholdPercent
         });
 
         // Stale-placement guard: drop placements crossing the plan's own
