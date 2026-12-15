@@ -56,9 +56,12 @@ const RANGE_SPAN_DEFAULT = 1.55;
 
 // AMA-Slope control row. Bounds are interpolated into the generated page and
 // reused by state hydration and both compute paths so the sliders cannot drift
-// from the selector markup. lb/EMA/maxS mirror the centralized DW chart range;
-// persist follows the bot editor; maxAsym is the chart exploration window,
-// with a local 0.55 chart cap and the production ceiling as backstop.
+// from the selector markup. lb/EMA mirror the centralized DW chart range;
+// persist follows the bot editor; maxS is a chart-only window (0.1-0.25,
+// decoupled from the shared DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN that still
+// governs live validation and the DW chart floor); maxAsym is the chart
+// exploration window, with a local 0.55 chart cap and the production ceiling
+// as backstop.
 const AS_LOOKBACK_MIN = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MIN;
 const AS_LOOKBACK_MAX = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS_MAX;
 const AS_EMA_MIN = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN;
@@ -67,9 +70,9 @@ const AS_EMA_MAX = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MAX;
 const AS_EMA_STEPS = 1000;
 const AS_PERSIST_MIN = MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS_MIN;
 const AS_PERSIST_MAX = MARKET_ADAPTER.AMA_SLOPE_PERSIST_BARS_MAX;
-const AS_MAX_S_MIN = MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN;
-const AS_MAX_S_MAX = 0.2;
-// Log-mapped maxS slider: position 0 = AS_MAX_S_MIN (0.075 %/bar), 1000 = 0.2 %/bar.
+const AS_MAX_S_MIN = 0.1;
+const AS_MAX_S_MAX = 0.25;
+// Log-mapped maxS slider: position 0 = AS_MAX_S_MIN (0.1 %/bar), 1000 = 0.25 %/bar.
 const AS_MAX_S_STEPS = 1000;
 const AS_ASYM_MIN = 0.15;
 const AS_ASYM_CHART_CAP = 0.55;

@@ -36,7 +36,7 @@ const gridSim = {
     lookbackBars: 12,
     emaAlpha: 0.1,
     slopePersistBars: 3,
-    maxSlopePct: 0.08,
+    maxSlopePct: 0.12,
     maxAsymmetryFactor: 0.4,
 };
 
@@ -74,7 +74,7 @@ check('third line exposes the five knobs with the requested bounds', () => {
     assert.ok(html.includes('logarithmic: left = 1 (off), right = 0.0206'), 'EMA knob documents the log range');
     assert.ok(html.includes('function asEmaToSlider(') && html.includes('function asSliderToEma('), 'log mapping helpers');
     assert.deepStrictEqual(slider('as-persist'), { min: 0, max: 10 });
-    // maxS position is log-mapped to DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN → 0.2 %/bar.
+    // maxS position is log-mapped 0.1 → 0.25 %/bar (chart-only knob window).
     assert.deepStrictEqual(slider('as-max-s'), { min: 0, max: 1000 });
     assert.ok(html.includes('Max slope %/bar used to scale the tilt, logarithmic'), 'maxS knob documents the log range');
     assert.ok(html.includes('function asMaxSToSlider(') && html.includes('function asSliderToMaxS('), 'maxS log mapping helpers');
@@ -85,7 +85,7 @@ check('third line exposes the five knobs with the requested bounds', () => {
 check('knob seeds come from the resolved gridSim config', () => {
     const html = render();
     const payload = JSON.parse(html.match(/<script id="payload" type="application\/json">([\s\S]*?)<\/script>/)![1]);
-    assert.deepStrictEqual(payload.amaSlopeKnobs, { lb: 12, ema: 0.1, persist: 3, maxS: 0.08, maxAsym: 0.4 });
+    assert.deepStrictEqual(payload.amaSlopeKnobs, { lb: 12, ema: 0.1, persist: 3, maxS: 0.12, maxAsym: 0.4 });
     assert.ok(/<input type="range" id="as-lb"[^>]*value="12"/.test(html), 'lookback slider seed');
     assert.ok(html.includes('id="as-ema-val"'), 'EMA value label');
 });
@@ -97,7 +97,7 @@ check('default markers and reset use constants, not the bot config', () => {
         lb: asConst('DYNAMIC_WEIGHT_AMA_LOOKBACK_BARS', 1, 24),
         ema: asConst('DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA', MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_SLOPE_EMA_ALPHA_MIN, 1),
         persist: asConst('AMA_SLOPE_PERSIST_BARS', 0, 10),
-        maxS: asConst('DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT', MARKET_ADAPTER.DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT_MIN, 0.2),
+        maxS: asConst('DYNAMIC_WEIGHT_AMA_MAX_SLOPE_PCT', 0.1, 0.25),
         maxAsym: asConst('ASYMMETRIC_BOUNDS_MAX_ASYMMETRY_FACTOR', 0.15, 0.55),
     });
     const defaults = payload.amaSlopeDefaults;
