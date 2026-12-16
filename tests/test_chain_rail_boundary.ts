@@ -147,8 +147,40 @@ run('CHAIN-8 a far stray riding a wholesale contradiction cannot cite itself as 
         ...[130, 131, 132, 133].map((idx) => ({ type: ORDER_TYPES.SELL, price: 100 + idx })),
     ]);
     assert.ok(result);
-    assert.strictEqual(result.topBuyIdx, 113, 'the rail extreme is the robust (quantile) rail top, not the stray');
+    assert.strictEqual(result.topBuyIdx, 113, 'the rail extreme is the contiguous-cluster top, not the stray');
     assert.strictEqual(result.boundaryIdx, 113);
+});
+
+run('CHAIN-9 small-N wholesale contradiction: isolated far stray is trimmed (buy and sell)', () => {
+    // Buys: all on wrong side, but 150 is an isolated far-high stray; the
+    // real rail cluster is [110,111].
+    const buyResult = deriveChainRailBoundary(railManager(61), [
+        ...[110, 111].map((idx) => ({ type: ORDER_TYPES.BUY, price: 100 + idx })),
+        { type: ORDER_TYPES.BUY, price: 250 }, // idx 150 — far stray
+    ]);
+    assert.ok(buyResult);
+    assert.strictEqual(buyResult.topBuyIdx, 111, 'small-N buy: far stray must not become the rail top');
+    assert.strictEqual(buyResult.boundaryIdx, 111);
+
+    // Two adjacent strays far above a real rail cluster must also be trimmed.
+    const adjacentStrays = deriveChainRailBoundary(railManager(61), [
+        ...[110, 111, 112, 113].map((idx) => ({ type: ORDER_TYPES.BUY, price: 100 + idx })),
+        { type: ORDER_TYPES.BUY, price: 250 }, // idx 150
+        { type: ORDER_TYPES.BUY, price: 251 }, // idx 151 (adjacent to 150, isolated from rail)
+    ]);
+    assert.ok(adjacentStrays);
+    assert.strictEqual(adjacentStrays.topBuyIdx, 113, 'adjacent stray pair must not become the rail top');
+    assert.strictEqual(adjacentStrays.boundaryIdx, 113);
+
+    // Sells: all on wrong side (below sellStart for boundary 200), but idx 30
+    // is an isolated far-low stray; the real rail cluster is [150,151].
+    const sellResult = deriveChainRailBoundary(railManager(200), [
+        { type: ORDER_TYPES.SELL, price: 130 }, // idx 30 — far stray below the real rail
+        ...[150, 151].map((idx) => ({ type: ORDER_TYPES.SELL, price: 100 + idx })),
+    ]);
+    assert.ok(sellResult);
+    assert.strictEqual(sellResult.botSellIdx, 150, 'small-N sell: far stray must not become the rail bottom');
+    assert.strictEqual(sellResult.boundaryIdx, 145, 'sell-only: boundary clamps to botSellIdx - gap - 1');
 });
 
 async function testReconcileAppliesCorrectionIntegration() {

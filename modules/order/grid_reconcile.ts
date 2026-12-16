@@ -338,21 +338,17 @@ export async function decideStartupGridAction({
  * load-bearing) and clamp the boundary into the range the rails allow:
  * `topBuyIdx <= boundary <= botSellIdx - gap - 1`.
  *
- * STRAY RULE (retrospective §9.10/P3 — "strays do not vote"): a minority
- * of orders resting across the boundary line are strays (a stranded
- * hold, a refused-commit adoption at an old level) and are ignored,
- * exactly like the COW rail clamp ignores master strays; only their
- * own-side remnants bound the range, which by construction cannot move
- * the boundary. When a strict MAJORITY of a side rests across the line
- * the boundary itself is wholesale contradicted — that side's robust
- * extreme (75th-percentile of the violating set, mirrored for sells)
- * bounds the range, so even a far stray riding on top of the wholesale
- * contradiction cannot cite itself as the rail. A repair that can cite
- * one stray order is not a repair; a majority is the evidence that
- * justifies this one. Crossed
- * rails (empty range: stranded/crossed orders own that repair), a
- * missing genesis, an unknown boundary, or no on-ladder chain orders
- * all fail soft to the current boundary.
+ * STRAY RULE (retrospective §9.10/P3 — "strays do not vote"): orders on
+ * the wrong side of the boundary are strays (a stranded hold, a
+ * refused-commit adoption at an old level). When own-side evidence
+ * exists, it defines the rail and wrong-side orders are ignored. When a
+ * side sits wholly on the wrong side (no own-side evidence, boundary
+ * wholesale-contradicted — the rebuild incident), that side's rail is the
+ * contiguous extreme of the violating set: an isolated far stray
+ * (separated from the rail cluster by a slot gap) is trimmed so it cannot
+ * cite itself as the rail. Crossed rails (empty range), missing
+ * genesis/boundary, or no on-ladder chain orders fail soft to the
+ * current boundary.
  */
 export function deriveChainRailBoundary(
     manager: OrderManagerLike | null | undefined,
@@ -396,34 +392,54 @@ export function deriveChainRailBoundary(
         const floorGap = Math.floor(gap);
         const ceiling = Math.max(0, levels.length - floorGap - 1);
         const sellStart = current + floorGap + 1;
-        // STRAY RULE: a strict majority resting across the boundary line
-        // bounds the range from that side's extreme; a minority is
-        // ignored and only own-side remnants bound (which cannot move
-        // the boundary). See the function doc.
+        // STRAY RULE (P3 "strays do not vote"): wrong-side orders are strays.
+        // Own-side evidence defines the rail; when the whole side is on the
+        // wrong side (wholesale contradiction), use the extreme of the largest
+        // contiguous cluster in the violating set (slot gap > STRAY_GAP breaks
+        // a cluster) so an isolated far stray cannot cite itself as the rail.
+        const STRAY_GAP = 3;
+        const largestCluster = (sorted: number[], preferLow: boolean): number[] => {
+            if (sorted.length === 0) return sorted;
+            let bestStart = 0;
+            let bestLen = 1;
+            let curStart = 0;
+            for (let i = 1; i <= sorted.length; i++) {
+                const gapBreak = i === sorted.length || (sorted[i] - sorted[i - 1]) > STRAY_GAP;
+                if (gapBreak) {
+                    const len = i - curStart;
+                    const better = len > bestLen || (len === bestLen && (preferLow ? curStart < bestStart : curStart > bestStart));
+                    if (better) { bestStart = curStart; bestLen = len; }
+                    curStart = i;
+                }
+            }
+            return sorted.slice(bestStart, bestStart + bestLen);
+        };
+
         let topBuyIdx: number | null = null;
         let lo = 0;
         if (buyIdxs.length > 0) {
             const violating = buyIdxs.filter((i) => i > current).sort((a, b) => a - b);
-            if (violating.length * 2 > buyIdxs.length) {
-                // Robust extreme: the 75th percentile of the violating set,
-                // not its max — a far stray riding on top of a wholesale
-                // contradiction must not cite itself as the rail either.
-                topBuyIdx = violating[Math.ceil((violating.length - 1) * 0.75)];
-                lo = topBuyIdx;
+            const own = buyIdxs.filter((i) => i <= current);
+            if (violating.length > own.length) {
+                // Majority on wrong side: boundary wholesale-contradicted.
+                // Prefer the lower cluster on tie (closer to boundary).
+                const cluster = largestCluster(violating, true);
+                topBuyIdx = cluster.length > 0 ? cluster[cluster.length - 1] : null;
             } else {
-                const own = buyIdxs.filter((i) => i <= current);
                 topBuyIdx = own.length > 0 ? Math.max(...own) : null;
-                lo = topBuyIdx !== null ? topBuyIdx : 0;
             }
+            lo = topBuyIdx !== null ? topBuyIdx : 0;
         }
         let botSellIdx: number | null = null;
         let hi = ceiling;
         if (sellIdxs.length > 0) {
             const violating = sellIdxs.filter((i) => i < sellStart).sort((a, b) => a - b);
-            if (violating.length * 2 > sellIdxs.length) {
-                botSellIdx = violating[Math.floor((violating.length - 1) * 0.25)];
+            const own = sellIdxs.filter((i) => i >= sellStart);
+            if (violating.length > own.length) {
+                // Prefer the higher cluster on tie (closer to sellStart).
+                const cluster = largestCluster(violating, false);
+                botSellIdx = cluster.length > 0 ? cluster[0] : null;
             } else {
-                const own = sellIdxs.filter((i) => i >= sellStart);
                 botSellIdx = own.length > 0 ? Math.min(...own) : null;
             }
             hi = botSellIdx !== null ? botSellIdx - floorGap - 1 : ceiling;
