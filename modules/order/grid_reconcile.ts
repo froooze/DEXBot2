@@ -10,13 +10,14 @@ import {
 } from './grid_reconcile_internal.js';
 import { ORDER_TYPES, ORDER_STATES } from '../constants.js';
 import { readOpenOrdersGuarded } from '../chain_orders.js';
-import { getAssetFeesSafe, pricesOnSameLevel, resolveGapSlots } from './utils/math.js';
+import { getAssetFeesSafe, pricesOnSameLevel, resolveGapSlots, slotIndexForPrice, priceForSlot, validatePersistedBoundary, boundaryMoveReducesStrands, BOUNDARY_REJECT_PLACED_IN_BAND } from './utils/math.js';
 import {
     isOrderPlaced, parseChainOrder, isOrderOnChain, findLiveOrderOwnerByChainId,
     chainOrderMatchesSlotWithTolerance,
     duplicateOrphanLogInfo, resolveEdgeCount,
-    reviveVirtualSlotFromChain, getLivePendingBroadcasts,
+    reviveVirtualSlotFromChain, getLivePendingBroadcasts, geometryTypeForSlotIndex,
 } from './utils/order.js';
+import { parseSlotIndex } from './utils/slot.js';
 import * as Format from './format.js';
 import { getErrorField, getErrorMessage } from '../utils/errors.js';
 import type { OrderManagerLike, ChainOrder, ChainOrdersLike, ManagedOrder, ParsedChainEntry, PendingPriceCorrection, GridConfig, LoggerLike, StartupCancelPlan, StartupUpdatePlan, StartupCreatePlan, PipelineSourceLike } from '../types.js';
@@ -318,6 +319,124 @@ export async function decideStartupGridAction({
 }
 
 /**
+ * Chain-rail boundary consistency for startup/rebuild reconcile.
+ *
+ * Phase-1 pairing is positional: the i-th unmatched chain order is
+ * re-priced onto the i-th desired slot picked from the boundary. That is
+ * only sound while the boundary is consistent with where the live chain
+ * rails actually rest. When it is not — the live incident being a rebuild
+ * whose boundary was anchored ~64 slots below the resting rails off a
+ * dust-fill pivot — the pairing rewrites every chain price by the anchor
+ * error (buys placed @5765 were relocated onto @4513 slots), and the
+ * cross-guard then refuses the opposite side's relocations, splitting
+ * the book between grid geometry and chain reality.
+ *
+ * The resting chain rails are the strongest geometry evidence available
+ * at this point (live money, already placed): map each side's chain
+ * prices onto the genesis ladder (in-rail, within one increment —
+ * `slotIndexForPrice` clamps out-of-rail prices, so both checks are
+ * load-bearing) and clamp the boundary into the range the rails allow:
+ * `topBuyIdx <= boundary <= botSellIdx - gap - 1`.
+ *
+ * STRAY RULE (retrospective §9.10/P3 — "strays do not vote"): a minority
+ * of orders resting across the boundary line are strays (a stranded
+ * hold, a refused-commit adoption at an old level) and are ignored,
+ * exactly like the COW rail clamp ignores master strays; only their
+ * own-side remnants bound the range, which by construction cannot move
+ * the boundary. When a strict MAJORITY of a side rests across the line
+ * the boundary itself is wholesale contradicted — that side's robust
+ * extreme (75th-percentile of the violating set, mirrored for sells)
+ * bounds the range, so even a far stray riding on top of the wholesale
+ * contradiction cannot cite itself as the rail. A repair that can cite
+ * one stray order is not a repair; a majority is the evidence that
+ * justifies this one. Crossed
+ * rails (empty range: stranded/crossed orders own that repair), a
+ * missing genesis, an unknown boundary, or no on-ladder chain orders
+ * all fail soft to the current boundary.
+ */
+export function deriveChainRailBoundary(
+    manager: OrderManagerLike | null | undefined,
+    parsedEntries: Array<{ type?: unknown; price?: unknown }> | null | undefined
+): { boundaryIdx: number; currentBoundaryIdx: number; lo: number; hi: number; topBuyIdx: number | null; botSellIdx: number | null; gapSlots: number } | null {
+    try {
+        if (!manager || !Array.isArray(parsedEntries) || parsedEntries.length === 0) return null;
+        const genesis = (manager as unknown as { _genesis?: { priceLevels?: unknown } | null })._genesis;
+        const levels = genesis?.priceLevels;
+        if (!genesis || !Array.isArray(levels) || levels.length === 0) return null;
+        const lo0 = Number(levels[0]);
+        const hi0 = Number(levels[levels.length - 1]);
+        if (!Number.isFinite(lo0) || !Number.isFinite(hi0) || hi0 <= 0) return null;
+        const gap = Number(resolveGapSlots(manager, (genesis as { gapSlots?: unknown }).gapSlots));
+        if (!Number.isFinite(gap) || gap < 0) return null;
+        const incrementPct = Math.abs(Number((manager as unknown as { config?: { incrementPercent?: unknown } })?.config?.incrementPercent));
+        const maxDrift = Number.isFinite(incrementPct) && incrementPct > 0 ? incrementPct / 100 : 0.005;
+        const g = genesis as Parameters<typeof slotIndexForPrice>[1];
+        const buyIdxs: number[] = [];
+        const sellIdxs: number[] = [];
+        for (const e of parsedEntries) {
+            if (!e || (e.type !== ORDER_TYPES.BUY && e.type !== ORDER_TYPES.SELL)) continue;
+            const price = Number(e.price);
+            if (!Number.isFinite(price) || price <= 0 || price < lo0 || price > hi0) continue;
+            let idx: number;
+            let level: number;
+            try {
+                idx = Number(slotIndexForPrice(price, g));
+                level = Number(priceForSlot(idx, g));
+            } catch { continue; }
+            if (!Number.isFinite(idx) || idx < 0 || !Number.isFinite(level) || level <= 0) continue;
+            if (Math.abs(level - price) / price > maxDrift) continue;
+            if (e.type === ORDER_TYPES.BUY) buyIdxs.push(idx);
+            else sellIdxs.push(idx);
+        }
+        if (buyIdxs.length === 0 && sellIdxs.length === 0) return null;
+        const currentRaw = (manager as unknown as { boundaryIdx?: unknown }).boundaryIdx;
+        if (currentRaw === null || currentRaw === undefined || (currentRaw as unknown) === '') return null;
+        const current = Number(currentRaw);
+        if (!Number.isFinite(current)) return null;
+        const floorGap = Math.floor(gap);
+        const ceiling = Math.max(0, levels.length - floorGap - 1);
+        const sellStart = current + floorGap + 1;
+        // STRAY RULE: a strict majority resting across the boundary line
+        // bounds the range from that side's extreme; a minority is
+        // ignored and only own-side remnants bound (which cannot move
+        // the boundary). See the function doc.
+        let topBuyIdx: number | null = null;
+        let lo = 0;
+        if (buyIdxs.length > 0) {
+            const violating = buyIdxs.filter((i) => i > current).sort((a, b) => a - b);
+            if (violating.length * 2 > buyIdxs.length) {
+                // Robust extreme: the 75th percentile of the violating set,
+                // not its max — a far stray riding on top of a wholesale
+                // contradiction must not cite itself as the rail either.
+                topBuyIdx = violating[Math.ceil((violating.length - 1) * 0.75)];
+                lo = topBuyIdx;
+            } else {
+                const own = buyIdxs.filter((i) => i <= current);
+                topBuyIdx = own.length > 0 ? Math.max(...own) : null;
+                lo = topBuyIdx !== null ? topBuyIdx : 0;
+            }
+        }
+        let botSellIdx: number | null = null;
+        let hi = ceiling;
+        if (sellIdxs.length > 0) {
+            const violating = sellIdxs.filter((i) => i < sellStart).sort((a, b) => a - b);
+            if (violating.length * 2 > sellIdxs.length) {
+                botSellIdx = violating[Math.floor((violating.length - 1) * 0.25)];
+            } else {
+                const own = sellIdxs.filter((i) => i >= sellStart);
+                botSellIdx = own.length > 0 ? Math.min(...own) : null;
+            }
+            hi = botSellIdx !== null ? botSellIdx - floorGap - 1 : ceiling;
+        }
+        if (lo > hi) return null;
+        const boundaryIdx = Math.max(0, Math.min(ceiling, Math.max(lo, Math.min(hi, current))));
+        return { boundaryIdx, currentBoundaryIdx: current, lo, hi, topBuyIdx, botSellIdx, gapSlots: floorGap };
+    } catch {
+        return null;
+    }
+}
+
+/**
  * Reconcile existing on-chain orders to a newly generated grid.
  *
  * Policy (per side):
@@ -477,6 +596,14 @@ export async function reconcileGridOrders({
         const chainBuys = parsedChain.filter((x) => x.parsed.type === ORDER_TYPES.BUY).map((x) => x.chain);
         const chainSells = parsedChain.filter((x) => x.parsed.type === ORDER_TYPES.SELL).map((x) => x.chain);
 
+        // Chain-rail boundary consistency (see deriveChainRailBoundary):
+        // evaluated against the post-placement snapshot, applied inside
+        // the Phase-1 lock below before any pairing reads the boundary.
+        const chainRailCorrection = deriveChainRailBoundary(
+            manager,
+            parsedChain.map((x) => ({ type: x.parsed.type, price: x.parsed.price }))
+        );
+
         // Start the broadcast region INSIDE the try so a throw releases the
         // placement lease in the catch below.
         regionStarted = typeof manager.startBroadcasting === 'function';
@@ -486,6 +613,81 @@ export async function reconcileGridOrders({
             throw new Error('manager._applyOrderUpdate is required for startup reconciliation');
         }
         const applyUpdate = manager._applyOrderUpdate.bind(manager);
+
+        // Apply the chain-rail correction before any window accounting or
+        // pairing reads the boundary: retype the virtual slots between the
+        // old and corrected geometry (placed slots keep their type — the
+        // SPREAD GUARD principle; the picker is geometry-filtered by index,
+        // and this reconcile re-prices placed orders itself), then publish
+        // the corrected boundary through the same restore write the load
+        // paths use.
+        if (chainRailCorrection && chainRailCorrection.boundaryIdx !== chainRailCorrection.currentBoundaryIdx) {
+            const target = chainRailCorrection.boundaryIdx;
+            const gapSlots = chainRailCorrection.gapSlots;
+            // FINAL GATE — the SAME validator the restore/commit/rail-clamp
+            // paths use (retrospective §9.10/P3): the correction may never
+            // legalize a boundary that strands a placed order inside the
+            // implied band. Dense ladders only (the validator's ceiling is
+            // array-derived; on a sparse map it would refuse everything),
+            // with the violation-reducing-repair allowance mirroring
+            // deriveRailBoundary. On a fresh rebuild every slot is virtual
+            // and the gate passes trivially; on a loaded grid whose placed
+            // orders the clamp would strand, the correction is skipped and
+            // the existing GAP-EVAC/COW machinery keeps ownership.
+            let correctionBlocked = false;
+            {
+                const slotsForGate = Array.from(manager.orders.values());
+                let maxSlotIdx: number | null = null;
+                for (const s of slotsForGate as Array<{ id?: unknown }>) {
+                    const parsed = parseSlotIndex(s?.id);
+                    if (parsed !== null && parsed !== undefined && Number.isFinite(Number(parsed))) {
+                        maxSlotIdx = maxSlotIdx === null ? Number(parsed) : Math.max(maxSlotIdx, Number(parsed));
+                    }
+                }
+                const dense = slotsForGate.length > 0 && maxSlotIdx !== null && Number(maxSlotIdx) === slotsForGate.length - 1;
+                if (dense) {
+                    const check = validatePersistedBoundary(target, slotsForGate, gapSlots);
+                    if (!check || check.ok !== true) {
+                        const repairsStrands = check?.reason === BOUNDARY_REJECT_PLACED_IN_BAND
+                            && boundaryMoveReducesStrands(chainRailCorrection.currentBoundaryIdx, target, slotsForGate, gapSlots);
+                        if (!repairsStrands) {
+                            correctionBlocked = true;
+                            logger?.log?.(
+                                `Startup reconcile: chain-rail boundary correction ${chainRailCorrection.currentBoundaryIdx} -> ${target} refused by the persisted-boundary gate (${check?.reason ?? 'unknown'}); keeping the current boundary`,
+                                'warn'
+                            );
+                        }
+                    }
+                }
+            }
+            for (const slot of correctionBlocked ? [] : manager.orders.values()) {
+                if (!slot || isOrderOnChain(slot)) continue;
+                const idx = parseSlotIndex(slot.id);
+                if (idx === null) continue;
+                const wantType = geometryTypeForSlotIndex(idx, target, gapSlots);
+                if (!wantType || slot.type === wantType) continue;
+                await applyUpdate({ ...slot, type: wantType }, 'startup-chain-rail-boundary', { skipAccounting: true });
+            }
+            if (!correctionBlocked) {
+                manager._restoreBoundary?.(target);
+                manager.notifyBoundaryUpdate?.(target);
+                // The pivot that anchored the contradicted boundary is part of
+                // the same bad geometry: left armed, its direction rule would
+                // make the startup picker skip every rail slot on the correct
+                // side of the last fill and fall through to the pre-correction
+                // levels — re-creating the relocation this correction exists
+                // to prevent. Live chain rails outrank it; drop it and let the
+                // guard re-arm on the next real fill.
+                manager._resetLastFillPivot?.('chain-rail boundary correction');
+                logger?.log?.(
+                    `Startup reconcile: boundary corrected ${chainRailCorrection.currentBoundaryIdx} -> ${target} from chain rails ` +
+                    `(topBuyIdx=${chainRailCorrection.topBuyIdx}, botSellIdx=${chainRailCorrection.botSellIdx}, allowed=[${chainRailCorrection.lo}, ${chainRailCorrection.hi}]); ` +
+                    `the previous boundary contradicted the resting chain orders and positional pairing would have relocated them by the anchor error; ` +
+                    `last-fill pivot cleared (it anchored the contradicted geometry)`,
+                    'warn'
+                );
+            }
+        }
 
         const chainIds = new Set<string>((Array.isArray(chainSnapshot) ? chainSnapshot : []).map(o => o?.id).filter((id): id is string => Boolean(id)));
         const chainOrderById = new Map<string, ChainOrder>();
