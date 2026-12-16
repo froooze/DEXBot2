@@ -103,6 +103,7 @@ interface EvaluateCommitOptions {
     currentVersion?: number;
     masterGrid?: Map<string, ManagedOrder> | null;
     comparePrecisions?: Record<string, number> | null;
+    skipDeltaEmpty?: boolean;
     [key: string]: unknown;
 }
 
@@ -1551,15 +1552,58 @@ function evaluateCommit(workingGrid: WorkingGrid | null | undefined, options: Ev
     }
 
     if (masterGrid && typeof workingGrid.buildDelta === 'function') {
-        const delta = workingGrid.buildDelta(masterGrid, {
-            precisions: opts.comparePrecisions || null
-        });
-        if (Array.isArray(delta) && delta.length === 0) {
+        // Guard: refuse commits that silently drop active on-chain order mappings.
+        // This catches stale working-grid snapshots (e.g. cloned before a prior
+        // commit swapped master) that would clobber live order tracking and turn
+        // subsequent fills into ORPHAN-FILLs.
+        // NOTE: this is a commit-time data guard (not a proof of intent). It only
+        // hard-rejects the unmodified-slot case; a modified slot that drops a live
+        // mapping without a real cancel/rotation is still possible.
+        const lostActive: string[] = [];
+        const modified = workingGrid.modified instanceof Set ? workingGrid.modified : new Set();
+        const activeOrderSlots = new Map<string, string>();
+        for (const [slotId, order] of workingGrid.grid.entries()) {
+            if (!order || !isOrderOnChain(order) || !order.orderId) continue;
+            activeOrderSlots.set(String(order.orderId), slotId);
+        }
+        for (const [slotId, masterOrder] of masterGrid.entries()) {
+            if (!masterOrder || !isOrderOnChain(masterOrder) || !masterOrder.orderId) continue;
+            const next = workingGrid.grid.get(slotId);
+            const nextOrderId = next?.orderId || null;
+            const nextOnChain = !!(next && isOrderOnChain(next) && nextOrderId);
+            if (nextOnChain && String(nextOrderId) === String(masterOrder.orderId)) continue;
+            // OrderId moved to another modified slot is legitimate (rotation).
+            const movedToSlot = activeOrderSlots.get(String(masterOrder.orderId));
+            if (movedToSlot && movedToSlot !== slotId && modified.has(movedToSlot)) continue;
+            // If the slot was not modified by this working grid, losing an active
+            // on-chain order is always suspicious (stale snapshot / clobber).
+            if (!modified.has(slotId)) {
+                lostActive.push(`${slotId}:${masterOrder.orderId}`);
+                continue;
+            }
+            // Modified slot: the batch may legitimately cancel/replace/move it.
+            // The unmodified case above is the stale-snapshot/clobber signature.
+        }
+        if (lostActive.length > 0) {
+            const sample = lostActive.slice(0, 5).join(', ');
             return {
                 canCommit: false,
-                reason: 'Delta empty at commit - nothing to commit',
-                level: 'debug'
+                reason: `Refusing working grid commit: would drop ${lostActive.length} active on-chain order mapping(s) (${sample})`,
+                level: 'error'
             };
+        }
+
+        if (!opts.skipDeltaEmpty) {
+            const delta = workingGrid.buildDelta(masterGrid, {
+                precisions: opts.comparePrecisions || null
+            });
+            if (Array.isArray(delta) && delta.length === 0) {
+                return {
+                    canCommit: false,
+                    reason: 'Delta empty at commit - nothing to commit',
+                    level: 'debug'
+                };
+            }
         }
     }
 

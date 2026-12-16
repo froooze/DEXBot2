@@ -6210,10 +6210,13 @@ async function updateOrdersOnChainBatchCOWBody(
         // on-chain state ahead of the grid.
         // NOTE: the commit-time evaluateCommit also rejects empty deltas; here
         // (pre-broadcast) that case is already covered by the operations.length
-        // guard above, so only staleness and version-mismatch are checked.
+        // guard above, so skip the delta-empty check but keep active-mapping
+        // loss detection against the current master grid.
         const preBroadcastGuard = evaluateCommit(workingGrid, {
             hasLock: false,
-            currentVersion: bot.manager._gridVersion
+            currentVersion: bot.manager._gridVersion,
+            masterGrid: bot.manager.orders,
+            skipDeltaEmpty: true
         });
         if (!preBroadcastGuard.canCommit) {
             // Bounded re-plan + proceed — policy documented on replanStaleBatch.
@@ -6261,7 +6264,9 @@ async function updateOrdersOnChainBatchCOWBody(
         if (preBroadcastWasFresh) {
             const postWaitGuard = evaluateCommit(workingGrid, {
                 hasLock: false,
-                currentVersion: bot.manager._gridVersion
+                currentVersion: bot.manager._gridVersion,
+                masterGrid: bot.manager.orders,
+                skipDeltaEmpty: true
             });
             if (!postWaitGuard.canCommit) {
                 bot.manager.logger.log(

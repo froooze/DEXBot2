@@ -288,6 +288,39 @@ async function testRejectsVersionMismatchWithoutCommit() {
     console.log('✓ COW-COMMIT-001 passed');
 }
 
+async function testRejectsCommitThatDropsUnmodifiedActiveOrder() {
+    console.log('\n[COW-COMMIT-021] rejects commit that drops unmodified active on-chain order mapping...');
+
+    const { manager, logs, getRecalcCount } = createManagerFixture();
+    // Clone master (has active slot-1 with orderId 1.7.100).
+    const workingGrid = new WorkingGrid(manager.orders, { baseVersion: 5 });
+
+    // Simulate stale/clobbered snapshot: slot becomes VIRTUAL with no orderId,
+    // but the working grid did NOT mark the slot as modified.
+    workingGrid.grid.set('slot-1', createOrder('slot-1', {
+        state: ORDER_STATES.VIRTUAL,
+        orderId: null,
+        size: 0
+    }));
+    // Intentionally do NOT touch workingGrid.modified.
+
+    (manager as any)._currentWorkingGridStack.push(workingGrid);
+    manager._rebalanceState = 'BROADCASTING';
+
+    await manager._commitWorkingGrid(workingGrid, workingGrid.getIndexes(), 0);
+
+    assert.strictEqual(manager.orders.get('slot-1').orderId, '1.7.100', 'master active orderId must remain unchanged');
+    assert.strictEqual(manager.orders.get('slot-1').state, ORDER_STATES.ACTIVE, 'master state must remain unchanged');
+    assert.strictEqual(manager._gridVersion, 5, 'grid version must not advance');
+    assert.strictEqual(getRecalcCount(), 0, 'fund recalculation must be skipped for rejected commit');
+    assert.strictEqual(manager._peekWorkingGrid(), null, 'working grid reference should be cleared');
+    assert.strictEqual(manager._rebalanceState, 'NORMAL', 'rebalance state should be reset');
+    assert(logs.some(l => String(l.msg).includes('drop 1 active on-chain order mapping')), 'should log active-order-loss refusal');
+    assert(!logs.some(l => String(l.msg).includes('Grid committed in')), 'must not log successful commit');
+
+    console.log('✓ COW-COMMIT-021 passed');
+}
+
 async function testNoPostCommitSideEffectsWhenDeltaEmpty() {
     console.log('\n[COW-COMMIT-002] skips post-commit side effects on empty delta...');
 
@@ -1796,6 +1829,7 @@ async function testBootstrapFundDriftEscalation() {
 async function run() {
     console.log('Running COW commit guard regression tests...');
     await testRejectsVersionMismatchWithoutCommit();
+    await testRejectsCommitThatDropsUnmodifiedActiveOrder();
     await testNoPostCommitSideEffectsWhenDeltaEmpty();
     await testExecuteBatchIfNeededSkipsEmptyActions();
     await testRejectsCreateOnOccupiedSlotBeforeBroadcast();

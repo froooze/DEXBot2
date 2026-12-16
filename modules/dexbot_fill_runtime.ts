@@ -481,6 +481,53 @@ async function processSweepOrphanFill(bot: BotLike, fill: unknown, fillOp: FillO
     } catch { /* attribution is best-effort: never block the credit */ }
     // `error` asks the caller for an open-orders sync as well as the parked
     // retry; the sync may book the same trade and mint its real counter.
+    //
+    // `applied` means we booked proceeds for an order that is no longer mapped
+    // in grid state (lost tracking). Accounting/pivot were recorded, but no
+    // normal rotation was placed; request one coordinated recovery so the grid
+    // is re-adopted/regenerated instead of waiting for drift to force a rebuild.
+    if (accountingResult.status === 'applied') {
+        const botAny = bot as any;
+        const mgr = botAny.manager as any;
+        if (botAny._orphanFillNeedsRecovery) {
+            // A structural resync is already in flight; still request open-orders
+            // sync fallback so this fill has a recovery path if the resync fails/defers.
+            return true;
+        }
+        const requestStructural = typeof mgr?.requestStructuralGridResync === 'function'
+            ? mgr.requestStructuralGridResync.bind(mgr)
+            : null;
+        const requestReset = typeof botAny._performGridResync === 'function'
+            ? botAny._performGridResync.bind(botAny)
+            : null;
+        if (requestStructural || requestReset) {
+            botAny._orphanFillNeedsRecovery = true;
+            void Promise.resolve().then(async () => {
+                try {
+                    (opts.logger ?? bot.manager?.logger)?.log?.(
+                        `[${opts.label}] Triggering grid resync to recover lost active-order tracking`,
+                        'warn'
+                    );
+                    if (requestStructural) {
+                        await requestStructural('orphan fill lost active-order tracking', { source: 'orphan-fill-lost-tracking' });
+                    } else if (requestReset) {
+                        await requestReset({ resetSource: 'orphan_fill_lost_tracking', skipIdle: true });
+                    }
+                } catch (err: unknown) {
+                    (opts.logger ?? bot.manager?.logger)?.log?.(
+                        `[${opts.label}] Recovery resync after orphan fill failed: ${getErrorMessage(err)}`,
+                        'warn'
+                    );
+                } finally {
+                    botAny._orphanFillNeedsRecovery = false;
+                }
+            });
+            // Structural resync is the single recovery mechanism when available.
+            return false;
+        }
+        // No resync hook available: ask caller for open-orders sync fallback.
+        return true;
+    }
     return accountingResult.status === 'missing_key' || accountingErrored;
 }
 
