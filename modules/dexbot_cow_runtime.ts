@@ -3257,18 +3257,28 @@ function resolveRefillBoundaryHold(
  * @returns Boundary implied by the rails, or null when no rail geometry is
  *   usable / the rails already cross (caller keeps the current value).
  */
+/**
+ * The one rail-geometry gap resolution: explicit gap first, then the genesis
+ * gap width (a restored manager can briefly hold a null _gapSlots while the
+ * genesis is set). Absent-aware — never collapses unknown to 0. Shared by
+ * deriveRailBoundary and the boundary-coherence sweep so both judge the same
+ * band the effective boundary was derived against.
+ */
+function resolveRailGapSlots(manager: unknown, gapSlots: unknown): number {
+    let rawGap = Format.toKnownNumber(gapSlots);
+    if (!Number.isFinite(rawGap)) {
+        rawGap = Format.toKnownNumber((manager as { _genesis?: { gapSlots?: unknown } })?._genesis?.gapSlots);
+    }
+    return rawGap;
+}
+
 export function deriveRailBoundary(
     manager: OrderManagerLike,
     opContexts: Iterable<unknown> | null | undefined,
     desiredBoundary: unknown,
     gapSlots: unknown
 ): { boundary: number | null; maxBuyIdx: number | null; minSellIdx: number | null; clamped: boolean; reason?: string } {
-    let rawGap = Format.toKnownNumber(gapSlots);
-    if (!Number.isFinite(rawGap)) {
-        // Fall back to the genesis gap width before giving up: a restored
-        // manager can briefly hold a null _gapSlots while the genesis is set.
-        rawGap = Format.toKnownNumber((manager as { _genesis?: { gapSlots?: unknown } })?._genesis?.gapSlots);
-    }
+    const rawGap = resolveRailGapSlots(manager, gapSlots);
     if (!Number.isFinite(rawGap) || rawGap < 0) {
         return { boundary: null, maxBuyIdx: null, minSellIdx: null, clamped: false, reason: 'no-gap' };
     }
@@ -6071,9 +6081,12 @@ async function updateOrdersOnChainBatchCOWBody(
             // the gate declared unsafe — stranding the live order whose
             // rotation this batch skipped (its restore is what the gate
             // saw) and consuming the owed crawls as if the move had landed.
-            // The committed boundary strands strictly fewer orders by
-            // construction (it was valid when committed); crawls stay owed
-            // via boundaryHeld below and the next plan re-derives.
+            // The committed boundary was valid when it committed, but it is
+            // NOT automatically strand-minimal for THIS batch: counter ops
+            // planned under the refused boundary would land in-band under
+            // the committed one. The boundary-coherence sweep below drops
+            // those destinations before broadcast; crawls stay owed via
+            // boundaryHeld below and the next plan re-derives.
             const committedBoundary = Format.toKnownNumber(bot.manager?.boundaryIdx);
             if (Number.isFinite(committedBoundary)) {
                 effectiveBoundary = committedBoundary as number;
@@ -6087,6 +6100,40 @@ async function updateOrdersOnChainBatchCOWBody(
         // whose target equals the effective value applied its crawls even when
         // the refill hold triggered (the counters carried the shift).
         boundaryHeld = effectiveBoundary !== workingBoundary;
+        // BOUNDARY COHERENCE SWEEP: the effective boundary above may differ
+        // from the boundary the plan was built against (refill hold,
+        // rail clamp, or the committed-boundary fallback when the rail gate
+        // refused). Built ops are not broadcast yet, so any CREATE/rotation
+        // whose destination now sits inside the committed spread band is
+        // dropped here instead of stranding on chain (see
+        // dropOpsLandingInCommittedBand). Dropped rotations restore
+        // source+dest from master; dropped creates lose their pending entry.
+        {
+            const coherenceSkippedIds = new Set<string>();
+            const coherenceCountRef = { count: 0 };
+            const coherence = dropOpsLandingInCommittedBand(bot, operations, opContexts, {
+                boundaryIdx: effectiveBoundary,
+                // Same input the rail gate consumed; both resolve the genesis
+                // gap fallback internally (one contract, no doubled fallback).
+                gapSlots: (bot.manager as { _gapSlots?: unknown })?._gapSlots,
+                batchPendingFps,
+                skippedUpdateSlotIds: coherenceSkippedIds,
+                skippedCreateSlotIds,
+                skippedUpdateCountRef: coherenceCountRef,
+            });
+            if (coherence.dropped.length > 0) {
+                skippedUpdateCount += coherenceCountRef.count;
+                if (coherenceSkippedIds.size > 0) {
+                    restoreSkippedUpdateSlotsInWorkingGrid(bot, workingGrid, coherenceSkippedIds, coherenceCountRef.count);
+                }
+                bot.manager.logger.log(
+                    `[COW] Boundary coherence: dropped ${coherence.dropped.length} op(s) landing inside the committed ` +
+                    `spread band (boundary ${effectiveBoundary}, planned ${workingBoundary}) before broadcast — ` +
+                    `the batch commits under the held boundary instead of stranding them in-band`,
+                    'warn'
+                );
+            }
+        }
         // Consecutive-hold tracking (INV-COW-007 visibility): escalate a
         // growing run — the grid is trailing the market and only fresh
         // fills unstick it. Cleared automatically on the first clean batch.
@@ -7416,6 +7463,203 @@ export function recordFinalGateMetric(bot: BotLike | null | undefined, kind: 'pi
 }
 
 /**
+ * The one op-context destination convention, shared by every pre-broadcast
+ * drop gate: a rotation's destination is `rotation.newGridId` and its source
+ * is `rotation.oldOrder.id`; a create's destination is `ctx.id || order.id`.
+ * Callers that need a dest-or-source slot (the final gate's action lookup)
+ * fall back dest→src themselves. Other kinds carry no destination.
+ */
+function opDestination(ctx: OpPhase): { destId: string | null; srcId: string | null; type: string | null } {
+    if (ctx.kind === 'rotation') {
+        const rot = (ctx.rotation || {}) as JsonObj;
+        return {
+            destId: (rot.newGridId as string | undefined) || null,
+            srcId: ((rot.oldOrder as JsonObj | undefined)?.id as string | undefined) || null,
+            type: (rot.type as string | undefined) || null
+        };
+    }
+    if (ctx.kind === 'create') {
+        return {
+            destId: (ctx.id as string | undefined) || ctx.order?.id || null,
+            srcId: null,
+            type: ctx.order?.type || null
+        };
+    }
+    return { destId: null, srcId: null, type: null };
+}
+
+/** One dropped op for compactDroppedOps: its pre-compaction index plus the
+ * slot facts the skipped-set bookkeeping needs (dest slotId; rotation srcId). */
+interface DroppedOpDescriptor {
+    index: number;
+    kind: string;
+    slotId: string | null;
+    srcId: string | null;
+}
+
+/**
+ * Shared drop plumbing for the pre-broadcast op gates (final pivot gate and
+ * the boundary-coherence sweep): compact operations/opContexts in lockstep
+ * without the dropped indexes, feed the skipped-set bookkeeping, and re-point
+ * THIS batch's pending-broadcast entries at their compacted positions.
+ *
+ * Lockstep keeps the two arrays aligned with each other, but the absolute
+ * indexes stored INSIDE pending entries are not rewritten by a compaction,
+ * so they must be remapped explicitly: an unremapped ctxIndex resolves to a
+ * SHIFTED context after the first drop (undefined at best, a DIFFERENT
+ * create's context at worst, which would let the uncertain-broadcast
+ * reconcile adopt a matched chain order into the wrong slot). Dropped
+ * rotations feed skippedUpdateSlotIds (source+dest, restored from master by
+ * the caller) and the skipped count; dropped creates feed
+ * skippedCreateSlotIds (refill-hold intersect) and lose their pending entry
+ * (match by slot only — entry.slotId is the narrowest predicate that cannot
+ * touch a sibling batch's entry for a different slot). Kept pending entries
+ * are identified by opts.batchPendingFps (entry.batchId is always null in
+ * production); an entry whose ctxIndex was dropped cannot be healed and is
+ * removed. Sibling batches' entries are never touched.
+ */
+function compactDroppedOps(
+    bot: BotLike,
+    operations: unknown[],
+    opContexts: OpPhase[],
+    dropped: DroppedOpDescriptor[],
+    opts: JsonObj = {}
+): void {
+    const dropIdx = new Set(dropped.map((d) => d.index));
+    const keptOps: unknown[] = [];
+    const keptCtxs: OpPhase[] = [];
+    const oldToNew = new Map<number, number>();
+    for (let i = 0, ni = 0; i < opContexts.length; i++) {
+        if (dropIdx.has(i)) continue;
+        oldToNew.set(i, ni);
+        ni++;
+        keptOps.push(operations[i]);
+        keptCtxs.push(opContexts[i]);
+    }
+    operations.length = 0;
+    operations.push(...keptOps);
+    opContexts.length = 0;
+    opContexts.push(...keptCtxs);
+    const skippedUpdateSlotIds = opts.skippedUpdateSlotIds as Set<string> | null | undefined;
+    const skippedCreateSlotIds = opts.skippedCreateSlotIds as Set<string> | null | undefined;
+    const countRef = opts.skippedUpdateCountRef as { count: number } | null | undefined;
+    try {
+        const pending = bot.manager?._pendingBroadcasts;
+        for (const d of dropped) {
+            if (d.kind === 'rotation') {
+                if (d.srcId && skippedUpdateSlotIds instanceof Set) skippedUpdateSlotIds.add(d.srcId);
+                if (d.slotId && skippedUpdateSlotIds instanceof Set) skippedUpdateSlotIds.add(d.slotId);
+                if (countRef && typeof countRef === 'object') countRef.count = (Number(countRef.count) || 0) + 1;
+            } else if (d.kind === 'create') {
+                if (d.slotId && skippedCreateSlotIds instanceof Set) skippedCreateSlotIds.add(d.slotId);
+                if (d.slotId && pending instanceof Map) {
+                    for (const [fp, entry] of pending) {
+                        if (entry?.slotId && entry.slotId === d.slotId) pending.delete(fp);
+                    }
+                }
+            }
+        }
+        if (pending instanceof Map && opts?.batchPendingFps instanceof Set) {
+            for (const fp of opts.batchPendingFps) {
+                const entry = pending.get(fp) as unknown as { ctxIndex?: unknown; opIndex?: unknown } | undefined;
+                if (!entry) continue; // dropped create: already removed by slot
+                const newCtx = oldToNew.get(Number(entry.ctxIndex));
+                if (newCtx == null) {
+                    // Referenced op was dropped (or the entry predates
+                    // lockstep indexing) — the index cannot be healed.
+                    pending.delete(fp);
+                    continue;
+                }
+                entry.ctxIndex = newCtx;
+                const newOp = oldToNew.get(Number(entry.opIndex));
+                entry.opIndex = newOp == null ? entry.opIndex : newOp;
+            }
+        }
+    } catch { /* restore bookkeeping is best-effort */ }
+}
+
+/**
+ * Boundary-coherence sweep: drop built CREATE/rotation ops whose destination
+ * lands strictly inside the spread band of the boundary that will ACTUALLY
+ * commit (`opts.boundaryIdx` — the effective boundary after the refill hold
+ * and the rail-derived gate), before broadcast.
+ *
+ * Why: a fill-driven plan is built against its PLANNED boundary (counter buys
+ * at planned-boundary slots, a stamped sell evacuation out of the implied
+ * band). The executor re-proves stamped evacuations under the LIVE committed
+ * boundary and may skip that one op as stale — after which the rail gate
+ * refuses the planned boundary (`placed_order_in_band` on the very order the
+ * skipped rotation would have vacated) and the commit falls back to the
+ * committed boundary. The surviving counter rotations were legal only under
+ * the planned boundary; broadcasting them under the committed one strands
+ * them inside the band (observed live: counter buys landed in the first
+ * band slots under the held boundary, collapsing the real spread well
+ * below target until GAP-EVAC rotated them back out).
+ * The rail gate runs post-build, so this sweep is the last pre-broadcast
+ * chance to restore batch coherence: ops landing in the committed band are
+ * dropped (rotations restore source+dest from master via the skipped-update
+ * sets; creates feed the skipped-create set and lose their pending entry),
+ * and the next plan re-derives from the held boundary.
+ *
+ * Coherent batches are untouched by construction: when the rail gate commits
+ * the planned/promoted boundary, every surviving counter destination is on
+ * its rail under that boundary (the clamp derives from those destinations),
+ * and evacuation destinations are rail slots under their stamp geometry.
+ *
+ * Compaction, pending remap and skipped-set bookkeeping are shared with
+ * runFinalPivotGate via compactDroppedOps. Cancel and size-update ops never
+ * move an order onto a slot, so they are never dropped here. Absent-aware
+ * fail-open: unknown boundary/gap means no band can be judged, so every op
+ * is kept (same contract and genesis gap fallback as deriveRailBoundary,
+ * whose effective boundary this sweep judges against).
+ */
+export function dropOpsLandingInCommittedBand(
+    bot: BotLike,
+    operations: unknown[],
+    opContexts: OpPhase[],
+    opts: JsonObj = {}
+): { dropped: Array<{ kind: string; slotId: string; srcId: string | null; idx: number; type: string | null }> } {
+    let dropped: Array<{ kind: string; slotId: string; srcId: string | null; idx: number; type: string | null }> = [];
+    let compacted = false;
+    try {
+        if (!Array.isArray(operations) || !Array.isArray(opContexts) || operations.length === 0) return { dropped };
+        const boundary = Format.toKnownNumber(opts.boundaryIdx);
+        const gapRaw = resolveRailGapSlots(bot.manager, opts.gapSlots);
+        if (!Number.isFinite(boundary) || !Number.isFinite(gapRaw) || gapRaw < 0) return { dropped };
+        const gap = Math.floor(gapRaw);
+        const descriptors: DroppedOpDescriptor[] = [];
+        for (let i = 0; i < opContexts.length; i++) {
+            const ctx = opContexts[i];
+            if (!ctx || (ctx.kind !== 'rotation' && ctx.kind !== 'create')) continue;
+            const { destId, srcId, type } = opDestination(ctx);
+            const idx = parseSlotIndex(destId);
+            if (idx === null || idx === undefined || !Number.isFinite(Number(idx))) continue;
+            if (!isSlotIndexInGapBand(Number(idx), boundary, gap)) continue;
+            descriptors.push({ index: i, kind: String(ctx.kind), slotId: String(destId), srcId });
+            dropped.push({ kind: String(ctx.kind), slotId: String(destId), srcId, idx: Number(idx), type });
+            try {
+                bot.manager?.logger?.log?.(
+                    `[COW] Boundary coherence: dropping ${ctx.kind} landing ${String(destId)} (${type ?? '?'} idx ${Number(idx)}) ` +
+                    `inside the committed spread band (boundary ${boundary}, gap ${gap}) — its legality depended on a planned ` +
+                    `boundary this batch is not committing; next plan re-evaluates`,
+                    'warn'
+                );
+            } catch { /* logging is best-effort */ }
+        }
+        if (descriptors.length === 0) return { dropped };
+        compactDroppedOps(bot, operations, opContexts, descriptors, opts);
+        compacted = true;
+    } catch {
+        // Best-effort, but never REPORT drops that were not compacted out:
+        // the caller restores slots for reported drops, and restoring while
+        // the op still broadcasts would split snapshot from chain. A throw
+        // before compaction therefore reports an untouched batch.
+        if (!compacted) dropped = [];
+    }
+    return { dropped };
+}
+
+/**
  * Final pre-broadcast pivot gate: re-check BUILT ops against a re-refreshed
  * pivot RIGHT BEFORE broadcast.
  *
@@ -7458,21 +7702,9 @@ export function recordFinalGateMetric(bot: BotLike | null | undefined, kind: 'pi
  *   - size-update ops are NEVER gated (same-price, no repricing).
  *   - cancel ops are NEVER gated or dropped.
  *
- * Stale-index hygiene: recordPendingBroadcast stores opIndex/ctxIndex
- * against the build-time arrays. Dropped CREATEs must have their pending
- * entries removed (else the reconcile path adopts a broadcast that never
- * shipped), and KEPT entries must have their stored indexes REMAPPED: a
- * lockstep compaction keeps operations/opContexts aligned with each other,
- * but the absolute indexes stored inside the pending entries are not
- * rewritten by it — after the first drop, an unremapped ctxIndex resolves
- * to a shifted position (undefined at best, a DIFFERENT create's context at
- * worst, which would let adoptMatchedEntries synchronize the wrong slot
- * with a matched chain order). The gate therefore builds an old→new index
- * map during compaction and remaps/removes entries identified by
- * opts.batchPendingFps (the fingerprints THIS batch recorded — entry.batchId
- * is always null in production, so it cannot discriminate). Sibling
- * batches' entries are never touched (their indexes refer to their own
- * build-time arrays).
+ * Stale-index hygiene (pending-entry removal/remap on compaction) lives in
+ * the shared compactDroppedOps — the one implementation both pre-broadcast
+ * drop gates use; see its contract.
  *
  * @param {import('./dexbot_class.js').DEXBot} bot
  * @param {Array} operations - Built chain ops (mutated in place on drop)
@@ -7560,9 +7792,10 @@ function runFinalPivotGate(bot: BotLike, operations: unknown[], opContexts: OpPh
             let slotId: string | null = null;
             let action: CowAction | null = null;
             if (ctx.kind === 'create') {
-                slotId = (ctx.id as string | undefined) || ctx.order?.id || null;
+                const dest = opDestination(ctx);
+                slotId = dest.destId;
                 price = Number(ctx.order?.price);
-                type = ctx.order?.type || null;
+                type = dest.type;
                 action = (slotId && actionBySlot.get(slotId)) || null;
                 // Spread-correction CREATE bypass (mirrors the build loop:
                 // per-action origin, batch origin as back-compat fallback).
@@ -7575,9 +7808,10 @@ function runFinalPivotGate(bot: BotLike, operations: unknown[], opContexts: OpPh
                 }
             } else if (ctx.kind === 'rotation') {
                 const rot = (ctx.rotation || {}) as JsonObj;
-                slotId = (rot.newGridId as string | undefined) || (rot.oldOrder as JsonObj | undefined)?.id as string | undefined || null;
+                const dest = opDestination(ctx);
+                slotId = dest.destId || dest.srcId;
                 price = Number(rot.newPrice);
-                type = (rot.type as string | undefined) || null;
+                type = dest.type;
                 // Rotation UPDATEs are keyed by DESTINATION slot (the
                 // emitted price is the destination's level) — EXCEPT the
                 // same-slot size-only form (no newGridId, or newGridId ===
@@ -7588,9 +7822,8 @@ function runFinalPivotGate(bot: BotLike, operations: unknown[], opContexts: OpPh
                 // origin stamp — fall back to the source id before
                 // judging the bypass.
                 action = (slotId && actionBySlot.get(slotId)) || null;
-                if (!action) {
-                    const srcId = ((rot.oldOrder as JsonObj | undefined)?.id as string | undefined) || null;
-                    if (srcId) action = actionBySlot.get(srcId) || null;
+                if (!action && dest.srcId) {
+                    action = actionBySlot.get(dest.srcId) || null;
                 }
                 // Gap-evacuation UPDATE bypass mirrors the build loop's
                 // stamped path ONLY — with one deliberate asymmetry (see
@@ -7626,8 +7859,8 @@ function runFinalPivotGate(bot: BotLike, operations: unknown[], opContexts: OpPh
                     // moved after op-building. Drop when the source/dest
                     // geometry is no longer valid (the normal guard only
                     // checks price direction).
-                    const evacSrcId = ((rot.oldOrder as JsonObj | undefined)?.id as string | undefined) || null;
-                    const evacDestId = (rot.newGridId as string | undefined) || null;
+                    const evacSrcId = dest.srcId;
+                    const evacDestId = dest.destId;
                     const evacStampLive = evacSrcId != null && evacDestId != null
                         && isEvacuationStampStillValid(
                             bot.manager?.boundaryIdx, bot.manager?._gapSlots,
@@ -7715,91 +7948,19 @@ function runFinalPivotGate(bot: BotLike, operations: unknown[], opContexts: OpPh
             } catch { /* logging is best-effort */ }
         }
         if (dropIdx.size === 0) return { dropped, pivotChanged, refreshed };
-        // Compact operations/opContexts in lockstep so every surviving index
-        // still lines up. The caller rebuilds cancelOpIndexByOrderId from the
-        // kept contexts (it was built during op-building and goes stale for
-        // every op after the first drop), and the remap pass below re-points
-        // THIS batch's kept pending-broadcast entries at their new positions
-        // — lockstep keeps the two arrays aligned with each other, but the
-        // absolute indexes stored INSIDE pending entries are not rewritten
-        // by a compaction, so they must be remapped explicitly.
-        const keptOps: unknown[] = [];
-        const keptCtxs: OpPhase[] = [];
-        const oldToNew = new Map<number, number>();
-        for (let i = 0, ni = 0; i < opContexts.length; i++) {
-            if (dropIdx.has(i)) continue;
-            oldToNew.set(i, ni);
-            ni++;
-            keptOps.push(operations[i]);
-            keptCtxs.push(opContexts[i]);
-        }
-        operations.length = 0;
-        operations.push(...keptOps);
-        opContexts.length = 0;
-        opContexts.push(...keptCtxs);
-        // Slot restore: dropped rotations restore source+dest from master
-        // (same sets the build loop feeds to restoreSkippedUpdateSlots...);
-        // dropped creates count toward the refill-hold intersect. Pending
-        // entries for dropped CREATEs are removed (never shipped); kept
-        // CREATEs get their stored opIndex/ctxIndex remapped to the
-        // compacted positions (see the remap pass below — an unremapped
-        // absolute index would resolve to a SHIFTED context after the first
-        // drop: undefined at best, a DIFFERENT create's context at worst,
-        // which would let the uncertain-broadcast reconcile adopt a matched
-        // chain order into the wrong slot).
-        const skippedUpdateSlotIds = opts.skippedUpdateSlotIds as Set<string> | null | undefined;
-        const skippedCreateSlotIds = opts.skippedCreateSlotIds as Set<string> | null | undefined;
-        const countRef = opts.skippedUpdateCountRef as { count: number } | null | undefined;
-        try {
-            const pending = bot.manager?._pendingBroadcasts;
-            for (const d of dropped) {
-                if (d.kind === 'rotation') {
-                    const act = d.slotId ? (actionBySlot.get(String(d.slotId)) ?? null) : null;
-                    const srcId = act?.id || null;
-                    if (srcId && skippedUpdateSlotIds instanceof Set) skippedUpdateSlotIds.add(srcId);
-                    if (d.slotId && skippedUpdateSlotIds instanceof Set) skippedUpdateSlotIds.add(String(d.slotId));
-                    if (countRef && typeof countRef === 'object') countRef.count = (Number(countRef.count) || 0) + 1;
-                } else if (d.kind === 'create') {
-                    if (d.slotId && skippedCreateSlotIds instanceof Set) skippedCreateSlotIds.add(String(d.slotId));
-                    if (pending instanceof Map) {
-                        for (const [fp, entry] of pending) {
-                            // Match by slot only: the fingerprint embeds
-                            // side/amounts/slot (no op indexes), but entry.slotId
-                            // is the narrowest predicate that cannot touch a
-                            // sibling batch's entry for a different slot.
-                            if (entry?.slotId && entry.slotId === d.slotId) {
-                                pending.delete(fp);
-                            }
-                        }
-                    }
-                }
-            }
-            // Remap THIS batch's kept pending entries (identified by the
-            // fingerprint set the build loop collected — entry.batchId is
-            // always null in production and cannot discriminate). A stored
-            // ctxIndex whose old position was dropped means the entry was
-            // not slot-matched above; it could never resolve post-compaction,
-            // so it is removed. Everything else is re-pointed at the same
-            // context object it was recorded with. Sibling batches' entries
-            // are never touched: their indexes refer to their own long-gone
-            // build-time arrays.
-            if (pending instanceof Map && opts?.batchPendingFps instanceof Set) {
-                for (const fp of opts.batchPendingFps) {
-                    const entry = pending.get(fp) as unknown as PendingEntry | undefined;
-                    if (!entry) continue; // dropped create: already removed by slot
-                    const newCtx = oldToNew.get(Number(entry.ctxIndex));
-                    if (newCtx == null) {
-                        // Referenced op was dropped (or the entry predates
-                        // lockstep indexing) — the index cannot be healed.
-                        pending.delete(fp);
-                        continue;
-                    }
-                    entry.ctxIndex = newCtx;
-                    const newOp = oldToNew.get(Number(entry.opIndex));
-                    entry.opIndex = newOp == null ? entry.opIndex : newOp;
-                }
-            }
-        } catch { /* restore bookkeeping is best-effort */ }
+        // Shared lockstep compaction + pending remap + skipped-set
+        // bookkeeping (compactDroppedOps — the one implementation both
+        // pre-broadcast drop gates use). The caller rebuilds
+        // cancelOpIndexByOrderId from the kept contexts (it was built during
+        // op-building and goes stale for every op after the first drop).
+        compactDroppedOps(bot, operations, opContexts, dropped.map((d) => ({
+            index: Number(d.index),
+            kind: String(d.kind),
+            slotId: d.slotId ? String(d.slotId) : null,
+            srcId: d.kind === 'rotation' && d.slotId
+                ? (actionBySlot.get(String(d.slotId))?.id || null)
+                : null
+        })), opts);
         return { dropped, pivotChanged, refreshed };
     } catch { return empty; }
 }
