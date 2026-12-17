@@ -2112,11 +2112,11 @@ class DEXBot implements BotLike {
             // the deferred fills recorded. Runs after _batchInFlight teardown
             // (schedulePostRecoveryRebalance re-defers), so it never overlaps
             // the batch whose finally is still executing.
-            if (manager._deferredRebalanceAt) {
-                manager._deferredRebalanceAt = 0;
+            const deferReason = manager._repairRetry?.deferReason;
+            if (manager._consumeDeferredRepair?.()) {
                 DexbotStateRecovery.schedulePostRecoveryRebalance(
                     this,
-                    'fill rebalance deferred by an active broadcast region'
+                    `fill rebalance deferred by an active broadcast region${deferReason ? ` (${deferReason})` : ''}`
                 );
             }
             // A recovery sync wrapping the region keeps the consumer gated;

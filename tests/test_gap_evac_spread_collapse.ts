@@ -72,6 +72,7 @@ function fakeManager(slots, { boundaryIdx = 71, gapSlots = 4, config = null } = 
         config,
         _gapEvacStreaks: new Map(),
         _gapEvacCancelQueued: new Set(),
+        _repairRetry: { deferredAt: 0, deferReason: null, gapEvacAt: 0, heldSignature: null, heldSuppressions: 0 },
         ordersNeedingPriceCorrection: [],
         logger: { log: () => {} },
         // Optional in the helpers: assigned by tests that assert the teeth path.
@@ -164,12 +165,12 @@ function testSweepSchedulesRepairForStrandedOrders() {
     );
     assert.strictEqual(result.scheduled, true, 'a fill-less re-plan must be scheduled');
     assert.ok(bot._postRecoveryRebalanceTimer, 'the deferred rebalance timer must be armed');
-    // The sweep re-derives the ledger WITHOUT counting an observation: the
-    // plan's reconcileGrid tick is the cycle's single increment. Counting both
-    // (observed live) took a restored streak of 1 to the cancel threshold in one
-    // cycle and armed the teeth against the plan's own rotation sources.
-    assert.strictEqual(manager._gapEvacStreaks.get('slot-72'), 0, 'the sweep must not increment the streak');
-    assert.strictEqual(manager._gapEvacStreaks.get('slot-73'), 0, 'the sweep must not increment the streak');
+    // SINGLE TICKER: the committed-geometry sweep is the one owner of the
+    // ledger, so each sweep counts exactly one observation. Plan-build no
+    // longer ticks it (the two ticks per cycle armed the teeth against the
+    // plan's own rotation sources).
+    assert.strictEqual(manager._gapEvacStreaks.get('slot-72'), 1, 'the sweep ticks the streak once');
+    assert.strictEqual(manager._gapEvacStreaks.get('slot-73'), 1, 'the sweep ticks the streak once');
     clearTimeout(bot._postRecoveryRebalanceTimer);
     bot._postRecoveryRebalanceTimer = null;
     clearTimeout(bot._postRecoveryRebalanceTimer);
@@ -253,9 +254,9 @@ function testSweepPrefersTheReplanAndFallsBackToTheTeeth() {
         updateOrdersOnChainBatch: async () => ({ executed: false }),
     };
     manager.performSafeRebalance = bot.performSafeRebalance;
-    // Pre-seeded streaks at the warn threshold, as a restart restores them.
-    manager._gapEvacStreaks.set('slot-72', 2);
-    manager._gapEvacStreaks.set('slot-73', 2);
+    // Pre-seeded one observation below the warn threshold.
+    manager._gapEvacStreaks.set('slot-72', 1);
+    manager._gapEvacStreaks.set('slot-73', 1);
 
     const first = scheduleGapEvacRepair(bot, 'test');
     assert.strictEqual(first.scheduled, true, 'the preferred repair is the re-plan');
@@ -267,8 +268,8 @@ function testSweepPrefersTheReplanAndFallsBackToTheTeeth() {
     const second = scheduleGapEvacRepair(bot, 'test');
     assert.strictEqual(second.scheduled, false, 'cooldown blocks the second re-plan');
     assert.strictEqual(teethCalls.length, 1, 'the cooldown path falls back to the cancel-only teeth');
-    assert.strictEqual(manager._gapEvacStreaks.get('slot-72'), before,
-        'the cooldown path must not count a second observation (scheduled re-plans keep ticking the ledger)');
+    assert.strictEqual(manager._gapEvacStreaks.get('slot-72'), before + 1,
+        'the cooldown sweep is itself an observation: one ticker, one increment per sweep');
 }
 
 function testDrainHoldsCancelsTheBatchRotates() {

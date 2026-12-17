@@ -42,7 +42,7 @@ const NAMES = {
         'readPassword', 'resolveAccountRef', 'resolveAssetByRef', 'sleep',
         'withBlockchainRetry', 'retryPersistenceIfNeeded',
         'applyGridDivergenceCorrections', 'initializeFeeCache',
-        'restoreGapEvacStreaks', 'applyPersistedPendingCrawls', 'restorePersistedCounterDebts',
+        'applyPersistedPendingCrawls', 'restorePersistedCounterDebts',
         'resetLastFillPivot', 'restoreLastFillPivot', 'restoreLastMarketFill',
         'resolveSpreadMarketReference', 'evaluateSpreadCorrectionReadiness',
         'resolveLastFillGuardReference', 'resolveGuardGenerationKey', 'isLastFillGuardBlocked', 'evaluateLastFillGuard',
@@ -90,8 +90,9 @@ const NAMES = {
         'formatUnmatchedChainOrder', 'correctAllPriceMismatches',
         'getOrderTypeFromUpdatedFlags', 'pruneStaleCorrectionsAfterRebuild',
         // Gap-evac stranding sweep (dexbot_state_recovery.scheduleGapEvacRepair,
-        // reached from the maintenance tick).
+        // reached from the maintenance tick) + the shared repair-retry record.
         'detectGapEvacuationCandidates', 'updateGapEvacuationStreaks',
+        'createRepairRetryState', 'ensureRepairRetryState',
     ],
     validate: [
         'buildAbortedResult', 'buildStateUpdates', 'buildSuccessResult',

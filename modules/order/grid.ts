@@ -5648,26 +5648,17 @@ export function determineOrderSideByFunds(manager: OrderManagerLike, currentMark
         // promotion depth is capped up-front — constraining depth keeps the
         // derived boundary consistent with every promoted slot's placement;
         // clamping the boundary afterwards would not.
-        let maxPromotionDepth = Infinity;
-        if (railType === ORDER_TYPES.BUY) {
-            for (let idx = Math.max(sellStartIdx, 0); idx < allSlotsByPrice.length; idx++) {
-                if (allSlotsByPrice[idx]?.orderId) {
-                    // Implied sell zone must start at/below the lowest placed
-                    // sell: B' + gapSlots + 1 <= idx  =>  depth <= idx − G − 1 − B.
-                    maxPromotionDepth = idx - gapSlots - 1 - buyEndIdx;
-                    break;
-                }
-            }
-        } else {
-            for (let idx = Math.min(buyEndIdx, allSlotsByPrice.length - 1); idx >= 0; idx--) {
-                if (allSlotsByPrice[idx]?.orderId) {
-                    // Boundary may not drop below the highest placed buy:
-                    // B' = B − depth >= idx  =>  depth <= B − idx.
-                    maxPromotionDepth = buyEndIdx - idx;
-                    break;
-                }
-            }
-        }
+        // ONE stranding rule: the cap comes from the shared band predicate
+        // (maxBoundarySlideWithoutStranding), the same decision the boundary
+        // validator, the coherence sweep and the GAP-EVAC detector consume.
+        const bandSize = Math.max(0, sellStartIdx - buyEndIdx - 1);
+        const maxPromotionDepth = MathUtils.maxBoundarySlideWithoutStranding(
+            buyEndIdx,
+            railType === ORDER_TYPES.BUY ? 1 : -1,
+            allSlotsByPrice,
+            gapSlots,
+            bandSize
+        );
         if (boundaryKnown && orphanedVirtualCandidates.length + typedSpreadCandidates.length < missingSlots) {
             const rawQuota = missingSlots - orphanedVirtualCandidates.length - typedSpreadCandidates.length;
             promotedCandidates.push(..._collectPromotableBoundarySlots(
@@ -5713,7 +5704,6 @@ export function determineOrderSideByFunds(manager: OrderManagerLike, currentMark
                 // the three are operationally different (a config change fixes
                 // one, a geometry change fixes the others) and a bare "skipped"
                 // makes all three look identical.
-                const bandSize = Math.max(0, sellStartIdx - buyEndIdx - 1);
                 const oppositeSide = railType === ORDER_TYPES.BUY ? 'sell' : 'buy';
                 const reason = maxPromotionDepth <= 0
                     ? `stranding cap is 0 — a boundary slide would swallow a placed ${oppositeSide} order into the implied spread band`

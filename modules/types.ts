@@ -454,6 +454,26 @@ export interface PipelineSignals {
 }
 
 /**
+ * One record for every "a repair was deferred; when may it retry?" state:
+ * the deferred-rebalance wake stamp, the gap-evacuation repair cooldown and
+ * the identical-held-plan suppression. They used to live in four places
+ * (a module-level WeakMap plus three loose manager fields), so "did we already
+ * try this and why did it fail?" had no single owner.
+ */
+export interface RepairRetryState {
+    /** Level-triggered deferred-rebalance stamp (0 = none pending). */
+    deferredAt: number;
+    /** Why the last rebalance was deferred (observability). */
+    deferReason: string | null;
+    /** Last gap-evacuation repair attempt (cooldown clock). */
+    gapEvacAt: number;
+    /** Plan identity the last boundary hold suppressed. */
+    heldSignature: { boundaryIdx: number | null; pivot: number | null; fillsAt: number | null; wire: string[] } | null;
+    /** Identical fill-less re-plans suppressed since the last fill/clean batch. */
+    heldSuppressions: number;
+}
+
+/**
  * Field-level view shared by `readBotInFlightFlags` and the leak watchdog.
  * Every field name is declared, not reached through a `Record<string, unknown>`
  * index signature: a misspelled counter/stamp is a compile error rather than a
@@ -465,7 +485,7 @@ export interface InFlightFields {
     _batchInFlightStartedAt?: unknown;
     _recoverySyncInFlight?: unknown;
     _recoverySyncInFlightStartedAt?: unknown;
-    _deferredRebalanceAt?: unknown;
+    _repairRetry?: RepairRetryState;
 }
 
 /**
@@ -1082,7 +1102,6 @@ export interface AccountOrdersLike {
   loadGenesis(forceReload?: boolean): unknown;
   loadPricingSignature?(forceReload?: boolean): PricingSignature | null;
   loadPersistedGridBasis?(forceReload?: boolean): Record<string, unknown> | null;
-  loadGapEvacStreaks(forceReload?: boolean): unknown;
   loadLastFillPivot?(forceReload?: boolean): unknown;
   loadLastMarketFill?(forceReload?: boolean): unknown;
   loadPendingFillCrawls(forceReload?: boolean): unknown[];
@@ -1239,7 +1258,12 @@ export interface OrderManagerLike {
   _spreadRailOversubscribed?: { side: string; virtual: number; free: number; at: number } | null;
   _boundaryShiftBudgetBase?: number;
   _lastBoundaryHoldInfo?: unknown;
-  _lastHeldPlanSignature?: { boundaryIdx?: number | null; pivot?: number | null; fillsAt?: number | null; [key: string]: unknown } | null;
+  /** One owner for deferred-rebalance / gap-evac cooldown / held-plan retry state. */
+  _repairRetry?: RepairRetryState;
+  /** Record a deferred repair (sets `_repairRetry.deferredAt`). */
+  _noteRepairDeferred?(reason: string): void;
+  /** Take (and clear) the pending deferred-repair stamp. */
+  _consumeDeferredRepair?(): boolean;
   // --- configuration & identity ---
   config: GridConfig;
   marketName: string | null;
@@ -1261,7 +1285,6 @@ export interface OrderManagerLike {
   suspendGridPersistence(reason?: string): unknown;
   resumeGridPersistence(reason?: string | null): unknown;
   boundaryIdx: number | null;
-  _deferredRebalanceAt?: number;
   _onBroadcastRegionEndListeners?: Array<() => void>;
   targetGrid?: unknown;
   initialSpreadCount: number;

@@ -139,7 +139,7 @@ import { parseSlotIndex } from './slot.js';
 import { fillKeyOf, resolveTradedSide } from '../fill_ledger.js';
 import { pendingBroadcastTtlMs } from '../lifecycle.js';
 import type { PlacementLease } from '../placement_lock.js';
-import type { OrderManagerLike, PendingPriceCorrection, ChainOrder, ParsedChainOrder, AssetPair, AssetInfo, OrderType, ManagedOrder, UnmatchedChainOrder, CowAction, ProjectedFunds, GridConfig } from '../../types.js';
+import type { OrderManagerLike, PendingPriceCorrection, ChainOrder, ParsedChainOrder, AssetPair, AssetInfo, OrderType, ManagedOrder, UnmatchedChainOrder, CowAction, ProjectedFunds, GridConfig, RepairRetryState } from '../../types.js';
 import type { GridGenesis } from './math.js';
 const { isValidNumber, toFiniteNumber } = Format;
 const { blockchainToFloat, floatToBlockchainInt, quantizeFloat, slotIndexForPrice, priceSlotEqual } = MathUtils;
@@ -2384,6 +2384,28 @@ function resolveLiveOrderLadderPosition(
 }
 
 /**
+ * Fresh repair-retry record. ONE shape definition shared by the manager's
+ * constructor, the gap-evac sweep and the boundary-hold tracker.
+ * @returns {Object} Zeroed record
+ */
+function createRepairRetryState(): RepairRetryState {
+    return { deferredAt: 0, deferReason: null, gapEvacAt: 0, heldSignature: null, heldSuppressions: 0 };
+}
+
+/**
+ * Ensure `manager._repairRetry` exists and return it (null for a non-object
+ * manager). Manager-like doubles get the same record shape as the real
+ * manager instead of each writer inventing its own default.
+ * @param {Object|null} manager - Manager-like object
+ * @returns {Object|null} The record
+ */
+function ensureRepairRetryState(manager: OrderManagerLike | null | undefined): RepairRetryState | null {
+    if (!manager || typeof manager !== 'object') return null;
+    if (!manager._repairRetry) manager._repairRetry = createRepairRetryState();
+    return manager._repairRetry;
+}
+
+/**
  * Detect gap-evacuation candidates by GEOMETRY ONLY: live on-chain orders
  * whose parsed slot index sits strictly inside the gap band
  * (boundary < idx < sellStartIdx). Never consults the stored slot type —
@@ -2412,14 +2434,14 @@ function detectGapEvacuationCandidates(masterGrid: Map<string, ManagedOrder>, bo
     const b = Number(boundaryIdx);
     const g = Number(gapSlots);
     if (!Number.isFinite(b) || !Number.isFinite(g) || g < 0) return out;
-    const sellStartIdx = MathUtils.getSellStartIdx(b, g);
-    if (!Number.isFinite(sellStartIdx)) return out;
     for (const slot of masterGrid.values()) {
         if (!slot || !isOrderOnChain(slot) || !slot.orderId) continue;
         const live = resolveLiveOrderLadderPosition(slot, options.assets, options.genesis);
         const idx = live.idx;
         if (idx === null || idx === undefined) continue;
-        if (Number(idx) > b && Number(idx) < sellStartIdx) {
+        // ONE band predicate (math.isSlotIndexInGapBand): same geometry the
+        // boundary validator, the COW stamp paths and the coherence sweep use.
+        if (MathUtils.isSlotIndexInGapBand(Number(idx), b, g)) {
             out.push({
                 id: slot.id,
                 idx: Number(idx),
@@ -2439,18 +2461,15 @@ function detectGapEvacuationCandidates(masterGrid: Map<string, ManagedOrder>, bo
  * Slots still in-band increment; resolved slots are dropped. Returns the ids
  * whose streak reached the threshold (stuck candidates).
  *
- * @param {Map} streakMap - Mutable Map slotId -> consecutive-cycle count
+ * SINGLE TICKER: called only by the committed-geometry sweep
+ * (scheduleGapEvacRepair) in production. Plan-build must not tick it too.
+ *
+ * @param {Map} streakMap - Mutable Map slotId -> consecutive sweep observations
  * @param {Array} candidates - detectGapEvacuationCandidates output
  * @param {number} [threshold] - GRID_LIMITS.GAP_EVACUATION_STREAK_THRESHOLD default
- * @param {Object} [options] - `increment: false` re-derives the ledger (prune
- *   resolved ids + report readiness) WITHOUT counting a new observation. The
- *   committed-geometry sweep uses it because the plan ticks the same ledger in
- *   the same cycle; counting twice would arm the cancel-only teeth in the very
- *   cycle whose rotation is about to evacuate the order.
  * @returns {{streaks: Object, ready: Array}}
  */
-function updateGapEvacuationStreaks(streakMap: Map<string, number>, candidates: unknown, threshold: number | null = null, options: { increment?: boolean } = {}): { streaks: Record<string, number>; ready: Array<{ id: string; [key: string]: unknown }> } {
-    const increment = options?.increment !== false;
+function updateGapEvacuationStreaks(streakMap: Map<string, number>, candidates: unknown, threshold: number | null = null): { streaks: Record<string, number>; ready: Array<{ id: string; [key: string]: unknown }> } {
     const thrRaw = threshold !== null && threshold !== undefined ? Number(threshold) : Number(GRID_LIMITS?.GAP_EVACUATION_STREAK_THRESHOLD);
     const thr = Number.isFinite(thrRaw) && thrRaw > 0 ? Math.floor(thrRaw) : 2;
     const seen = new Set<string>();
@@ -2459,7 +2478,7 @@ function updateGapEvacuationStreaks(streakMap: Map<string, number>, candidates: 
         if (!c?.id || seen.has(c.id)) continue;
         seen.add(c.id);
         if (streakMap instanceof Map) {
-            streakMap.set(c.id, increment ? Number(streakMap.get(c.id) || 0) + 1 : Number(streakMap.get(c.id) || 0));
+            streakMap.set(c.id, Number(streakMap.get(c.id) || 0) + 1);
         }
     }
     if (streakMap instanceof Map) {
@@ -4800,7 +4819,7 @@ function collectKnownOnChainOrderIds(mgr: OrderManagerLike, placedResults: unkno
     return { masterIds: [...masterIds], createIds: [...createIds], all: [...all] };
 }
 
-export { parseChainOrder, resolveLiveOrderLadderPosition, applyChainSizeToGridOrder, resolveExecutionPrice, reviveVirtualSlotFromChain, attributeUnmatchedFillToGrid, getLivePendingBroadcasts,  buildFillKey, correctOrderPriceOnChain, correctAllPriceMismatches, _validatePriceCorrectionEntry, _stampCorrectionProvenance, pruneStaleCorrectionsAfterRebuild, findLiveOrderOwnerByChainId, buildCreateOrderArgs, getOrderTypeFromUpdatedFlags, resolveConfiguredPriceBound, virtualizeOrder, convertToSpreadPlaceholder, toRailHolePlaceholder, geometryTypeForSlotIndex, detectGapEvacuationCandidates, updateGapEvacuationStreaks, resolveSpreadOrderSide, chainOrderMatchesSlot, chainOrderMatchesSlotWithTolerance, crossingCandidateChainId, isCrossingCheckCandidate, buildCrossingCheckCandidates, filterOrdersByType, buildOutsideInPairGroups, extractBatchOperationResults, formatUnmatchedChainOrder, isNonBlockingUnmatchedOrder, isStrandedHoldOrder, isOrderOnChain, isOrderVirtual, hasOnChainId, isOrderPlaced, isPhantomOrder, isSlotAvailable, isEmptyGridSlot, isOrderHealthy, checkSizeThreshold, checkSizesBeforeMinimum, calculateIdealBoundary, assignGridRoles, resolveOnChainRetypeType, shouldFlagOutOfSpread, buildIndexes, validateIndexes, ordersEqual, buildDelta, resolveSizeUpdateMinChangePercent, isSignificantSizeChange, deriveTargetBoundary, isShiftEligibleFill, resolveEdgeCount, resolveEdgeOrders, selectEdgeSlots, getCoreOrdersTotal, getSideBudget, calculateBudgetedSizes, buildCreateOpFingerprint, isOrderGoneErrorMessage, isStructuralRebuildStaleReason, recordDuplicateOrphanDetection, clearDuplicateOrphanDetection, duplicateOrphanLogInfo, chainOrderUnchangedFromCache, detectCrossedBookPlan, describeMarketCrossingActions, collectKnownOnChainOrderIds, collectEdgePinnedFillIds, edgeOrderIdSet, liveWindowIdSet, checkGridPriceInvariant, reportGridPriceInvariant };
+export { parseChainOrder, resolveLiveOrderLadderPosition, applyChainSizeToGridOrder, resolveExecutionPrice, reviveVirtualSlotFromChain, attributeUnmatchedFillToGrid, getLivePendingBroadcasts,  buildFillKey, correctOrderPriceOnChain, correctAllPriceMismatches, _validatePriceCorrectionEntry, _stampCorrectionProvenance, pruneStaleCorrectionsAfterRebuild, findLiveOrderOwnerByChainId, buildCreateOrderArgs, getOrderTypeFromUpdatedFlags, resolveConfiguredPriceBound, virtualizeOrder, convertToSpreadPlaceholder, toRailHolePlaceholder, geometryTypeForSlotIndex, detectGapEvacuationCandidates, updateGapEvacuationStreaks, createRepairRetryState, ensureRepairRetryState, resolveSpreadOrderSide, chainOrderMatchesSlot, chainOrderMatchesSlotWithTolerance, crossingCandidateChainId, isCrossingCheckCandidate, buildCrossingCheckCandidates, filterOrdersByType, buildOutsideInPairGroups, extractBatchOperationResults, formatUnmatchedChainOrder, isNonBlockingUnmatchedOrder, isStrandedHoldOrder, isOrderOnChain, isOrderVirtual, hasOnChainId, isOrderPlaced, isPhantomOrder, isSlotAvailable, isEmptyGridSlot, isOrderHealthy, checkSizeThreshold, checkSizesBeforeMinimum, calculateIdealBoundary, assignGridRoles, resolveOnChainRetypeType, shouldFlagOutOfSpread, buildIndexes, validateIndexes, ordersEqual, buildDelta, resolveSizeUpdateMinChangePercent, isSignificantSizeChange, deriveTargetBoundary, isShiftEligibleFill, resolveEdgeCount, resolveEdgeOrders, selectEdgeSlots, getCoreOrdersTotal, getSideBudget, calculateBudgetedSizes, buildCreateOpFingerprint, isOrderGoneErrorMessage, isStructuralRebuildStaleReason, recordDuplicateOrphanDetection, clearDuplicateOrphanDetection, duplicateOrphanLogInfo, chainOrderUnchangedFromCache, detectCrossedBookPlan, describeMarketCrossingActions, collectKnownOnChainOrderIds, collectEdgePinnedFillIds, edgeOrderIdSet, liveWindowIdSet, checkGridPriceInvariant, reportGridPriceInvariant };
 export type { CrawlEntry }
 export { resolveEdgeAnchorPrice, resolveLiveEdgeAnchorPrice, compareEdge, collectRefillSlotIds, isFreshlyPlacedOrder, _filterUnmatchedChainOrders };
 

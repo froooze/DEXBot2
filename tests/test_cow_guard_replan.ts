@@ -159,6 +159,11 @@ function createGuardFixture(masterOrders = new Map()) {
         _gridVersion: 0,
         _recoveryState: {},
         _currentWorkingGridStack: [] as any[],
+        _repairRetry: { deferredAt: 0, deferReason: null, gapEvacAt: 0, heldSignature: null, heldSuppressions: 0 },
+        _noteRepairDeferred(reason: string) {
+            this._repairRetry.deferredAt = Date.now();
+            this._repairRetry.deferReason = reason;
+        },
         assets: {
             assetA: { id: '1.3.0', precision: 8, symbol: 'BTS' },
             assetB: { id: '1.3.1', precision: 5, symbol: 'USD' }
@@ -592,7 +597,7 @@ async function testNoFillContextDropsStalePlan() {
         assert.strictEqual(counters.executeBatchCalls, 0, 'nothing may be broadcast');
         assert.strictEqual(counters.commitCalls, 0, 'nothing may be committed');
         assert.strictEqual(counters.resyncCalls, 0, 'the mutation that made it stale is not a reason to resync again');
-        assert.strictEqual(manager._deferredRebalanceAt > 0, true, 'a level-triggered re-derive must be owed');
+        assert.strictEqual(manager._repairRetry.deferredAt > 0, true, 'a level-triggered re-derive must be owed');
         assert.strictEqual(manager._currentWorkingGridStack.length, 0, 'the dropped plan grid must be popped');
         assert.strictEqual(bot._metrics.stalePlanDroppedCount, 1, 'the drop must be counted');
         assert(

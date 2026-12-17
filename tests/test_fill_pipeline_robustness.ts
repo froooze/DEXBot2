@@ -117,15 +117,19 @@ async function testHOLD011_ClearResetsAndNullManagerSafe() {
 
 async function testHOLD012_PlanSignatureSetAndCleared() {
     console.log('\n[HOLD-012] Hold records a plan signature; a clean batch clears it...');
-    const mgr: any = { _lastFilledPrice: 100, _lastFilledAt: 555 };
+    const mgr: any = {
+        _lastFilledPrice: 100,
+        _lastFilledAt: 555,
+        _repairRetry: { deferredAt: 0, deferReason: null, gapEvacAt: 0, heldSignature: null, heldSuppressions: 0 }
+    };
     assert.strictEqual(trackBoundaryHold(mgr, true, 99, 105, ['slot-110']), 1);
-    assert.ok(mgr._lastHeldPlanSignature, 'held batch must record a signature');
-    assert.strictEqual(mgr._lastHeldPlanSignature.boundaryIdx, 99);
-    assert.strictEqual(mgr._lastHeldPlanSignature.pivot, 100);
-    assert.strictEqual(mgr._lastHeldPlanSignature.fillsAt, 555);
-    assert.deepStrictEqual(mgr._lastHeldPlanSignature.wire, ['slot-110']);
+    assert.ok(mgr._repairRetry.heldSignature, 'held batch must record a signature');
+    assert.strictEqual(mgr._repairRetry.heldSignature.boundaryIdx, 99);
+    assert.strictEqual(mgr._repairRetry.heldSignature.pivot, 100);
+    assert.strictEqual(mgr._repairRetry.heldSignature.fillsAt, 555);
+    assert.deepStrictEqual(mgr._repairRetry.heldSignature.wire, ['slot-110']);
     trackBoundaryHold(mgr, false, 99, 99, []);
-    assert.strictEqual(mgr._lastHeldPlanSignature, null, 'clean batch must clear the signature');
+    assert.strictEqual(mgr._repairRetry.heldSignature, null, 'clean batch must clear the signature');
     console.log('✓ HOLD-012 passed');
 }
 
@@ -155,7 +159,7 @@ async function testDFER006_ActiveBroadcastDefersRebalance() {
     assert.strictEqual(r.deferred, true, 'rebalance must defer');
     assert.strictEqual(r.aborted, true, 'deferred result is an aborted (no-op) plan');
     assert.strictEqual(r.reason, 'broadcast-active-deferred');
-    assert.ok(Number(m._deferredRebalanceAt) > 0, 'deferral must be stamped for the region-end hook');
+    assert.ok(Number(m._repairRetry.deferredAt) > 0, 'deferral must be stamped for the region-end hook');
     m.stopBroadcasting();
     console.log('✓ DFER-006 passed');
 }
@@ -166,7 +170,7 @@ async function testDFER007_IdenticalHeldPlanDefers() {
     m.boundaryIdx = 99;
     m._lastFilledPrice = 920.7;
     m._lastFilledAt = 12345;
-    m._lastHeldPlanSignature = { boundaryIdx: 99, pivot: 920.7, fillsAt: 12345, wire: ['slot-110'] };
+    m._repairRetry.heldSignature = { boundaryIdx: 99, pivot: 920.7, fillsAt: 12345, wire: ['slot-110'] };
     const r = await m.performSafeRebalance([], new Set(), { deferIfBroadcasting: true });
     assert.strictEqual(r.deferred, true, 'identical held plan must defer');
     assert.strictEqual(r.reason, 'held-plan-unchanged-deferred');

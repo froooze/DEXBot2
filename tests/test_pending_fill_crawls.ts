@@ -283,7 +283,7 @@ async function testPersist_RoundTripAndClear() {
     const botKey = createBotKey({ name: 'pending-crawl-test' }, 0);
     const accountOrders = new AccountOrders({ botKey });
     try {
-        await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, undefined, [
+        await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, [
             { slotId: 'slot-93', side: 'buy', ts: 1 },
             { slotId: '', side: 'buy', ts: 2 },
             { slotId: 'slot-94', side: 'sideways', ts: 3 },
@@ -294,10 +294,10 @@ async function testPersist_RoundTripAndClear() {
             { slotId: 'slot-93', side: 'buy', ts: 1 },
             { slotId: 'slot-96', side: 'sell', ts: 4 },
         ], 'only well-formed entries survive');
-        await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, undefined, []);
+        await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, []);
         assert.deepStrictEqual(accountOrders.loadPendingFillCrawls(), [],
             'empty array must clear, not resurrect consumed entries');
-        await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, undefined,
+        await accountOrders.storeMasterGrid([], 0, null, null, null, null, null,
             [{ slotId: 'slot-97', side: 'buy', ts: 5 }]);
         await accountOrders.storeMasterGrid([], 0, null, null, null, null, null);
         assert.deepStrictEqual(accountOrders.loadPendingFillCrawls(), [{ slotId: 'slot-97', side: 'buy', ts: 5 }],
@@ -470,7 +470,7 @@ async function testClearGrid_WipesPersistedCrawls() {
     const botKey = createBotKey({ name: 'pending-crawl-clear-test' }, 0);
     const accountOrders = new AccountOrders({ botKey });
     try {
-        await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, undefined, [
+        await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, [
             { slotId: 'slot-93', side: 'buy', ts: 1 },
             { slotId: 'slot-94', side: 'sell', ts: 2 },
         ]);
@@ -574,7 +574,7 @@ async function testPersistSkip_RestartReplaysCommitOnce() {
     try {
         // Generation on disk: boundary 96 with two owed buy crawls (93, 94).
         await accountOrders.storeMasterGrid(buildPersistableMaster(N_SLOTS), 0, B0,
-            null, null, null, fixtureGenesis(), undefined, [
+            null, null, null, fixtureGenesis(), [
                 { slotId: 'slot-93', side: ORDER_TYPES.BUY, ts: 1 },
                 { slotId: 'slot-94', side: ORDER_TYPES.BUY, ts: 2 },
             ]);

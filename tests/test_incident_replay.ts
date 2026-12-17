@@ -109,11 +109,9 @@ async function testREP001_GeometrySanity() {
 async function testREP002_ReconcileStampsThreeEvacuations() {
     console.log('\n[REP-002] reconcileGrid plans exactly 3 stamped evacuation rotations...');
     const master = buildGrid();
-    const streaks = new Map();
     const res = reconcileGrid(master, buildTarget(master), BOUNDARY, {
         logger: () => {},
         gapSlots: GAP,
-        evacStreaks: streaks,
     });
     const rotations = res.actions.filter((a: any) => a.type === COW_ACTIONS.UPDATE && a.newGridId && a.newGridId !== a.id);
     assert.strictEqual(rotations.length, 3, `expected 3 rotations, got ${JSON.stringify(res.actions)}`);
@@ -139,11 +137,9 @@ async function testREP002_ReconcileStampsThreeEvacuations() {
 async function testREP003_GuardWouldVetoButBypassAllows() {
     console.log('\n[REP-003] Guard contract: pivot would veto all 3; stamp + live probe allow...');
     const master = buildGrid();
-    const streaks = new Map();
     const res = reconcileGrid(master, buildTarget(master), BOUNDARY, {
         logger: () => {},
         gapSlots: GAP,
-        evacStreaks: streaks,
     });
     const rotations = res.actions.filter((a: any) => a.type === COW_ACTIONS.UPDATE && a.newGridId && a.newGridId !== a.id);
     assert.strictEqual(rotations.length, 3);
@@ -168,11 +164,9 @@ async function testREP003_GuardWouldVetoButBypassAllows() {
 async function testREP004_PreApplyCommitAndInvariants() {
     console.log('\n[REP-004] Pre-apply + simulated broadcast commit: band empty, 20/20, ~1.5% spread...');
     const master = buildGrid();
-    const streaks = new Map();
     const res = reconcileGrid(master, buildTarget(master), BOUNDARY, {
         logger: () => {},
         gapSlots: GAP,
-        evacStreaks: streaks,
     });
     const rotations = res.actions.filter((a: any) => a.type === COW_ACTIONS.UPDATE && a.newGridId && a.newGridId !== a.id);
     assert.strictEqual(rotations.length, 3);

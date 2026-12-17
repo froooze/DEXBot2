@@ -171,21 +171,21 @@ async function testSmr3MarketFillPersistence() {
 
     // Absent-value contract matches lastFillPivot: null clears, malformed
     // clears, undefined is a legacy no-op.
-    await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, undefined, undefined, undefined, null);
+    await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, undefined, undefined, null);
     assert.strictEqual(accountOrders.loadLastMarketFill(), null, 'explicit null clears the stored row');
-    await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, undefined, undefined, undefined,
+    await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, undefined, undefined,
         { price: 0, type: 'sell', fillsAt: NOW });
     assert.strictEqual(accountOrders.loadLastMarketFill(), null, 'non-positive price clears');
-    await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, undefined, undefined, undefined,
+    await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, undefined, undefined,
         { price: 100, type: 'sideways', fillsAt: NOW });
     assert.strictEqual(accountOrders.loadLastMarketFill(), null, 'invalid side clears');
-    await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, undefined, undefined, undefined,
+    await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, undefined, undefined,
         { price: 100, type: 'sell', fillsAt: Number.NaN });
     assert.strictEqual(accountOrders.loadLastMarketFill(), null, 'non-finite fillsAt clears');
     // Re-store a valid row, then confirm undefined is a no-op.
-    await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, undefined, undefined, undefined,
+    await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, undefined, undefined,
         { price: 123.45, type: 'sell', fillsAt: NOW });
-    await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, undefined, undefined, undefined);
+    await accountOrders.storeMasterGrid([], 0, null, null, null, null, null, undefined, undefined);
     assert.deepStrictEqual(
         accountOrders.loadLastMarketFill(),
         { price: 123.45, type: 'sell', fillsAt: NOW },

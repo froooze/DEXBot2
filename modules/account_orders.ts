@@ -16,9 +16,9 @@
  * 1. AccountOrders(options) - Class for per-bot order persistence
  *    Constructor options: { botKey, ordersDir?, profilesPath? } (botKey required, throws if missing)
  *    Methods:
- *      syncMeta(botConfig), storeMasterGrid(orders, btsFeesOwed, boundaryIdx, assets, debugInputs, recentFillKeys, genesis, gapEvacStreaks, pendingFillCrawls, lastFillPivot, lastMarketFill, counterDebts)
+ *      syncMeta(botConfig), storeMasterGrid(orders, btsFeesOwed, boundaryIdx, assets, debugInputs, recentFillKeys, genesis, pendingFillCrawls, lastFillPivot, lastMarketFill, counterDebts)
  *      loadGrid(forceReload), loadRecentFillKeys(forceReload), loadPersistedAssets(forceReload), loadPendingFillCrawls(forceReload), loadCounterDebts(forceReload)
- *      loadBoundaryIdx(forceReload), loadBtsBalance(forceReload), loadBtsFeesOwed(forceReload), loadGapEvacStreaks(forceReload), loadGenesis(forceReload), loadPricingSignature(forceReload), loadPersistedGridBasis(forceReload), loadLastFillPivot(forceReload), loadLastMarketFill(forceReload)
+ *      loadBoundaryIdx(forceReload), loadBtsBalance(forceReload), loadBtsFeesOwed(forceReload), loadGenesis(forceReload), loadPricingSignature(forceReload), loadPersistedGridBasis(forceReload), loadLastFillPivot(forceReload), loadLastMarketFill(forceReload)
  *      clearGrid(), clearPersistedBoundary(), clearPersistedLastFillPivot(), clearPersistedLastMarketFill(), clearLastFillGuardRows(), restoreLastFillGuardRows(pivot, marketFill), backupSnapshot(reason)
  *      loadProcessedFills(options), updateProcessedFillsBatch(fills), cleanOldProcessedFills(olderThanMs)
  *      getAssetBalances(forceReload)
@@ -242,7 +242,6 @@ interface BotData {
   genesis: Record<string, unknown> | null;
   createdAt: string;
   lastUpdated: string;
-  gapEvacStreaks?: Record<string, number>;
   pendingFillCrawls?: { slotId: string; side: string; ts: number }[];
   /** In-flight counter obligations restored after a crash (slot-scoped, bounded). */
   counterDebts?: PersistedCounterDebt[];
@@ -454,7 +453,7 @@ class AccountOrders {
    * @param {Object|null} recentFillKeys - Optional fill key dedup snapshot for crash recovery
    * @param {Object|null} genesis - Optional frozen genesis (priceLevels etc)
    */
-  async storeMasterGrid(orders: unknown[] = [], btsFeesOwed: number | null = null, boundaryIdx: number | null = null, assets: Record<string, unknown> | null = null, debugInputs: unknown = null, recentFillKeys: Record<string, unknown> | null = null, genesis: unknown = null, gapEvacStreaks: unknown = undefined, pendingFillCrawls: unknown = undefined, lastFillPivot: unknown = undefined, lastMarketFill: unknown = undefined, counterDebts: unknown = undefined) {
+  async storeMasterGrid(orders: unknown[] = [], btsFeesOwed: number | null = null, boundaryIdx: number | null = null, assets: Record<string, unknown> | null = null, debugInputs: unknown = null, recentFillKeys: Record<string, unknown> | null = null, genesis: unknown = null, pendingFillCrawls: unknown = undefined, lastFillPivot: unknown = undefined, lastMarketFill: unknown = undefined, counterDebts: unknown = undefined) {
     // Use AsyncLock to serialize read-modify-write operations
     await this._persistenceLock.acquire(async () => {
       // Reload from disk before writing to prevent race conditions
@@ -497,23 +496,11 @@ class AccountOrders {
         this.data.genesis = genesis as Record<string, unknown>;
       }
 
-      // Persist gap-evacuation streaks (Phase 3 restart resilience): only
-      // finite positive per-slot counts survive; an empty map clears the
-      // stored entry so stale ids never resurrect after a grid reset.
-      if (gapEvacStreaks !== undefined) {
-        const sanitized: Record<string, number> = {};
-        if (gapEvacStreaks && typeof gapEvacStreaks === 'object') {
-          for (const [id, count] of Object.entries(gapEvacStreaks)) {
-            const n = Math.floor(Number(count));
-            if (id && Number.isFinite(n) && n > 0) sanitized[id] = n;
-          }
-        }
-        if (Object.keys(sanitized).length > 0) {
-          this.data.gapEvacStreaks = sanitized;
-        } else {
-          delete this.data.gapEvacStreaks;
-        }
-      }
+      // Gap-evacuation streaks are in-memory only (the committed-geometry
+      // sweep owns the ledger). Drop the legacy persisted row so an old
+      // snapshot cannot resurrect stale in-band counts after a restart.
+      const legacyData = this.data as unknown as Record<string, unknown>;
+      if (legacyData.gapEvacStreaks !== undefined) delete legacyData.gapEvacStreaks;
       // Persist pending fill crawls (restart resilience): fills whose
       // boundary crawl was recorded but never committed. Only sanitized
       // entries survive; an empty array clears the stored entry so
@@ -584,7 +571,7 @@ class AccountOrders {
         // the shared normalizeLastFillPivot gate — the loader enforces the
         // exact same shape, so the two gates cannot drift.
         if (lastFillPivot === undefined) {
-          // Legacy no-op (backward-compatible callers), mirror gapEvacStreaks.
+          // Legacy no-op for backward-compatible callers.
         } else if (lastFillPivot === null) {
           delete this.data.lastFillPivot;
         } else {
@@ -750,19 +737,6 @@ class AccountOrders {
         : (levels.length === 0 ? 'priceLevels is empty' : 'malformed');
       this._rejectedGenesis = { reason, at: Date.now() };
     } catch { /* never fail a load for telemetry */ }
-  }
-
-  /**
-   * Load the persisted gap-evacuation streaks (per-slot in-band cycle counts).
-   * @param {boolean} forceReload - If true, reload from disk
-   * @returns {Object|null} {slotId: count} map or null when absent
-   */
-  loadGapEvacStreaks(forceReload: boolean = false) {
-    this._ensureLoaded(forceReload);
-    if (this.data && this.data.gapEvacStreaks && typeof this.data.gapEvacStreaks === 'object') {
-      return this.data.gapEvacStreaks;
-    }
-    return null;
   }
 
   loadLastFillPivot(forceReload: boolean = false) {

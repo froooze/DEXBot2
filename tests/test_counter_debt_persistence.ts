@@ -63,7 +63,7 @@ async function main() {
         let args: unknown[] = [];
         const store: any = { storeMasterGrid: async (...a: unknown[]) => { args = a; } };
         assert.strictEqual(await persistGridSnapshot(mgr, store), true);
-        const rows = args[11] as Record<string, unknown>[];
+        const rows = args[10] as Record<string, unknown>[];
         assert.strictEqual(rows.length, 1);
         assert.strictEqual(rows[0].fillKey, '1.7.9:500:h9');
         assert.strictEqual(rows[0].selectedInCycle, undefined, 'in-flight flags are process-local');
@@ -77,7 +77,7 @@ async function main() {
         let args: unknown[] = [];
         const store: any = { storeMasterGrid: async (...a: unknown[]) => { args = a; } };
         assert.strictEqual(await persistGridSnapshot(mgr, store), true);
-        assert.deepStrictEqual(args[11], [], 'settled debts must not resurrect on restart');
+        assert.deepStrictEqual(args[10], [], 'settled debts must not resurrect on restart');
     });
 
     await run('CDP-3 restore keeps valid debts, drops stale slots and process stamps', () => {
@@ -119,7 +119,7 @@ async function main() {
         const file = path.join(PATHS.ORDERS_DIR, `${botKey}.json`);
         const store = new AccountOrders({ botKey });
         try {
-            await store.storeMasterGrid([], 0, 5, null, null, null, null, undefined, undefined,
+            await store.storeMasterGrid([], 0, 5, null, null, null, null, undefined,
                 undefined, undefined, [debt({ fillKey: 'roundtrip', price: 100 })]);
             const loaded = store.loadCounterDebts(true);
             assert.strictEqual(loaded.length, 1);
@@ -127,10 +127,10 @@ async function main() {
             assert.strictEqual(loaded[0].price, 100);
             assert.ok(JSON.parse(fs.readFileSync(file, 'utf8')).counterDebts,
                 'the row must be on disk, not only in the load cache');
-            await store.storeMasterGrid([], 0, 5, null, null, null, null, undefined, undefined,
+            await store.storeMasterGrid([], 0, 5, null, null, null, null, undefined,
                 undefined, undefined, []);
             assert.strictEqual(store.loadCounterDebts(true).length, 0, 'an empty array clears the row');
-            await store.storeMasterGrid([], 0, 5, null, null, null, null, undefined, undefined,
+            await store.storeMasterGrid([], 0, 5, null, null, null, null, undefined,
                 undefined, undefined, [debt({ fillKey: 'again' })]);
             await store.clearGrid();
             assert.strictEqual(store.loadCounterDebts(true).length, 0, 'a rebuilt grid wipes generation-scoped debts');

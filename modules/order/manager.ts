@@ -69,7 +69,7 @@ import {
     buildSuccessResult,
     evaluateCommit
 } from './utils/validate.js';
-import { resolveSpreadOrderSide, resolveLiveOrderLadderPosition, parseChainOrder, geometryTypeForSlotIndex, isOrderOnChain, resolveEdgeCount, resolveLiveEdgeAnchorPrice, compareEdge, collectRefillSlotIds, isFreshlyPlacedOrder, collectEdgePinnedFillIds, isStructuralRebuildStaleReason, resolveSizeTolerancePercent } from './utils/order.js';
+import { resolveSpreadOrderSide, resolveLiveOrderLadderPosition, parseChainOrder, geometryTypeForSlotIndex, isOrderOnChain, resolveEdgeCount, resolveLiveEdgeAnchorPrice, compareEdge, collectRefillSlotIds, isFreshlyPlacedOrder, collectEdgePinnedFillIds, isStructuralRebuildStaleReason, resolveSizeTolerancePercent, createRepairRetryState } from './utils/order.js';
 import { parseSlotIndex } from './utils/slot.js';
 import PlacementLock, { withPlacement as runWithPlacement, attachPlanLease } from './placement_lock.js';
 import type { PlacementLease } from './placement_lock.js';
@@ -101,7 +101,8 @@ import type {
     OrderType,
     OrderState,
     UnknownRecord,
-    CounterDebtEntry
+    CounterDebtEntry,
+    RepairRetryState
 } from '../types.js';
 const { toFiniteNumber } = Format;
 
@@ -174,7 +175,6 @@ interface COWExecuteParams {
     fills?: COWFillLike[];
     excludeIds?: Set<string>;
     gapSlots?: number | null;
-    evacStreaks?: Map<string, number> | null;
     edgeAnchors?: { buy?: number | null; sell?: number | null } | null;
 }
 
@@ -254,7 +254,6 @@ class COWRebalanceEngine {
         fills = [],
         excludeIds = new Set(),
         gapSlots = null,
-        evacStreaks = null,
         edgeAnchors = null
     }: COWExecuteParams): Promise<RebalanceResult> {
         const startTime = Date.now();
@@ -294,7 +293,6 @@ class COWRebalanceEngine {
             this.logger?.log('[COW] Plan skipped: boundary unrecoverable (no numeric center)' + (needsHeal ? '; requesting structural resync' : ''), 'warn');
             return {
                 ...buildAbortedResult('boundary-unrecoverable'),
-                evacReady: [],
                 ...(needsHeal ? { needsResync: true, resyncReason: 'boundary-unrecoverable' } : {}),
             };
         }
@@ -308,24 +306,13 @@ class COWRebalanceEngine {
                 logger: (msg: string, level?: string) => this.logger?.log(msg, level),
                 dustThresholdPercent,
                 gapSlots: gapSlots ?? undefined,
-                evacStreaks: evacStreaks ?? undefined,
                 assets: this.assets,
                 genesis: manager?._genesis ?? null
             }
         );
 
-        // Gap-evacuation telemetry: evacReady is the streak-tick output of
-        // reconcileGrid (stuck in-band candidates). It must survive both
-        // abort and success so the manager can act on it even when the
-        // rebalance plan itself aborts for an unrelated reason.
-        const evacReady = Array.isArray((reconcileResult as { evacReady?: unknown[] }).evacReady)
-            ? (reconcileResult as { evacReady: unknown[] }).evacReady
-            : [];
-
         if (reconcileResult.aborted) {
-            const aborted: RebalanceResult = buildAbortedResult((reconcileResult as { reason?: string | null }).reason);
-            aborted.evacReady = evacReady;
-            return aborted;
+            return buildAbortedResult((reconcileResult as { reason?: string | null }).reason);
         }
 
         // Fresh-placement cancel guard. Reconcile runs on a target snapshot
@@ -510,18 +497,15 @@ class COWRebalanceEngine {
             this.logger?.log(line, a.type === COW_ACTIONS.UPDATE ? 'info' : 'debug');
         }
 
-        return {
-            ...buildSuccessResult({
-                actions: optimizedActions,
-                stateUpdates,
-                workingGrid,
-                workingBoundary: targetBoundary,
-                planningDuration: duration,
-                refillSlotIds,
-                consumedCrawlIds
-            }),
-            evacReady
-        };
+        return buildSuccessResult({
+            actions: optimizedActions,
+            stateUpdates,
+            workingGrid,
+            workingBoundary: targetBoundary,
+            planningDuration: duration,
+            refillSlotIds,
+            consumedCrawlIds
+        });
     }
 }
 
@@ -756,9 +740,12 @@ class OrderManager implements OrderManagerLike {
     _liveMarketPriceAt: number;
     _liveMarketPriceAttemptedAt: number;
     _lastSyncAt: number;
-    _deferredRebalanceAt: number;
-    _lastHeldPlanSignature: { boundaryIdx: number | null; pivot: number | null; fillsAt: number | null } | null;
-    _heldPlanSuppressionCount: number;
+    /**
+     * ONE record for every repair-retry decision: deferred-rebalance wake,
+     * gap-evac cooldown and identical-held-plan suppression. Initialized in
+     * one place; readers never keep parallel copies.
+     */
+    _repairRetry: RepairRetryState;
     _onBroadcastRegionEndListeners: Array<() => void>;
     _lastBoundaryHoldResyncAt: number;
     _gapEvacStreaks: Map<string, number>;
@@ -941,9 +928,7 @@ class OrderManager implements OrderManagerLike {
         this._liveMarketPriceAt = 0;
         this._liveMarketPriceAttemptedAt = 0;
         this._lastSyncAt = 0;
-        this._deferredRebalanceAt = 0;
-        this._lastHeldPlanSignature = null;
-        this._heldPlanSuppressionCount = 0;
+        this._repairRetry = createRepairRetryState();
         this._onBroadcastRegionEndListeners = [];
         this._lastBoundaryHoldResyncAt = 0;
         this._gapEvacStreaks = new Map();
@@ -1092,7 +1077,7 @@ class OrderManager implements OrderManagerLike {
             // region" rule has exactly one spelling: the rebuild's own reconcile
             // releases the broadcast refcount before this finally runs, but a
             // nested rebuild must not wake work into an outer live region.
-            if (this._deferredRebalanceAt) this._handlePlacementRegionEnd();
+            if (this._repairRetry?.deferredAt) this._handlePlacementRegionEnd();
         }
     }
 
@@ -1319,6 +1304,31 @@ class OrderManager implements OrderManagerLike {
             out[id] = { filledInt, at };
         }
         return out;
+    }
+
+    /**
+     * Record that a repair was deferred and must run at the next wake.
+     * ONE owner for the deferred stamp, its reason and the retry clocks
+     * (`_repairRetry`); callers never write the fields directly.
+     * @param {string} reason - Stable short reason for logs/tests
+     */
+    _noteRepairDeferred(reason: string) {
+        if (!this._repairRetry) this._repairRetry = createRepairRetryState();
+        this._repairRetry.deferredAt = Date.now();
+        this._repairRetry.deferReason = reason;
+    }
+
+    /**
+     * Take the pending deferred-repair stamp (clears it).
+     * @returns {boolean} True when a repair was owed
+     */
+    _consumeDeferredRepair(): boolean {
+        const owed = Number(this._repairRetry?.deferredAt) > 0;
+        if (this._repairRetry) {
+            this._repairRetry.deferredAt = 0;
+            this._repairRetry.deferReason = null;
+        }
+        return owed;
     }
 
     /**
@@ -3129,20 +3139,21 @@ class OrderManager implements OrderManagerLike {
      * @returns {Object}
      */
     reconcileGrid(targetGrid: Map<string, ManagedOrder>, targetBoundary: number | null) {
-        if (!(this._gapEvacStreaks instanceof Map)) this._gapEvacStreaks = new Map();
         return reconcileGrid(this.orders, targetGrid, targetBoundary, {
             logger: (msg: string, level?: string) => this.logger.log(msg, level),
             dustThresholdPercent: this.config?.gridLimits?.PARTIAL_DUST_THRESHOLD_PERCENTAGE,
             gapSlots: this._gapSlots,
-            evacStreaks: this._gapEvacStreaks,
             assets: this.assets,
             genesis: this._genesis ?? null
         });
     }
 
     /**
-     * Phase 3 safety net — turn stuck gap-evacuation candidates (evacReady
-     * from the COW reconcile streak tick) into cancel-only corrections.
+     * Last resort for stuck gap-evacuation candidates: turn them into
+     * cancel-only corrections.
+     *
+     * Fed ONLY by the committed-geometry sweep (scheduleGapEvacRepair), which
+     * is the single ticker of the streak ledger. Plan-build does not tick it.
      *
      * Gate chain per candidate, in order:
      *  1. Slot idx is STILL genuinely in-band under the CURRENT committed
@@ -3162,7 +3173,7 @@ class OrderManager implements OrderManagerLike {
      * honest and matching Phase 2 band semantics (genuinely in-band slots
      * are SPREAD VIRTUAL). No re-placement, fee-light.
      *
-     * @param {Array} candidates - evacReady candidates [{id, idx, type, price, size, orderId}]
+     * @param {Array} candidates - Sweep-ready candidates [{id, idx, type, price, size, orderId}]
      * @returns {number} Number of corrections queued
      */
     _processGapEvacuationTeeth(candidates: unknown): number {
@@ -3305,8 +3316,8 @@ class OrderManager implements OrderManagerLike {
         // suppression run counted below; the next fill-less streak counts
         // from zero. Reset on entry (even for broadcast-deferred calls):
         // the fills arrived, so the identical-plan assumption is void.
-        if (fills.length > 0 && (this._heldPlanSuppressionCount || 0) > 0) {
-            this._heldPlanSuppressionCount = 0;
+        if (fills.length > 0 && (this._repairRetry.heldSuppressions || 0) > 0) {
+            this._repairRetry.heldSuppressions = 0;
         }
         if (!options?.skipBroadcastWait) {
             // Shutdown guard applies to every path here (including the
@@ -3349,7 +3360,7 @@ class OrderManager implements OrderManagerLike {
                     `${Math.round(rebuildAgeMs / 1000)}s); startup reconcile owns placement`,
                     shouldWarn ? 'warn' : (overBound ? 'debug' : 'info')
                 );
-                this._deferredRebalanceAt = Date.now();
+                this._noteRepairDeferred('structural-rebuild-deferred');
                 return { ...buildAbortedResult('structural-rebuild-deferred'), deferred: true };
             }
             if (this.isPlacementActive()) {
@@ -3357,7 +3368,7 @@ class OrderManager implements OrderManagerLike {
                     `[SAFE-REBALANCE] Deferred: placement region held by ${this.placementKind() || 'another path'}; rebalance retries after it ends`,
                     'info'
                 );
-                this._deferredRebalanceAt = Date.now();
+                this._noteRepairDeferred('placement-active-deferred');
                 return { ...buildAbortedResult('placement-active-deferred'), deferred: true };
             }
             if (options?.deferIfBroadcasting && this.isBroadcastingActive()) {
@@ -3365,7 +3376,7 @@ class OrderManager implements OrderManagerLike {
                     '[SAFE-REBALANCE] Deferred: broadcast/placement activity active; rebalance retries after the region ends',
                     'info'
                 );
-                this._deferredRebalanceAt = Date.now();
+                this._noteRepairDeferred('broadcast-active-deferred');
                 return { ...buildAbortedResult('broadcast-active-deferred'), deferred: true };
             }
             // Identical-held-plan suppression: a fill-less replan whose
@@ -3373,7 +3384,7 @@ class OrderManager implements OrderManagerLike {
             // last hold can only reproduce the same vetoed plan (INV-COW-007).
             // Defer instead of spending another broadcast region re-deriving
             // it; a fresh fill changes _lastFilledAt and re-enables planning.
-            const heldSig = this._lastHeldPlanSignature;
+            const heldSig = this._repairRetry.heldSignature;
             if (fills.length === 0 && heldSig
                 && Number(this.boundaryIdx) === Number(heldSig.boundaryIdx)
                 && Number(this._lastFilledPrice) === Number(heldSig.pivot)
@@ -3384,8 +3395,8 @@ class OrderManager implements OrderManagerLike {
                 // (independent of this suppression) and the out-of-spread
                 // persistence watchdog are the heal paths — surface the run
                 // instead of hiding it at debug.
-                this._heldPlanSuppressionCount = (Number(this._heldPlanSuppressionCount) || 0) + 1;
-                const n = this._heldPlanSuppressionCount;
+                this._repairRetry.heldSuppressions = (Number(this._repairRetry.heldSuppressions) || 0) + 1;
+                const n = this._repairRetry.heldSuppressions;
                 this.logger.log(
                     `[SAFE-REBALANCE] Deferred: identical held plan (no new fills since last hold; suppression #${n}); a fill-driven plan will re-derive`,
                     (n === 1 || n % 10 === 0) ? 'warn' : 'debug'
@@ -3432,7 +3443,7 @@ class OrderManager implements OrderManagerLike {
                     '[SAFE-REBALANCE] Deferred: exclusive placement region became unavailable; rebalance retries after it ends',
                     'info'
                 );
-                this._deferredRebalanceAt = Date.now();
+                this._noteRepairDeferred('placement-active-deferred');
                 return { ...buildAbortedResult('placement-active-deferred'), deferred: true };
             }
         }
@@ -3462,8 +3473,6 @@ class OrderManager implements OrderManagerLike {
         }
 
         this._setRebalanceState(REBALANCE_STATES.REBALANCING);
-        if (!(this._gapEvacStreaks instanceof Map)) this._gapEvacStreaks = new Map();
-        if (!(this._gapEvacCancelQueued instanceof Set)) this._gapEvacCancelQueued = new Set();
         // Live edge order anchors, resolved once and shared with the engine's
         // refill wire so an edge-ladder CREATE can never be classified as a
         // hole refill (which would let a skipped edge order pin the boundary).
@@ -3480,29 +3489,8 @@ class OrderManager implements OrderManagerLike {
             fills,
             excludeIds,
             gapSlots: this._gapSlots,
-            evacStreaks: this._gapEvacStreaks,
             edgeAnchors
         });
-
-        // Phase 3 safety net: act on stuck in-band orders regardless of the
-        // plan outcome — a plan that aborted for unrelated reasons must not
-        // delay the cancel-only evacuation queue. Queued-once per slot; the
-        // corrections runner (correctAllPriceMismatches) executes the cancel
-        // and settles the slot back to a spread placeholder.
-        //
-        // The COW pipeline holds a queued cancel back from its pre-batch drain
-        // when the same batch ROTATES that chain order (the rotation IS the
-        // evacuation) — see updateOrdersOnChainBatchCOWBody. Queueing both is
-        // therefore safe: the rotation runs, and the held entry is dropped as
-        // stale on the next drain because the slot no longer owns the order.
-        try {
-            this._processGapEvacuationTeeth(result?.evacReady);
-        } catch (gapEvacError) {
-            this.logger?.log?.(
-                `[GAP-EVAC] Teeth processing failed (non-fatal): ${getErrorMessage(gapEvacError)}`,
-                'warn'
-            );
-        }
 
         if (result.aborted) {
             // Nothing was pushed for an aborted result — the push below is

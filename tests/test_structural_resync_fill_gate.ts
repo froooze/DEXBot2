@@ -138,6 +138,7 @@ function makeBot(botKey: string) {
         orders: new Map(),
         logger: { log: () => {}, logFundsStatus: () => {} },
         _recoveryState: { attemptCount: 2, lastAttemptAt: 1, lastFailureAt: 2, structuralResyncRequested: false },
+        _repairRetry: { deferredAt: 0, deferReason: null, gapEvacAt: 0, heldSignature: null, heldSuppressions: 0 },
         isPlacementActive: () => false,
         isStructuralRebuildInProgress: () => false,
         isBroadcastingActive: () => false,
@@ -209,7 +210,7 @@ async function testOtherInFlightFlagsDeferReload() {
     for (const flag of ['recovery', 'rebalance'] as const) {
         const { bot, calls } = makeBot(`test_structural_resync_${flag}_gate`);
         if (flag === 'recovery') bot._recoverySyncInFlight = 1;
-        else (bot.manager as any)._deferredRebalanceAt = Date.now();
+        else (bot.manager as any)._repairRetry.deferredAt = Date.now();
         bot._wireStructuralGridResyncRequest();
         await bot.manager.requestStructuralGridResync('fund invariant drift', {});
         await sleep(450);

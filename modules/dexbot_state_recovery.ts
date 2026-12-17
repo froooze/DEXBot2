@@ -7,12 +7,12 @@ import { readOpenOrdersGuarded } from './chain_orders.js';
 import { ORDER_TYPES, TIMING } from './constants.js';
 import * as Format from './order/format.js';
 import * as grid from './order/grid.js';
-import { convertToSpreadPlaceholder, parseChainOrder, isNonBlockingUnmatchedOrder, detectGapEvacuationCandidates, updateGapEvacuationStreaks } from './order/utils/order.js';
-import { restoreGapEvacStreaks, applyPersistedPendingCrawls, restorePersistedCounterDebts, resetLastFillPivot, hasUnsettledFills, extractGoneOrderIds, extractUpdateTargetOrderIds, readBotInFlightFlags } from './order/utils/system.js';
+import { convertToSpreadPlaceholder, parseChainOrder, isNonBlockingUnmatchedOrder, detectGapEvacuationCandidates, updateGapEvacuationStreaks, ensureRepairRetryState } from './order/utils/order.js';
+import { applyPersistedPendingCrawls, restorePersistedCounterDebts, resetLastFillPivot, hasUnsettledFills, extractGoneOrderIds, extractUpdateTargetOrderIds, readBotInFlightFlags } from './order/utils/system.js';
 import { blockchainToFloat, calculateGapSlots, resolveGapSlots, validatePersistedBoundary, isTransientInBandRejection } from './order/utils/math.js';
 import { ON_MISSING_GENESIS, buildLivePricingSignature, evaluatePricingSignature, isMissingGenesisError } from './order/genesis_policy.js';
 import { getWhitelistFlags, isMarketAdapterWhitelistReadable } from './market_adapter_whitelist.js';
-import type { ManagedOrder, ChainOrder } from './types.js';
+import type { ManagedOrder, ChainOrder, OrderManagerLike } from './types.js';
 import type { GridGenesis } from './order/utils/math.js';
 import { hasExecutableActions } from './order/utils/validate.js';
 import { releasePlanLease } from './order/placement_lock.js';
@@ -431,12 +431,6 @@ async function recoverFromPersistedGrid(bot: BotLike) {
 
         const persistedGenesis = (bot.accountOrders.loadGenesis?.(true) ?? null) as GridGenesis | null;
         await grid.loadGrid(bot.manager, persistedGrid as ManagedOrder[], boundaryIdx, persistedGenesis, { tolerateTransientStranding, pricingSignature: persistedPricingSignature });
-        // Restart resilience: same pruning rules as the startup path — streaks
-        // only survive for slots that still exist in the reloaded grid.
-        const restoredStreaks = restoreGapEvacStreaks(bot.manager, bot.accountOrders.loadGapEvacStreaks?.(true) ?? null);
-        if (restoredStreaks > 0) {
-            bot.manager.logger.log(`[GAP-EVAC] Restored ${restoredStreaks} persisted in-band streak(s) during recovery reload`, 'info');
-        }
 
         // Restore owed counters BEFORE applying crawls: that helper persists
         // when it applies, and would otherwise clear the freshly loaded (empty)
@@ -725,7 +719,6 @@ async function recoverFromPersistedGrid(bot: BotLike) {
  * crossing) would re-plan on every commit and burn broadcasts.
  */
 const GAP_EVAC_REPAIR_COOLDOWN_MS = 60 * TIMING.MILLISECONDS_PER_SECOND;
-const _lastGapEvacRepairAt = new WeakMap<object, number>();
 
 /**
  * Detect live orders resting INSIDE the committed gap band and schedule the
@@ -793,23 +786,34 @@ function scheduleGapEvacRepair(bot: BotLike, context: string = 'gap-evac sweep')
             return { stranded: [], scheduled: false };
         }
         const stranded = candidates.map((c) => `${c.id}(${c.type})`);
-        // Re-derive the streak ledger against the COMMITTED geometry (drops
-        // resolved ids) WITHOUT counting a new observation: reconcileGrid ticks
-        // this same ledger at plan-build time, and counting twice per cycle
-        // armed the cancel-only teeth in the very cycle whose rotation was about
-        // to evacuate the order. Observed live: the sweep's tick plus the plan's
-        // tick took a restored streak of 1 to 3 (cancel threshold), the teeth
-        // queued a cancel for both rotation sources, the pre-batch drain
-        // cancelled them, and the UPDATE batch was rejected pre-broadcast with
-        // "2 target(s) missing on chain" → structural resync + full grid reload
-        // instead of two in-place price updates.
-        const tick = streaks
-            ? updateGapEvacuationStreaks(streaks, candidates, null, { increment: false })
-            : { streaks: {}, ready: [] as Array<{ id: string }> };
-        // The cancel-only teeth stay the LAST resort. `_processGapEvacuationTeeth`
-        // returns the number it actually queued (it re-verifies live geometry and
-        // honours queued-once), so report that — not the number of candidates it
-        // was offered.
+        // SINGLE TICKER: this sweep is the one owner of the streak ledger. It
+        // judges the COMMITTED geometry on every commit and every maintenance
+        // tick, so each call is one observation of the same in-band order.
+        // Plan-build used to tick the same ledger too; the two ticks per cycle
+        // armed the cancel-only teeth in the very cycle whose rotation was
+        // about to evacuate the order (live incident: the teeth cancelled both
+        // rotation sources, the UPDATE batch was rejected pre-broadcast →
+        // structural resync + full grid reload instead of two price updates).
+        const tick: { streaks: Record<string, number>; ready: Array<{ id: string }> } = streaks
+            ? updateGapEvacuationStreaks(streaks, candidates)
+            : { streaks: {}, ready: [] };
+        // Warn-threshold visibility, now owned by the sweep: the ledger is the
+        // only place the per-slot observation count exists (the teeth act one
+        // observation later at the cancel threshold).
+        if (tick.ready.length > 0) {
+            manager.logger?.log?.(
+                `[GAP-EVAC] ${tick.ready.length} stuck in-band order(s) ` +
+                `(boundary ${manager.boundaryIdx}, gap ${gapSlots}): ` +
+                tick.ready.map((c) => `${c.id}(x${tick.streaks[c.id] ?? '?'})`).join(', '),
+                'debug'
+            );
+        }
+        // The cancel-only teeth stay the LAST resort and are now reachable
+        // through this sweep alone: the ledger advances once per sweep instead
+        // of depending on a plan that the deferral gates may suppress forever.
+        // `_processGapEvacuationTeeth` returns the number it actually queued
+        // (it re-verifies live geometry and honours queued-once), so report
+        // that — not the number of candidates it was offered.
         const queueTeeth = (ready: Array<{ id: string }>): number => {
             const teeth = (manager as unknown as { _processGapEvacuationTeeth?: (ready: unknown) => unknown })._processGapEvacuationTeeth;
             if (typeof teeth !== 'function' || ready.length === 0) return 0;
@@ -822,10 +826,7 @@ function scheduleGapEvacRepair(bot: BotLike, context: string = 'gap-evac sweep')
         // itself checks), so the log never promises a repair that cannot run.
         if (typeof manager.performSafeRebalance !== 'function'
             || typeof bot.updateOrdersOnChainBatch !== 'function') {
-            // No plan cycle can run on this path, so this sweep is the ONLY
-            // ticker for the observation: advance the ledger before consulting it.
-            const ready = streaks ? updateGapEvacuationStreaks(streaks, candidates).ready : tick.ready;
-            const queued = queueTeeth(ready);
+            const queued = queueTeeth(tick.ready);
             manager.logger?.log?.(
                 `[GAP-EVAC] ${stranded.length} live order(s) stranded inside the spread band ` +
                 `(boundary ${manager.boundaryIdx}, gap ${gapSlots}): ${stranded.join(', ')} — ` +
@@ -838,15 +839,17 @@ function scheduleGapEvacRepair(bot: BotLike, context: string = 'gap-evac sweep')
         }
 
         const now = Date.now();
-        const lastAt = _lastGapEvacRepairAt.get(bot as unknown as object) ?? 0;
+        // ONE repair-retry record owns the cooldown clock (no module-level
+        // WeakMap): it resets with the manager/grid lifecycle like the other
+        // retry state and is visible in snapshots/tests.
+        const retry = ensureRepairRetryState(manager as OrderManagerLike);
+        const lastAt = Number(retry?.gapEvacAt) || 0;
         const cooling = lastAt > 0 && (now - lastAt) < GAP_EVAC_REPAIR_COOLDOWN_MS;
         if (cooling) {
             // The previous re-plan either is still in flight or did not clear
             // the stranding: fall back to the cancel-only teeth so a repeatedly
-            // unfixable slot cannot sit in the band forever. Readiness comes from
-            // the ledger as the PLAN cycles left it — scheduled re-plans keep
-            // running through the cooldown and each ticks it once, so the sweep
-            // must not count the same observation again.
+            // unfixable slot cannot sit in the band forever. Readiness comes
+            // from this sweep's tick (the single owner above).
             const queued = queueTeeth(tick.ready);
             manager.logger?.log?.(
                 `[GAP-EVAC] ${stranded.length} live order(s) inside the spread band (${stranded.join(', ')}) — ` +
@@ -856,7 +859,7 @@ function scheduleGapEvacRepair(bot: BotLike, context: string = 'gap-evac sweep')
             );
             return { stranded, scheduled: false };
         }
-        _lastGapEvacRepairAt.set(bot as unknown as object, now);
+        if (retry) retry.gapEvacAt = now;
         manager.logger?.log?.(
             `[GAP-EVAC] ${stranded.length} live order(s) stranded inside the spread band ` +
             `(boundary ${manager.boundaryIdx}, gap ${gapSlots}): ${stranded.join(', ')} — ` +

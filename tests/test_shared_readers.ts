@@ -63,7 +63,7 @@ check('cancel target is not an update target', [...extractUpdateTargetOrderIds([
 // stamp is manager-scoped; counters are bot-scoped. Unreadable is an answer.
 console.log('\n[3] readBotInFlightFlags reads each field from its real owner');
 check('manager-scoped deferred rebalance is visible', readBotInFlightFlags({
-    manager: { _deferredRebalanceAt: 123 },
+    manager: { _repairRetry: { deferredAt: 123, deferReason: null, gapEvacAt: 0, heldSignature: null, heldSuppressions: 0 } },
 }), { ok: true, batchInFlight: false, recoveryInFlight: false, deferredRebalance: true });
 check('bot-scoped counters are visible', readBotInFlightFlags({
     _batchInFlight: 2,

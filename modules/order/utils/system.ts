@@ -26,9 +26,8 @@
  * SECTION 3: FEE MANAGEMENT (1 function)
  *   - initializeFeeCache(botsConfig, BitShares) - Initialize fee cache from blockchain
  *
- * SECTION 4: GRID STATE MANAGEMENT (5 functions)
+ * SECTION 4: GRID STATE MANAGEMENT (4 functions)
  *   - persistGridSnapshot(manager, accountOrders) - Persist grid to storage
- *   - restoreGapEvacStreaks(manager) - Restore persisted gap-evacuation streaks
  *   - retryPersistenceIfNeeded(manager) - Retry persistence if previous failed
  *   - applyGridDivergenceCorrections(manager, ...) - Apply grid divergence corrections
  *   - applyPersistedPendingCrawls(...) - Apply persisted-but-uncommitted fill crawls
@@ -1198,13 +1197,6 @@ export async function persistGridSnapshot(manager: OrderManagerLike, accountOrde
         const btsFeesOwed = fundSnapshot?.btsFeesOwed ?? manager.funds.btsFeesOwed;
         const accountTotals = (fundSnapshot?.accountTotals ?? manager.accountTotals) || null;
         const genesis = manager._genesis || null;
-        // Gap-evacuation streaks (Phase 3 restart resilience): Map -> plain
-        // object; empty map persists as cleared so stale ids never resurrect.
-        // Non-Map (legacy callers without the field) passes undefined so
-        // storeMasterGrid leaves any previously stored streaks untouched.
-        const gapEvacStreaks = manager._gapEvacStreaks instanceof Map
-            ? Object.fromEntries([...manager._gapEvacStreaks.entries()].filter(([, n]) => Number.isFinite(Number(n)) && Number(n) > 0))
-            : undefined;
         // Pending fill crawls (restart resilience): fills whose boundary
         // crawl was recorded but never committed. Plain-array snapshot of
         // manager._pendingFillCrawls, sanitized and length-capped; an empty
@@ -1260,7 +1252,6 @@ export async function persistGridSnapshot(manager: OrderManagerLike, accountOrde
             },
             fillKeys,
             genesis,
-            gapEvacStreaks,
             pendingFillCrawls,
             lastFillPivot,
             lastMarketFill,
@@ -1270,35 +1261,6 @@ export async function persistGridSnapshot(manager: OrderManagerLike, accountOrde
     } catch (e) {
         return false;
     }
-}
-
-/**
- * Restore persisted gap-evacuation streaks into the manager (Phase 3
- * restart resilience). Entries are pruned to slots that still exist in the
- * loaded grid and to finite positive counts, so a grid reset (or a renamed
- * slot scheme) can never resurrect stale streaks. The queued-once cancel
- * markers (_gapEvacCancelQueued) deliberately stay in-memory: they are only
- * meaningful alongside the in-memory corrections queue, which is empty
- * after a restart.
- *
- * @param {Object} manager - OrderManager instance
- * @param {Object|null} persisted - {slotId: count} from loadGapEvacStreaks
- * @returns {number} Number of streak entries restored
- */
-export function restoreGapEvacStreaks(manager: OrderManagerLike, persisted: unknown): number {
-    if (!manager) return 0;
-    const streaks = new Map<string, number>();
-    if (persisted && typeof persisted === 'object') {
-        for (const [id, count] of Object.entries(persisted as Record<string, unknown>)) {
-            const n = Math.floor(Number(count));
-            if (id && Number.isFinite(n) && n > 0
-                && manager.orders instanceof Map && manager.orders.has(id)) {
-                streaks.set(id, n);
-            }
-        }
-    }
-    manager._gapEvacStreaks = streaks;
-    return streaks.size;
 }
 
 /**
@@ -2663,13 +2625,13 @@ export function readBotInFlightFlags(source: unknown): {
         const n = Number(value);
         return Number.isFinite(n) ? n : NaN;
     };
-    // Batch/recovery counters are bot-scoped; the deferred-rebalance stamp is
-    // manager-scoped (manager.ts:3297 etc). Reading it from the bot would make
-    // the "deferred rebalance pending" branch dead code.
+    // Batch/recovery counters are bot-scoped; the repair-retry record is
+    // manager-scoped (manager.ts). Reading it from the bot would make the
+    // "deferred rebalance pending" branch dead code.
     const mgr = hasManager ? outer!.manager as unknown as InFlightFields | null : null;
     const batch = count(bot._batchInFlight);
     const recovery = count(bot._recoverySyncInFlight);
-    const deferred = count(mgr?._deferredRebalanceAt);
+    const deferred = count(mgr?._repairRetry?.deferredAt);
     return {
         ok: Number.isFinite(batch) && Number.isFinite(recovery) && Number.isFinite(deferred),
         batchInFlight: batch > 0,

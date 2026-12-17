@@ -23,6 +23,7 @@ const {
     isSlotIndexInGapBand,
     resolveGapBand,
     validateBoundaryCommit,
+    maxBoundarySlideWithoutStranding,
     isSlotInRail,
     getSellStartIdx,
     resolveGapSlots
@@ -220,6 +221,8 @@ async function testEVAC009_ReconcileStampsEvacuation() {
         // slot-147 hole: empty in master, ACTIVE target with size.
         ['slot-147', slot('slot-147', ORDER_TYPES.SELL, ORDER_STATES.ACTIVE, 960, 100)],
     ]);
+    // Deliberately hand reconcileGrid a ledger: the plan must not tick it even
+    // when a caller supplies one (the sweep is the single ticker).
     const streaks = new Map();
     const res = reconcileGrid(master, target, BOUNDARY, {
         logger: () => {},
@@ -234,7 +237,8 @@ async function testEVAC009_ReconcileStampsEvacuation() {
     assert.strictEqual(rot.origin, 'gap-evacuation', 'in-band surplus -> rail hole must stamp');
     assert.strictEqual(rot.evacBoundary, BOUNDARY, 'B-stamp freezes the plan-build boundary');
     assert.strictEqual(rot.evacGapSlots, GAP_SLOTS, 'B-stamp freezes the plan-build gap width');
-    assert.ok(streaks.get('slot-143') >= 1, 'streak ticks for the in-band slot');
+    assert.strictEqual(streaks.size, 0,
+        'plan-build must NOT tick the gap-evac ledger (the committed-geometry sweep is the single ticker)');
     console.log('✓ EVAC-009 passed');
 }
 
@@ -442,7 +446,6 @@ async function testEVAC018_StampUsesPrecisionBitExactSize() {
         const res = reconcileGrid(master, baseTarget(destSize), BOUNDARY, {
             logger: () => {},
             gapSlots: GAP_SLOTS,
-            evacStreaks: new Map(),
             assets: withAssets ? assets : null
         });
         const rot = res.actions.find((a: any) => a.type === COW_ACTIONS.UPDATE && a.newGridId === 'slot-147');
@@ -660,6 +663,44 @@ async function testEVAC023_HelperLevelAbsentAwareness() {
     console.log('✓ EVAC-023 passed');
 }
 
+async function testEVAC024_MaxBoundarySlideUsesOneStrandingRule() {
+    console.log('\n[EVAC-024] Promotion-depth cap uses the shared band predicate...');
+    const ladder = (placed: Record<number, string>) => {
+        const slots = [];
+        for (let i = 0; i < 160; i++) slots.push({ id: `slot-${i}`, price: 800 + i, orderId: placed[i] ?? null });
+        return slots;
+    };
+    // Nearest opposite-rail placement bounds the slide: sell at 144 caps a
+    // BUY promotion at 0 (any slide would swallow it).
+    assert.strictEqual(maxBoundarySlideWithoutStranding(BOUNDARY, 1, ladder({ 144: '1.7.144' }), GAP_SLOTS, 2), 0,
+        'a placed sell at the sell start blocks promotion');
+    // No opposite placement inside the limit: the full limit is safe.
+    assert.strictEqual(maxBoundarySlideWithoutStranding(BOUNDARY, 1, ladder({ 150: '1.7.150' }), GAP_SLOTS, 2), 2,
+        'a far sell does not constrain a depth-2 slide');
+    // An ALREADY in-band order never counts as a new strand, and it must not
+    // mask one: with slot-142 in band and slot-144 placed, count-only logic
+    // would see equal counts at depth 1 (142 leaves, 144 enters) and allow it.
+    assert.strictEqual(maxBoundarySlideWithoutStranding(BOUNDARY, 1, ladder({ 142: '1.7.142', 144: '1.7.144' }), GAP_SLOTS, 2), 0,
+        'a swallowed rail order is new even when an in-band order leaves');
+    // SELL promotion mirrors: the nearest placed buy caps the downward slide.
+    assert.strictEqual(maxBoundarySlideWithoutStranding(BOUNDARY, -1, ladder({ 141: '1.7.141' }), GAP_SLOTS, 2), 0,
+        'a placed buy at the boundary blocks a downward slide');
+    assert.strictEqual(maxBoundarySlideWithoutStranding(BOUNDARY, -1, ladder({ 130: '1.7.130' }), GAP_SLOTS, 2), 2,
+        'a far buy does not constrain a depth-2 slide');
+    // Unknown/invalid geometry and a zero limit fail closed.
+    assert.strictEqual(maxBoundarySlideWithoutStranding(null, 1, ladder({}), GAP_SLOTS, 2), 0);
+    assert.strictEqual(maxBoundarySlideWithoutStranding(BOUNDARY, 1, ladder({}), null, 2), 0);
+    assert.strictEqual(maxBoundarySlideWithoutStranding(BOUNDARY, 0, ladder({}), GAP_SLOTS, 2), 0);
+    assert.strictEqual(maxBoundarySlideWithoutStranding(BOUNDARY, 1, ladder({}), GAP_SLOTS, 0), 0);
+    // The slide never leaves the ladder: at the last index the safe depth is 0
+    // even though the caller's limit is larger.
+    assert.strictEqual(maxBoundarySlideWithoutStranding(159, 1, ladder({}), GAP_SLOTS, 5), 0,
+        'a slide past the ladder edge is not safe depth');
+    assert.strictEqual(maxBoundarySlideWithoutStranding(0, -1, ladder({}), GAP_SLOTS, 5), 0,
+        'a downward slide past slot 0 is not safe depth');
+    console.log('✓ EVAC-024 passed');
+}
+
 async function runAllTests() {
     console.log('=== Gap-Evacuation Test Suite ===\n');
     await testEVAC001_AllowsSellOutwardNonGrowing();
@@ -685,6 +726,7 @@ async function runAllTests() {
     await testEVAC021_UnknownPlanGeometryDoesNotStamp();
     await testEVAC022_SharedGeometryHelpersAbsentAware();
     await testEVAC023_HelperLevelAbsentAwareness();
+    await testEVAC024_MaxBoundarySlideUsesOneStrandingRule();
     console.log('\n=== All gap-evacuation tests passed! ===');
 }
 

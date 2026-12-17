@@ -3530,7 +3530,7 @@ export function deriveRailBoundary(
  * fill batches run on backlogged state) and only fresh fills unstick it —
  * worth escalating so it cannot hide inside per-batch warns.
  *
- * Also records a hold signature (`_lastHeldPlanSignature`) for the
+ * Also records a hold signature (`_repairRetry.heldSignature`) for the
  * identical-held-plan suppression in `performSafeRebalance`, and the caller
  * escalates a long run to a guard-aware structural re-center. A fill-less
  * re-plan from unchanged master re-derives the identical plan and re-hits
@@ -3557,15 +3557,20 @@ function trackBoundaryHold(manager: OrderManagerLike, held: boolean, keptBoundar
         };
         // Signature for the identical-held-plan suppression in
         // performSafeRebalance: a fill-less replan with the same boundary,
-        // pivot and fill timestamp can only reproduce this hold.
-        manager._lastHeldPlanSignature = {
-            boundaryIdx: keptBoundary as number | null | undefined,
-            pivot: manager._lastFilledPrice ?? null,
-            fillsAt: manager._lastFilledAt ?? 0,
-            wire: Array.isArray(heldSlotIds) ? [...heldSlotIds] : [],
-        };
+        // pivot and fill timestamp can only reproduce this hold. Recorded in
+        // the manager's ONE repair-retry record (no parallel field).
+        const retry = orderUtils.ensureRepairRetryState(manager as OrderManagerLike);
+        if (retry) {
+            retry.heldSignature = {
+                boundaryIdx: (keptBoundary as number | null | undefined) ?? null,
+                pivot: (manager._lastFilledPrice as number | null | undefined) ?? null,
+                fillsAt: (manager._lastFilledAt as number | null | undefined) ?? 0,
+                wire: Array.isArray(heldSlotIds) ? [...heldSlotIds] : [],
+            };
+        }
     } else {
-        manager._lastHeldPlanSignature = null;
+        const retry = orderUtils.ensureRepairRetryState(manager as OrderManagerLike);
+        if (retry) retry.heldSignature = null;
     }
     return consecutive;
 }
@@ -3694,7 +3699,7 @@ async function replanStaleBatch(bot: BotLike, cowResult: CowResult, replanDepth:
             // the pre-mutation slot/orderId map: observed as missing UPDATE
             // targets (repair), duplicate creates at the same level, refused
             // commits, fund drift → snapshot reject → another reload.
-            // Dropping is level-triggered: `_deferredRebalanceAt` makes the
+            // Dropping is level-triggered: `_repairRetry.deferredAt` makes the
             // region-end hook (placement release below) schedule the no-fill
             // rebalance that re-derives from the fresh master.
             if (bot._metrics) {
@@ -3708,7 +3713,10 @@ async function replanStaleBatch(bot: BotLike, cowResult: CowResult, replanDepth:
             popPushedWorkingGrid(bot, cowResult);
             clearPendingBroadcastsForSlots(bot, cowResult.actions);
             if (bot.manager && typeof bot.manager === 'object') {
-                bot.manager._deferredRebalanceAt = Date.now();
+                const noteDeferred = (bot.manager as { _noteRepairDeferred?: (reason: string) => void })._noteRepairDeferred;
+                if (typeof noteDeferred === 'function') {
+                    noteDeferred.call(bot.manager, 'stale-plan-no-fill-context');
+                }
             }
             return {
                 handled: true,

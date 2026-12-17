@@ -40,7 +40,6 @@ const correctAllPriceMismatches = lazyShim('./order/utils/order', 'correctAllPri
 const parseChainOrder = lazyShim('./order/utils/order', 'parseChainOrder');
 const resolveEdgeCount = lazyShim('./order/utils/order', 'resolveEdgeCount');
 const calculateGapSlots = lazyShim('./order/utils/math', 'calculateGapSlots');
-const restoreGapEvacStreaks = lazyShim('./order/utils/system', 'restoreGapEvacStreaks');
 const fillEvidenceFromEconomics = lazyShim('./order/utils/system', 'fillEvidenceFromEconomics');
 const applyPersistedPendingCrawls = lazyShim('./order/utils/system', 'applyPersistedPendingCrawls');
 const restorePersistedCounterDebts = lazyShim('./order/utils/system', 'restorePersistedCounterDebts');
@@ -173,7 +172,6 @@ async function initializeStartupState(bot: BotLike) {
     const persistedPricingSignature = typeof bot.accountOrders.loadPricingSignature === 'function'
         ? bot.accountOrders.loadPricingSignature()
         : null;
-    const persistedGapEvacStreaks = bot.accountOrders.loadGapEvacStreaks?.() ?? null;
 
     return {
         persistedGrid: repairedGrid,
@@ -183,7 +181,6 @@ async function initializeStartupState(bot: BotLike) {
         persistedRecentFillKeys,
         persistedGenesis,
         persistedPricingSignature,
-        persistedGapEvacStreaks,
     };
 }
 
@@ -550,7 +547,6 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
         persistedRecentFillKeys,
         persistedGenesis,
         persistedPricingSignature,
-        persistedGapEvacStreaks,
     } = startupState;
 
     try {
@@ -1085,14 +1081,6 @@ async function finishStartupSequence(bot: BotLike, startupState: Awaited<ReturnT
                         persistedGenesis,
                         { tolerateTransientStranding: true, pricingSignature: persistedPricingSignature }
                     );
-                    // Phase 3 restart resilience: restore persisted gap-evacuation
-                    // streaks (pruned to surviving slots) so an order stranded
-                    // in-band across frequent restarts still reaches the cancel
-                    // threshold instead of resetting its cycle count each boot.
-                    const restoredStreaks = restoreGapEvacStreaks(bot.manager, persistedGapEvacStreaks);
-                    if (restoredStreaks > 0) {
-                        bot._log(`[GAP-EVAC] Restored ${restoredStreaks} persisted in-band streak(s) from snapshot`);
-                    }
                     // Pending-crawl application: fills recorded but never
                     // committed before shutdown (refused broadcast, aborted
                     // plan) owe their crawl to the restored boundary. Apply

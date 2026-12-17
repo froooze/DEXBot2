@@ -66,8 +66,6 @@ import {
     isOrderOnChain,
     isPhantomOrder,
     convertToSpreadPlaceholder,
-    detectGapEvacuationCandidates,
-    updateGapEvacuationStreaks,
     isNonBlockingUnmatchedOrder
 } from './order.js';
 const { isValidNumber, toFiniteNumber } = Format;
@@ -80,7 +78,6 @@ interface ReconcileGridOptions {
     gapSlots?: number;
     assets?: AssetPair | null;
     genesis?: unknown;
-    evacStreaks?: Map<string, number>;
     [key: string]: unknown;
 }
 
@@ -774,34 +771,18 @@ function reconcileGrid(masterGrid: Map<string, ManagedOrder>, targetGrid: Map<st
         }
     }
 
-    // Phase 3: tick the per-slot gap-evacuation streak counter when the
-    // caller supplies a Map (in-memory on the manager; resets on restart).
-    // Detection is geometry-only (parse slot idx vs frozen boundary/gapSlots).
-    let evacReady: Array<{ id: string }> = [];
-    try {
-        if (options?.evacStreaks instanceof Map && hasPlanGeometry) {
-            const candidates = detectGapEvacuationCandidates(masterGrid, validatedBoundary, planGapSlots, {
-                assets: evacAssets,
-                genesis: options?.genesis ?? null
-            });
-            const tick = updateGapEvacuationStreaks(options.evacStreaks, candidates);
-            evacReady = tick.ready;
-            if (evacReady.length > 0 && logger) {
-                logger(
-                    `[GAP-EVAC] ${evacReady.length} stuck in-band order(s) ` +
-                    `(boundary ${validatedBoundary}, gap ${planGapSlots}): ` +
-                    evacReady.map((c) => `${c.id}(x${tick.streaks[c.id] ?? '?'})`).join(', '),
-                    'warn'
-                );
-            }
-        }
-    } catch { /* streak tracking is best-effort */ }
+    // Phase 3 streak ownership: the COMMITTED-GEOMETRY sweep
+    // (scheduleGapEvacRepair) is the single ticker of the gap-evacuation
+    // ledger. Plan-build used to tick it too, and the two ticks per cycle
+    // armed the cancel-only teeth in the very cycle whose rotation was about
+    // to evacuate the order (live incident: teeth cancelled both rotation
+    // sources, the UPDATE batch was rejected pre-broadcast → structural
+    // resync + full grid reload). A plan must therefore not touch the ledger.
 
     return {
         actions,
         aborted: false,
         boundaryIdx: validatedBoundary,
-        evacReady,
         summary: summarizeActions(actions)
     };
 }

@@ -2812,7 +2812,7 @@ function lowerRecoveryInFlight(bot: BotLike) {
  * region (a live batch owns it, so resetting there would allow a second
  * concurrent broadcast). A NON-FINITE counter has no coherent live holder — it
  * can never be decremented to zero — so it is cleared at once; so is a non-finite
- * manager `_deferredRebalanceAt` stamp, which makes `readBotInFlightFlags.ok`
+ * manager `_repairRetry.deferredAt` stamp, which makes `readBotInFlightFlags.ok`
  * false without being a counter. Both are the wake the fail-closed gates rely on.
  *
  * Maintenance is idle-gated by a non-empty queue, so the fill retry path calls
@@ -2887,16 +2887,18 @@ function checkPipelineInFlightWatchdogs(bot: BotLike, options: { wakeDrain?: boo
         // leave the queue parked until an unrelated event.
         if (wakeDrain) drainFillQueueAfterPipelineClear(bot);
     }
-    // `readBotInFlightFlags.ok` also covers the manager-scoped deferred-rebalance
-    // stamp (system.ts). It is not a counter, so the stale-age rules above do
-    // not apply: a non-finite value is unusable and wedges EVERY ok:false gate
-    // with no wake. 0 is the established "none pending" value.
+    // `readBotInFlightFlags.ok` also covers the manager-scoped repair-retry
+    // record (system.ts). Its deferred stamp is not a counter, so the stale-age
+    // rules above do not apply: a non-finite value is unusable and wedges EVERY
+    // ok:false gate with no wake. 0 is the established "none pending" value.
     const mgrAny = bot.manager as unknown as InFlightFields | null | undefined;
-    if (mgrAny) {
-        const rawDeferred = mgrAny._deferredRebalanceAt;
+    const retry = mgrAny?._repairRetry;
+    if (retry) {
+        const rawDeferred: unknown = retry.deferredAt;
         const deferred = Number(rawDeferred);
         if (rawDeferred != null && rawDeferred !== '' && !Number.isFinite(deferred)) {
-            mgrAny._deferredRebalanceAt = 0;
+            retry.deferredAt = 0;
+            retry.deferReason = null;
             bot._warn?.(
                 '[WATCHDOG] Force-clearing malformed deferred-rebalance stamp; ' +
                 'it cannot be read by the liveness gates'

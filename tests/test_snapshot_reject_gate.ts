@@ -26,7 +26,7 @@ function makeBot({ queued = 0, batchInFlight = 0, recoveryInFlight = 0, placemen
         _warn: (message) => state.warnings.push(String(message)),
         _restoreBoundary: () => {},
         manager: {
-            _deferredRebalanceAt: deferredRebalance,
+            _repairRetry: { deferredAt: deferredRebalance, deferReason: null, gapEvacAt: 0, heldSignature: null, heldSuppressions: 0 },
             _pendingFillCrawls: Array.from({ length: owedCrawls }, () => ({ slotId: 'slot-1', side: 'buy', ts: Date.now() })),
             _clearPendingFillCrawls: () => {},
             _resetLastFillPivot: () => {},

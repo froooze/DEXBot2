@@ -1833,11 +1833,12 @@ function validateBoundaryCommit(
         const o = sorted[idx];
         if (!o.orderId) continue;
         const price = Number(o.price);
-        if (idx <= raw) {
-            if (price > maxBuyPrice) maxBuyPrice = price;
-        } else if (idx >= sellStart) {
-            if (price < minSellPrice) minSellPrice = price;
-        } else if (options.rejectInBandPlacements) {
+        // ONE band predicate: the same geometry decision the COW stamp paths,
+        // the coherence sweep and the GAP-EVAC detector consume. Crossing and
+        // stranding are classified against it instead of re-deriving
+        // `idx > boundary && idx < sellStart` locally.
+        if (isSlotIndexInGapBand(idx, raw, gapSlots)) {
+            if (!options.rejectInBandPlacements) continue;
             const slotId = (o as { id?: unknown }).id;
             if (allowedInBand && typeof slotId === 'string' && allowedInBand.has(slotId)) continue;
             inBandCount++;
@@ -1845,6 +1846,10 @@ function validateBoundaryCommit(
                 firstInBandIdx = idx;
                 firstInBandPrice = price;
             }
+        } else if (idx <= raw) {
+            if (price > maxBuyPrice) maxBuyPrice = price;
+        } else if (price < minSellPrice) {
+            minSellPrice = price;
         }
     }
     if (Number.isFinite(maxBuyPrice) && Number.isFinite(minSellPrice) && minSellPrice <= maxBuyPrice) {
@@ -1968,6 +1973,64 @@ function boundaryMoveReducesStrands(
     const current = countInBandPlacements(currentBoundary, orders, gapSlots, options);
     const candidate = countInBandPlacements(candidateBoundary, orders, gapSlots, options);
     return current !== null && candidate !== null && candidate < current;
+}
+
+/**
+ * Maximum boundary slide depth (0..limit) in `direction` that does not move a
+ * placed order into the implied band.
+ *
+ * ONE stranding rule for a slide: the band membership of every placed order is
+ * judged by isSlotIndexInGapBand at both the current and the candidate
+ * boundary, and a slide stops one step before any order that was NOT already
+ * in band would enter it. Counting only net in-band orders is not enough (a
+ * swallowed rail order can be masked by another order leaving the band), and
+ * judging only the nearest opposite-rail order re-implements the geometry
+ * instead of consuming it.
+ *
+ * Used by spread correction's boundary promotion: a promotion may never
+ * swallow an already-placed opposite-rail order into the spread band.
+ *
+ * @param currentBoundary - Committed boundary the slide starts from
+ * @param direction - +1 raises the boundary (BUY promotion), -1 lowers it
+ * @param orderedSlots - Slot array ordered by price (array position = ladder index)
+ * @param gapSlots - Gap band width
+ * @param limit - Maximum depth to consider (caller's band/reserve bound)
+ * @returns Largest safe depth (0 when geometry is unusable)
+ */
+function maxBoundarySlideWithoutStranding(
+    currentBoundary: number | null | undefined,
+    direction: number,
+    orderedSlots: Iterable<unknown>,
+    gapSlots: number,
+    limit: number
+): number {
+    const boundary = Format.toKnownNumber(currentBoundary);
+    const gap = Format.toKnownNumber(gapSlots);
+    const dir = Number(direction);
+    const maxDepth = Number(limit);
+    if (!Number.isFinite(boundary) || !Number.isFinite(gap) || gap < 0) return 0;
+    if (dir !== 1 && dir !== -1) return 0;
+    if (!Number.isFinite(maxDepth) || maxDepth <= 0) return 0;
+    const slots = Array.from(orderedSlots ?? []);
+    const inBandAt = (candidate: number): Set<number> => {
+        const ids = new Set<number>();
+        for (let idx = 0; idx < slots.length; idx++) {
+            const o = slots[idx] as { orderId?: unknown } | null | undefined;
+            if (!o || !o.orderId) continue;
+            if (isSlotIndexInGapBand(idx, candidate, gap)) ids.add(idx);
+        }
+        return ids;
+    };
+    const baseline = inBandAt(boundary);
+    const bound = Math.min(Math.floor(maxDepth), slots.length);
+    for (let depth = 1; depth <= bound; depth++) {
+        const candidate = boundary + dir * depth;
+        if (candidate < 0 || candidate >= slots.length) return depth - 1;
+        for (const idx of inBandAt(candidate)) {
+            if (!baseline.has(idx)) return depth - 1;
+        }
+    }
+    return bound;
 }
 
 /**
@@ -2438,7 +2501,7 @@ function buildGenesisFromPriceLevels(startPrice: number, incrementPercent: numbe
 
 export type { FeeCacheEntry };
 
-export { getBtsSide, getSellStartIdx, resolveGapBand, countGapBandSpread, calculateGapSlots, isSlotInRail, isSlotIndexInGapBand, isEvacuationRotationAllowed, isEvacuationSizeStillValid, validateBoundaryCommit, validatePersistedBoundary, boundaryMoveReducesStrands, isTransientInBandRejection, BOUNDARY_REJECT_PLACED_IN_BAND, resolveGapSlots, isPercentageString, isPositiveNumber, isPositiveNumberOrPercent, isPositiveInt, parsePercentageString, toDecimal, resolveRelativePrice, parseRelativeMultiplier, validateGridPriceBounds, isExplicitZeroAllocation, getPrecision, computeChainFundTotals, calculateAvailableFundsValue, deriveChainTruthFundBudget, adjustBudgetForBtsFees, getGridBestPrices, calculateSpreadFromOrders, resolveConfigValue, resolveConfigValueWithRegistry, hasValidAccountTotals, blockchainToFloat, floatToBlockchainInt, floorToBlockchainInt, quantizeFloat, normalizeInt, getPrecisionByOrderType, getPrecisionsForManager, getPrecisionSlack, quantumForPrecision, calculatePriceTolerance, findCrossedOrder, pricesOnSameLevel, sameGridPrice, validateOrderAmountsWithinLimits, getMinOrderSize, getDustThresholdFactor, getSingleDustThreshold, getDoubleDustThreshold, validateOrderSize, getAssetFees, getAssetFeesSafe, allocateFundsByWeights, calculateOrderSizes, calculateRotationOrderSizes, calculateGridSideDivergenceMetric, calculateOrderCreationFees, calculateSwapInAmount, _setFeeCache, cloneWeightDistribution, clamp, roundTo, fixedTo, roundToDecimals, priceLevelsForGenesis, priceForSlot, slotIndexForPrice, slotIdForPrice, assertSlotPriceInvariant, priceSlotEqual, derivePriceLevels, sameGridLevel, pricesWithinHalfStep, buildGenesisFromPriceLevels, hashPriceLevels, isChainPriceOutOfGrid }
+export { getBtsSide, getSellStartIdx, resolveGapBand, countGapBandSpread, calculateGapSlots, isSlotInRail, isSlotIndexInGapBand, isEvacuationRotationAllowed, isEvacuationSizeStillValid, validateBoundaryCommit, validatePersistedBoundary, boundaryMoveReducesStrands, maxBoundarySlideWithoutStranding, isTransientInBandRejection, BOUNDARY_REJECT_PLACED_IN_BAND, resolveGapSlots, isPercentageString, isPositiveNumber, isPositiveNumberOrPercent, isPositiveInt, parsePercentageString, toDecimal, resolveRelativePrice, parseRelativeMultiplier, validateGridPriceBounds, isExplicitZeroAllocation, getPrecision, computeChainFundTotals, calculateAvailableFundsValue, deriveChainTruthFundBudget, adjustBudgetForBtsFees, getGridBestPrices, calculateSpreadFromOrders, resolveConfigValue, resolveConfigValueWithRegistry, hasValidAccountTotals, blockchainToFloat, floatToBlockchainInt, floorToBlockchainInt, quantizeFloat, normalizeInt, getPrecisionByOrderType, getPrecisionsForManager, getPrecisionSlack, quantumForPrecision, calculatePriceTolerance, findCrossedOrder, pricesOnSameLevel, sameGridPrice, validateOrderAmountsWithinLimits, getMinOrderSize, getDustThresholdFactor, getSingleDustThreshold, getDoubleDustThreshold, validateOrderSize, getAssetFees, getAssetFeesSafe, allocateFundsByWeights, calculateOrderSizes, calculateRotationOrderSizes, calculateGridSideDivergenceMetric, calculateOrderCreationFees, calculateSwapInAmount, _setFeeCache, cloneWeightDistribution, clamp, roundTo, fixedTo, roundToDecimals, priceLevelsForGenesis, priceForSlot, slotIndexForPrice, slotIdForPrice, assertSlotPriceInvariant, priceSlotEqual, derivePriceLevels, sameGridLevel, pricesWithinHalfStep, buildGenesisFromPriceLevels, hashPriceLevels, isChainPriceOutOfGrid }
 
 /**
  * Round a value to a given factor.

@@ -162,7 +162,6 @@ function postResetStartupState(): Record<string, unknown> {
         persistedBtsBalance: null,
         persistedRecentFillKeys: null,
         persistedGenesis: null,
-        persistedGapEvacStreaks: null,
     };
 }
 
@@ -349,7 +348,6 @@ async function testPipelineClearEmptyQueue(): Promise<void> {
         _batchInFlight: 0,
         _recoverySyncInFlight: NaN,
         _recoverySyncInFlightStartedAt: 0,
-        _deferredRebalanceAt: 0,
     });
     bot.manager.isBroadcastingActive = () => false;
     bot.manager._fillBatchInFlight = 0;
@@ -405,7 +403,6 @@ async function testRegionEndEmptyQueue(): Promise<void> {
         _incomingFillQueue: [],
         _deferredFillsPending: true,
         _deferredFillRetryWaits: 7,
-        _deferredRebalanceAt: 0,
         _shuttingDown: false,
         _log: () => {},
         _warn: () => {},

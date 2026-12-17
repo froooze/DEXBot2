@@ -239,13 +239,14 @@ async function main() {
             manager: {
                 isPlacementActive: () => true,
                 logger: { log: () => {} },
-                _deferredRebalanceAt: NaN, // also feeds readBotInFlightFlags.ok
+                // Also feeds readBotInFlightFlags.ok.
+                _repairRetry: { deferredAt: NaN, deferReason: null, gapEvacAt: 0, heldSignature: null, heldSuppressions: 0 },
             },
         };
         checkPipelineInFlightWatchdogs(bot);
         assert.strictEqual(bot._batchInFlight, 0, 'NaN must not skip the watchdog (Number(x) || 0 trap)');
         assert.strictEqual(bot._batchInFlightStartedAt, 0, 'the paired stamp must be cleared too');
-        assert.strictEqual(bot.manager._deferredRebalanceAt, 0, 'an unreadable deferred stamp must be healed too');
+        assert.strictEqual(bot.manager._repairRetry.deferredAt, 0, 'an unreadable deferred stamp must be healed too');
         assert.ok(warns.some((w) => w.includes('malformed')), 'the force-clear must be reported');
         assert.ok(warns.some((w) => w.includes('deferred-rebalance')), 'the stamp clear must be reported');
     });

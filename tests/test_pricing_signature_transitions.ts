@@ -563,8 +563,7 @@ async function run() {
             ]),
             loadBoundaryIdx: () => null,
             loadGenesis: () => buildGenesisFromPriceLevels(0.05, 1, 1, [0.04, 0.06]),
-            loadPricingSignature: () => persistedStamp,
-            loadGapEvacStreaks: () => null
+            loadPricingSignature: () => persistedStamp
         };
         return bot;
     }

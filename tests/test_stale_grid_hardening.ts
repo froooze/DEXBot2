@@ -427,16 +427,16 @@ async function testSUPP001_SuppressionCountsAndResets() {
     m.boundaryIdx = 99;
     m._lastFilledPrice = 920.7;
     m._lastFilledAt = 12345;
-    m._lastHeldPlanSignature = { boundaryIdx: 99, pivot: 920.7, fillsAt: 12345, wire: ['slot-110'] };
-    assert.strictEqual(m._heldPlanSuppressionCount, 0, 'counter starts at zero');
+    m._repairRetry.heldSignature = { boundaryIdx: 99, pivot: 920.7, fillsAt: 12345, wire: ['slot-110'] };
+    assert.strictEqual(m._repairRetry.heldSuppressions, 0, 'counter starts at zero');
     await m.performSafeRebalance([], new Set(), { deferIfBroadcasting: true });
     await m.performSafeRebalance([], new Set(), { deferIfBroadcasting: true });
-    assert.strictEqual(m._heldPlanSuppressionCount, 2, 'each suppressed fill-less replan counts');
+    assert.strictEqual(m._repairRetry.heldSuppressions, 2, 'each suppressed fill-less replan counts');
     // A fill-driven call ends the run even if it defers on broadcast.
     m.startBroadcasting();
     await m.performSafeRebalance([{ id: 'slot-1' }], new Set(), { deferIfBroadcasting: true });
     m.stopBroadcasting();
-    assert.strictEqual(m._heldPlanSuppressionCount, 0, 'fresh fills reset the run');
+    assert.strictEqual(m._repairRetry.heldSuppressions, 0, 'fresh fills reset the run');
     console.log('✓ SUPP-001 passed');
 }
 
