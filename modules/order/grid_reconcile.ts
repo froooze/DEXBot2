@@ -339,16 +339,18 @@ export async function decideStartupGridAction({
  * `topBuyIdx <= boundary <= botSellIdx - gap - 1`.
  *
  * STRAY RULE (retrospective §9.10/P3 — "strays do not vote"): orders on
- * the wrong side of the boundary are strays (a stranded hold, a
- * refused-commit adoption at an old level). When own-side evidence
- * exists, it defines the rail and wrong-side orders are ignored. When a
- * side sits wholly on the wrong side (no own-side evidence, boundary
- * wholesale-contradicted — the rebuild incident), that side's rail is the
- * contiguous extreme of the violating set: an isolated far stray
- * (separated from the rail cluster by a slot gap) is trimmed so it cannot
- * cite itself as the rail. Crossed rails (empty range), missing
- * genesis/boundary, or no on-ladder chain orders fail soft to the
- * current boundary.
+ * the wrong side of the boundary line are strays (a stranded hold, a
+ * refused-commit adoption at an old level). A minority of strays never
+ * votes: own-side remnants define the rail, and that side's bound cannot
+ * exclude the current boundary. Only a strict MAJORITY of a side resting
+ * across the line (more violating than own-side orders, or no own-side
+ * order at all) evidences a wholesale-contradicted boundary (the rebuild
+ * incident); that side's rail is then the extreme of the largest
+ * CONTIGUOUS cluster of the violating set (a slot gap > 3 breaks a
+ * cluster), so an isolated far stray cannot cite itself as the rail, and
+ * equal-size clusters prefer the one closer to the boundary. Crossed rails
+ * (empty range), missing genesis/boundary, or no on-ladder chain orders
+ * fail soft to the current boundary.
  */
 export function deriveChainRailBoundary(
     manager: OrderManagerLike | null | undefined,
@@ -393,10 +395,11 @@ export function deriveChainRailBoundary(
         const ceiling = Math.max(0, levels.length - floorGap - 1);
         const sellStart = current + floorGap + 1;
         // STRAY RULE (P3 "strays do not vote"): wrong-side orders are strays.
-        // Own-side evidence defines the rail; when the whole side is on the
-        // wrong side (wholesale contradiction), use the extreme of the largest
-        // contiguous cluster in the violating set (slot gap > STRAY_GAP breaks
-        // a cluster) so an isolated far stray cannot cite itself as the rail.
+        // A minority is ignored and own-side remnants define the rail; only a
+        // strict majority on the wrong side (wholesale contradiction) overrides
+        // them, using the extreme of the largest contiguous cluster in the
+        // violating set (slot gap > STRAY_GAP breaks a cluster) so an isolated
+        // far stray cannot cite itself as the rail.
         const STRAY_GAP = 3;
         const largestCluster = (sorted: number[], preferLow: boolean): number[] => {
             if (sorted.length === 0) return sorted;
