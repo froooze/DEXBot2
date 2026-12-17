@@ -305,6 +305,10 @@ export interface BotLike {
   _outOfSpreadNoProgressWarned: boolean;
   _strandedHoldSince: Map<string, number>;
   _recoverySyncInFlight: number;
+  // Set while the grid resync requested after an orphan fill lost its
+  // active-order tracking is in flight, so a second orphan fill reuses the
+  // running recovery instead of requesting another one.
+  _orphanFillNeedsRecovery?: boolean;
   _batchInFlight: number;
   _cowBroadcastInFlight: boolean;
   _deferredFillsPending: boolean;

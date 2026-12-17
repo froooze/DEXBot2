@@ -487,21 +487,19 @@ async function processSweepOrphanFill(bot: BotLike, fill: unknown, fillOp: FillO
     // normal rotation was placed; request one coordinated recovery so the grid
     // is re-adopted/regenerated instead of waiting for drift to force a rebuild.
     if (accountingResult.status === 'applied') {
-        const botAny = bot as any;
-        const mgr = botAny.manager as any;
-        if (botAny._orphanFillNeedsRecovery) {
+        if (bot._orphanFillNeedsRecovery) {
             // A structural resync is already in flight; still request open-orders
             // sync fallback so this fill has a recovery path if the resync fails/defers.
             return true;
         }
-        const requestStructural = typeof mgr?.requestStructuralGridResync === 'function'
-            ? mgr.requestStructuralGridResync.bind(mgr)
+        const requestStructural = typeof bot.manager?.requestStructuralGridResync === 'function'
+            ? bot.manager.requestStructuralGridResync.bind(bot.manager)
             : null;
-        const requestReset = typeof botAny._performGridResync === 'function'
-            ? botAny._performGridResync.bind(botAny)
+        const requestReset = typeof bot._performGridResync === 'function'
+            ? bot._performGridResync.bind(bot)
             : null;
         if (requestStructural || requestReset) {
-            botAny._orphanFillNeedsRecovery = true;
+            bot._orphanFillNeedsRecovery = true;
             void Promise.resolve().then(async () => {
                 try {
                     (opts.logger ?? bot.manager?.logger)?.log?.(
@@ -519,7 +517,7 @@ async function processSweepOrphanFill(bot: BotLike, fill: unknown, fillOp: FillO
                         'warn'
                     );
                 } finally {
-                    botAny._orphanFillNeedsRecovery = false;
+                    bot._orphanFillNeedsRecovery = false;
                 }
             });
             // Structural resync is the single recovery mechanism when available.
