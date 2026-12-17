@@ -5301,13 +5301,20 @@ async function testDynamicWeightGainScalesOutputLinearly() {
         return writtenPayload.dynamicWeights;
     };
 
-    const lowGain = await runWithGain(0.25);
-    const highGain = await runWithGain(2.0);
+    // Both gains must stay below the bonded offset cap (offsetClamp = min(base *
+    // gain, MAX) = 1.0 here): at gain 2.0 the applied offset saturates at the
+    // cap, so the normalized outputs legitimately stop matching. Linearity is
+    // only a property of the end-stage scale before the clamp. The divisors
+    // below are the same constants, so a retune cannot leave them mismatched.
+    const LOW_GAIN = 0.25;
+    const HIGH_GAIN = 0.5;
+    const lowGain = await runWithGain(LOW_GAIN);
+    const highGain = await runWithGain(HIGH_GAIN);
 
     assert.ok(Number.isFinite(lowGain.rawFinalOffset), 'low-gain output should be finite');
     assert.ok(Number.isFinite(highGain.rawFinalOffset), 'high-gain output should be finite');
-    const normalizedLow = lowGain.rawFinalOffset / 0.25;
-    const normalizedHigh = highGain.rawFinalOffset / 2.0;
+    const normalizedLow = lowGain.rawFinalOffset / LOW_GAIN;
+    const normalizedHigh = highGain.rawFinalOffset / HIGH_GAIN;
     assert.ok(Math.abs(normalizedLow - normalizedHigh) < 0.01,
         'gain should act as a linear end-stage scale factor once the blended shape is decided');
     assert.notDeepStrictEqual(lowGain.effectiveWeights, highGain.effectiveWeights,
