@@ -17,6 +17,7 @@
 
 import { createRequire } from 'node:module';
 import { MARKET_ADAPTER } from '../../modules/constants.js';
+import { hasProcess } from '../../modules/env.js';
 import { getErrorMessage, isTransientNetworkError, sleepMs } from '../../modules/utils/errors.js';
 
 const _require = createRequire(import.meta.url);
@@ -28,12 +29,16 @@ const https: typeof import('node:https') = new Proxy({} as typeof import('node:h
     }
 });
 
-const KIBANA_URL = 'https://kibana.bitshares.dev';
+const ENV = hasProcess() ? process.env : {};
+// Point every Kibana consumer at a replacement (e.g. the history service
+// shim) without editing each tool. Defaults keep the public instance.
+const KIBANA_URL = ENV.DEXBOT_KIBANA_URL || 'https://kibana.bitshares.dev';
+const KIBANA_API_KEY = ENV.DEXBOT_KIBANA_API_KEY || null;
 const INDEX      = 'bitshares-*';
 
 const DEFAULT_CONFIG = Object.freeze({
   kibanaUrl:  KIBANA_URL,
-  apiKey:     null,     // 'base64(id:key)' if auth required
+  apiKey:     KIBANA_API_KEY,     // 'base64(id:key)' if auth required
   timeout:    MARKET_ADAPTER.KIBANA_REQUEST_TIMEOUT_MS,
   // One-shot queries (discovery aggs, bot-usage scans) go through
   // kibanaSearch directly with no page loop of their own, so the client

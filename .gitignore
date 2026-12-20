@@ -61,4 +61,7 @@ market_adapter/state/
 # Claw runtime/user-specific artifacts
 claw/data/
 
+# History service runtime artifacts (SQLite database)
+history_service/data/
+
 dist/

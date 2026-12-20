@@ -26,6 +26,7 @@
   "include": [
     "modules/**/*.ts",
     "market_adapter/**/*.ts",
+    "history_service/**/*.ts",
 
     "scripts/**/*.ts",
     "analysis/**/*.ts",

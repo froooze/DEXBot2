@@ -101,6 +101,13 @@ These docs fall into three tiers:
 - **Release Images**: Container release and startup guidance
 - **Security**: Notes on secure container launch behavior
 
+### 🗄️ [History Service](HISTORY_SERVICE.md)
+*Lightweight, DEXBot2-scoped replacement for the public Kibana/Elasticsearch instance.*
+- **Shape**: SQLite store + ES-subset shim + chart routes reusing the existing uPlot generators
+- **Data**: only the operation types DEXBot2 reads (fills, LP swaps, feed publishes, order ops)
+- **Commands**: `export`, `follow`, `assets --refresh`, `serve`
+- **Clients**: point them at the shim with `DEXBOT_KIBANA_URL`
+
 ### 🛠️ [Scripts](../scripts/README.md)
 *CLI maintenance and diagnostic utilities.*
 - **Update**: Safe production update via `dexbot update`
