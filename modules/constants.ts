@@ -1272,9 +1272,6 @@ let NODE_MANAGEMENT = {
 
     // Default node list (used if no config file)
     DEFAULT_NODES: [
-        'wss://cloud.xbts.io/ws',
-        'wss://node.xbts.io/ws',
-        'wss://public.xbts.io/ws',
         'wss://dex.iobanker.com/ws',
         'wss://api.dex.trading/',
         'wss://api.bts.mobi/ws',

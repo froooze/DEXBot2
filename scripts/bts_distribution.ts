@@ -62,7 +62,7 @@
  *   node dist/scripts/bts_distribution.js --detail 20     # bigger tables
  *   node dist/scripts/bts_distribution.js --holders 100   # rich-list size
  *   node dist/scripts/bts_distribution.js --circulating 2996921386.30283
- *   node dist/scripts/bts_distribution.js --node wss://cloud.xbts.io/ws
+ *   node dist/scripts/bts_distribution.js --node wss://api.bitshares.dev/ws
  */
 
 import fs from 'node:fs';

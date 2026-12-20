@@ -331,7 +331,7 @@ function testAnalyzeOrderIncludesAsymmetricBoundsFromRoot() {
 
   try {
     const botData = {
-      meta: { assetA: 'BTS', assetB: 'XBTSX.USDT', updatedAt: new Date().toISOString() },
+      meta: { assetA: 'BTS', assetB: 'HONEST.USD', updatedAt: new Date().toISOString() },
       boundaryIdx: 0,
       grid: [
         { type: 'buy', state: 'active', orderId: 'a', price: 100, size: 1 },
@@ -809,7 +809,7 @@ function testAnalyzeOrderBoundaryLessClassifiesByType() {
   const { analyzeOrder, formatAnalysis } = loadAnalyzer();
   const botKey = `boundaryless-${Date.now()}`;
   const botData = {
-    meta: { assetA: 'BTS', assetB: 'XBTSX.USDT', updatedAt: new Date().toISOString() },
+    meta: { assetA: 'BTS', assetB: 'HONEST.USD', updatedAt: new Date().toISOString() },
     // Poisoned-boundary erasure persists null; the bot keeps trading with a
     // live grid and no boundary until fills re-anchor.
     boundaryIdx: null,
@@ -847,7 +847,7 @@ function testAnalyzeOrderNumericBoundaryReportsStrandedOrders() {
   const { analyzeOrder, formatAnalysis } = loadAnalyzer();
   const botKey = `boundary-numeric-${Date.now()}`;
   const botData = {
-    meta: { assetA: 'BTS', assetB: 'XBTSX.USDT', updatedAt: new Date().toISOString() },
+    meta: { assetA: 'BTS', assetB: 'HONEST.USD', updatedAt: new Date().toISOString() },
     boundaryIdx: 1,
     // A live BUY above the numeric boundary is a STRANDED order (a boundary
     // commit moved away from it; GAP-EVAC owns the evacuation). It keeps its

@@ -24,7 +24,6 @@ if (process.env.DEXBOT_SUPPRESS_WARNINGS === '1' && !process.env.NODE_OPTIONS.in
 const liveTestFiles = new Set([
     'dist/tests/test_any_pair.js',
     'dist/tests/test_blockchain_fill_history.js',
-    'dist/tests/test_market_book_xaut.js',
     'dist/tests/test_market_price.js',
     'dist/tests/test_trade_history.js',
     'dist/tests/test_connection_trace.js',

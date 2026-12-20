@@ -12,7 +12,7 @@ These docs fall into three tiers:
 
 - **Current contracts & references** — the present-tense specs and guides listed below (architecture, lifecycle, COW invariants, the grid/order/fill contracts, accounting, security, logging, and the user guides). These are the docs to read and keep current.
 - **History hubs** — [Order Engine Retrospective](ORDER_ENGINE_POST_1.0_RETROSPECTIVE.md) (why the engine behaved as it did, with the incident/fix ledger) and [Evolution](EVOLUTION.md) (project timeline). A completed fix plan is folded into one of these and its standalone file removed; `FILL_PIPELINE.md`, `ORDER_LIFECYCLE.md`, `TIMING_INVENTORY.md` and `GRID_PRICE_INVARIANT.md` are the four current fill/order contracts and cross-link each other.
-- **Proposals & one-off notes** — [DEXBot2 vs the Power-Law Liquidity Curve](DEXBOT2_VS_POWER_LAW_CURVE.md) and `XBTSX_NODE_FEEDBACK.md` (a draft message, intentionally not indexed). These are not runtime contracts.
+- **Proposals & one-off notes** — [DEXBot2 vs the Power-Law Liquidity Curve](DEXBOT2_VS_POWER_LAW_CURVE.md). These are not runtime contracts.
 
 ---
 

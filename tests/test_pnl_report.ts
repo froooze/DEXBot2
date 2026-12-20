@@ -31,7 +31,7 @@ assert.equal(formatFundsValue(0.09652), '0.09652');
 
 const BTS = '1.3.0';
 const XRP = '1.3.5537';   // IOB.XRP (static ASSETS table)
-const USDT = '1.3.5589';  // XBTSX.USDT (static ASSETS table)
+const USD = '1.3.5649';   // HONEST.USD (static ASSETS table)
 
 // ── CLI parsing ───────────────────────────────────────────────────────────
 let o = parseArgs(['acc', '--month', '3', '--pair', 'IOB.XRP/BTS']);
@@ -82,7 +82,7 @@ function fill(assetA: string, assetB: string, i: number) {
     };
 }
 
-const fills = [fill(XRP, BTS, 1), fill(USDT, BTS, 2), fill(XRP, USDT, 3)];
+const fills = [fill(XRP, BTS, 1), fill(USD, BTS, 2), fill(XRP, USD, 3)];
 assert.equal(classifyFills(fills, null, null).trades.length, 3);
 const bySymbol = classifyFills(fills, null, { base: 'IOB.XRP', quote: 'BTS' });
 assert.equal(bySymbol.trades.length, 1);

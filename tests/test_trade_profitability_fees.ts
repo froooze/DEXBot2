@@ -22,7 +22,7 @@ console.log('Running trade profitability fee tests');
 // ─── Helpers ──────────────────────────────────────────────────────────────
 
 const BTS_ID = '1.3.0';
-const ASSET_A = '1.3.5589'; // XBTSX.USDT (precision 6)
+const ASSET_A = '1.3.100'; // arbitrary non-BTS test asset
 
 function t(overrides: Record<string, any> = {}) {
     return {

@@ -101,7 +101,6 @@ const KIBANA_CFG  = { ...DEFAULT_CONFIG, timeout: 30000, kibanaSearchRetries: 1 
 const ASSET_PRECISION = {
     '1.3.0':    5,   // BTS
     '1.3.5537': 4,   // IOB.XRP
-    '1.3.5969': 4,   // XBTSX.XRP
 };
 const DEFAULT_PRECISION = 8;
 
@@ -319,7 +318,7 @@ async function resolveNames(ids: string[]): Promise<Record<string, string>> {
             }
 
             // Resolve extra asset precisions while connected
-            const toCheck = ['IOB.XRP', 'HONEST.MONEY', 'XBTSX.XRP', 'XBTSX.USDT', 'USD', 'CNY'];
+            const toCheck = ['IOB.XRP', 'HONEST.MONEY', 'USD', 'CNY'];
             for (const sym of toCheck) {
                 try {
                     const assets = await client.db('lookup_asset_symbols', [[sym]]);

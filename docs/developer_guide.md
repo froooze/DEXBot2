@@ -1399,13 +1399,13 @@ if (cachedPoolId.assets !== requestedAssets) {
 
 ### 5. **Pin a Pool with `poolRef`**
 
-When a trading pair has no native liquidity pool (e.g. `BTS/XBTSX.USDC`), set `poolRef` in `bots.json` to pin a proxy pool for price derivation:
+When a trading pair has no native liquidity pool (e.g. `BTS/HONEST.USD`), set `poolRef` in `bots.json` to pin a proxy pool for price derivation:
 
 ```json
 {
   "name": "BTS-USDC",
   "assetA": "BTS",
-  "assetB": "XBTSX.USDC",
+  "assetB": "HONEST.USD",
   "startPrice": "pool",
   "poolRef": "1.19.48",
   "gridPrice": "ama1"

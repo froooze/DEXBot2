@@ -31,9 +31,9 @@ for the full vision.
 
 - The native asset is **BTS**. It pays trading fees and backs most
   market-pegged assets.
-- Markets are pairs such as **XBTSX.USDT / BTS** or **HONEST.USD / BTS**.
-- **Gateway assets** (like `XBTSX.USDT`) are issued by a gateway operator that
-  holds the real asset (here, USDT) off-chain and represents it 1:1 on the
+- Markets are pairs such as **IOB.XRP / BTS** or **HONEST.USD / BTS**.
+- **Gateway assets** (like `IOB.XRP`) are issued by a gateway operator that
+  holds the real asset (here, XRP) off-chain and represents it 1:1 on the
   chain. Trading them works like any other pair.
 - A **market-pegged asset (MPA)**, like `HONEST.USD`, tracks the value of an
   external asset through on-chain price feeds and is collateralized by BTS.
@@ -84,8 +84,8 @@ The bot needs the account to hold **both assets of the pair** you want to trade
 
 - Buy BTS on any exchange that lists it and withdraw it to your BitShares
   account name (the wallet accepts the account name as the deposit address).
-- To trade `XBTSX.USDT / BTS`, either deposit `XBTSX.USDT` directly, or swap
-  some BTS into `XBTSX.USDT` inside the wallet.
+- To trade `IOB.XRP / BTS`, either deposit `IOB.XRP` directly, or swap
+  some BTS into `IOB.XRP` inside the wallet.
 
 Start with **small amounts** on your first bot. Grid bots allocate capital
 across many grid levels, so a few hundred units of the pair is plenty to learn
@@ -104,9 +104,6 @@ them (copied tables here drifted on every gateway change):
 
 - **ioxbank** ([ioxbank.com](https://www.ioxbank.com/)) — instant gateway
   (settles on external-chain confirmation, no KYC/limits). IOB.* assets.
-- **XBTS DEX** ([xbts.io](https://xbts.io)) — issues `XBTSX.*` assets across
-  native/ERC-20/BEP-20/TON networks. Full live asset list with deposit/
-  withdrawal status: [xbts.io/assets](https://xbts.io/assets).
 - **HONEST.Assets** — market-pegged assets (MPAs) collateralized by BTS with
   committee price feeds (crypto, fiat, commodities, plus `*SHORT` inverses);
   borrowable/shortable with a collateral position. Maintained inventory:
@@ -205,7 +202,7 @@ dexbot bot
 Key answers for your first bot:
 
 - **Name** — anything you like, e.g. `my-first-bot`.
-- **assetA / assetB** — the pair, e.g. `xbtsx.usdt` and `bts`
+- **assetA / assetB** — the pair, e.g. `iob.xrp` and `bts`
   (asset names are case-insensitive; the wallet shows them in uppercase).
 - **Account** — the account you imported in the previous step.
 - **startPrice** — leave the default (`"pool"` reads the liquidity-pool price,

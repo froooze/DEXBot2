@@ -219,7 +219,6 @@ function normalizeCexAssetSymbol(value: unknown) {
     if (!raw) return raw;
     const knownGatewayPrefixes = [
         'IOB.',
-        'XBTSX.',
         'BTWTY.',
         'XBTS.',
         'GDEX.',

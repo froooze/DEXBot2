@@ -185,7 +185,7 @@ node dist/analysis/trade_profitability.js 1.2.123456 \
 
 **Asset precision handling:**
 
-1. Assets listed in the static `ASSETS` table (BTS, TWENTIX, XBTSX.*, HONEST.*, IOB.*, etc.) resolve instantly.
+1. Assets listed in the static `ASSETS` table (BTS, TWENTIX, HONEST.*, IOB.*, etc.) resolve instantly.
 2. Unknown assets are resolved on-chain via `get_assets` against the built-in node pool, with results cached at runtime.
 3. If resolution fails or an asset is not found on chain, the affected fills are **skipped** with a warning (no abort). Symbols learned on-chain are cached too, so `--pair SYMBOL/QUOTE` works even for assets absent from the static table.
 

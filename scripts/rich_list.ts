@@ -28,8 +28,6 @@ const DEFAULT_NODES = [
     'wss://dex.iobanker.com/ws',
     'wss://api.dex.trading/',
     'wss://api.bitshares.dev/ws',
-    'wss://cloud.xbts.io/ws',
-    'wss://node.xbts.io/ws',
     'wss://api.bts.mobi/ws',
 ];
 

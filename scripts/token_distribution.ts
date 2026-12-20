@@ -42,7 +42,7 @@
  *   node dist/scripts/token_distribution.js <token> --json
  *   node dist/scripts/token_distribution.js <asset-id> --no-html
  *   node dist/scripts/token_distribution.js <token> --no-orders
- *   node dist/scripts/token_distribution.js <token> --node wss://cloud.xbts.io/ws
+ *   node dist/scripts/token_distribution.js <token> --node wss://api.bitshares.dev/ws
  */
 
 import fs from 'node:fs';

@@ -125,7 +125,7 @@ const LP_FIELD_MAP = {
  *
  * @param {string|number} poolId  - '1.19.133' or 133
  * @param {Object}        assetA  - { id: '1.3.0', precision: 5, symbol: 'BTS' }
- * @param {Object}        assetB  - { id: '1.3.3926', precision: 8, symbol: 'XBTSX.XRP' }
+ * @param {Object}        assetB  - { id: '1.3.5649', precision: 4, symbol: 'HONEST.USD' }
  * @param {Object}        [config]
  * @returns {Promise<Array>}      OHLCV candles
  */
