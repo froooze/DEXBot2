@@ -621,6 +621,12 @@ const LADDER_REBUILD_DEVIATION_GATE_MARGIN_PCT = 2;
 // gated resize. Virtual rungs are always re-laddered exactly in memory, so
 // they cannot justify cancel/recreate churn on their own.
 const LADDER_REBUILD_MIN_RESIDUAL_RUNGS = 3;
+// A leftover committed rung only counts toward the residual signal when its
+// deviation is at least this share of the emission gate. A gated resize leaves
+// EVERY sub-gate rung behind by definition, so without the floor the signal is
+// pure quantization noise (a rounded size always differs in integer space)
+// and the rebuild precondition is permanently true.
+const LADDER_REBUILD_RESIDUAL_MIN_GATE_SHARE = 0.5;
 
 export function isGridBloated(manager: OrderManagerLike, orders: ManagedOrder[] | Map<string, ManagedOrder>): { bloated: boolean; details?: { gridSize: number; placedCount: number; numBuyActive: number; numSellActive: number; gapSlots: number; maxAllowed: number; railEstimate: number } } {
         const gridSize = Array.isArray(orders) ? orders.length : orders.size;
@@ -3561,20 +3567,20 @@ function _computeCommittedSizeDriftSync(manager: OrderManagerLike): { buyUpdated
      * window stays under the old committed-only drift threshold
      * (committedTotal denominator). This leg compares the WHOLE side against
      * the resize's own ideal, replaying its denominator set (when no COW
-     * boundary shift is pending), both emission gates, the integer write gate
+     * boundary shift is pending), the emission gate, the integer write gate
      * and its free-balance growth cap for committed orders. VIRTUAL slots count
      * in the metric and in "many rungs past the gate" even though they need no
      * blockchain UPDATE — their sizes are rungs of the same ladder.
      *
      * A rail is flagged for rebuild (unconditional re-ladder) when many slots
      * are past the per-slot update gate, a badly-off COMMITTED rung exists,
-     * and at least three COMMITTED sub-gate rungs would survive a gate-driven
-     * resize. Virtual rungs are deliberately excluded from both the badly-off
-     * and left-behind signals: the resize re-ladders them exactly in memory,
-     * so they must never drive cancel/recreate churn on their own. Cap-clipped
-     * no-ops are excluded too — with no free balance to grow into they would
-     * re-trigger every tick (see SIZE-UPDATE-003). Without that route a
-     * stepped on-chain ladder only smooths one rung per pass.
+     * and at least three COMMITTED sub-gate rungs near the gate would survive a
+     * gate-driven resize. Virtual rungs are deliberately excluded from both the
+     * badly-off and left-behind signals: the resize re-ladders them exactly in
+     * memory, so they must never drive cancel/recreate churn on their own.
+     * Cap-clipped no-ops are excluded too — with no free balance to grow into
+     * they would re-trigger every tick (see SIZE-UPDATE-003). Without that
+     * route a stepped on-chain ladder only smooths one rung per pass.
      *
      * @param {import('../types.js').OrderManagerLike} manager - Manager instance with order state
      * @returns {{buyUpdated: boolean, sellUpdated: boolean, buyShrink: boolean, sellShrink: boolean, buyRebuild: boolean, sellRebuild: boolean}}
@@ -3592,10 +3598,6 @@ function _computeCommittedSizeDriftSync(manager: OrderManagerLike): { buyUpdated
             ? Number(rawThreshold)
             : GRID_LIMITS.GRID_REGENERATION_PERCENTAGE;
         const minChangePct = resolveSizeUpdateMinChangePercent(manager.config);
-        // The resize re-ladders VIRTUAL rungs at the commit equality gate, not
-        // the on-chain emission gate. Mirror it here so a sub-tolerance virtual
-        // delta cannot trigger a divergence pass whose resize writes nothing.
-        const commitTolerancePct = resolveSizeTolerancePercent(manager.config);
         // A ladder with this many gated slots, a badly off rung AND sub-gate
         // committed residuals cannot be repaired by one gated pass. Keep the
         // deviation floor well above SIZE_UPDATE_MIN_CHANGE_PERCENT so a
@@ -3675,24 +3677,27 @@ function _computeCommittedSizeDriftSync(manager: OrderManagerLike): { buyUpdated
                 if (deviationPct > maxDeviationPct) maxDeviationPct = deviationPct;
 
                 const committed = isOrderOnChain(slot);
-                // Mirror the resize's per-state gate: COMMITTED rungs use the
-                // on-chain emission gate, VIRTUAL rungs the commit-visibility
-                // gate. Using the emission gate for a virtual rung would omit
-                // a delta the resize actually writes from the "many rungs past
-                // the gate" rebuild signal.
-                const changeGatePct = committed ? minChangePct : commitTolerancePct;
-                const idealSignificant = isSignificantSizeChange(current, ideal, changeGatePct, ctx.precision);
+                // Both committed and VIRTUAL rungs use the on-chain emission
+                // gate here. VIRTUAL rungs are re-laddered exactly in memory by
+                // the cheap resize, so a sub-gate virtual delta is not a reason
+                // to rebuild the whole rail. Judging them at the commit
+                // tolerance (0.1%) made almost every virtual rung "significant"
+                // after any dynamic-weight change, which re-armed this
+                // unconditional rebuild after every resync.
+                const idealSignificant = isSignificantSizeChange(current, ideal, minChangePct, ctx.precision);
                 // significantCount / committedMaxDeviationPct are bumped BELOW,
                 // after the cap and integer gates: a cap-clipped no-op that the
                 // resize cannot write must not satisfy the rebuild preconditions
                 // (docs/GRID_RECALCULATION.md: cap-clipped no-ops are excluded).
                 // A sub-gate residual only justifies a full rebuild when it is
-                // committed: the resize writes the exact ideal into every
-                // commit-visible VIRTUAL rung for free, so a virtual residual
-                // is repaired in memory and must not trigger cancel/recreate
-                // churn. Mirror the resize's integer write gate so sub-quantum
-                // noise is not a "left-behind rung" either.
+                // committed and close enough to the gate to be a real ladder
+                // error. The resize never writes sub-gate changes, so without
+                // the gate-share floor every committed rung with a rounding
+                // difference satisfies this forever and the rebuild re-arms
+                // after each resync. Mirror the resize's integer write gate so
+                // sub-quantum noise is not a "left-behind rung" either.
                 if (!idealSignificant && committed
+                    && deviationPct >= minChangePct * LADDER_REBUILD_RESIDUAL_MIN_GATE_SHARE
                     && floatToBlockchainInt(current, ctx.precision) !== floatToBlockchainInt(ideal, ctx.precision)) {
                     residualCount += 1;
                 }
